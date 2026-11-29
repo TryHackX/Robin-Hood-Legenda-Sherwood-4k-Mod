@@ -382,7 +382,12 @@ Do sprawdzenia przy okazji: czy miganie ikon akcji ma teraz właściwe tempo; po
      (`src\coop_probe.cpp`, `tools\coop_run.ps1`, `tools\coop_compare.py`). Warstwa rozkazów znaleziona (tłumacz wejścia
      `0x005460C0`), symulacja powtarzalna przy osobnym generatorze losowym dla dźwięku i celu kliknięcia rozstrzyganym
      przez wydającego polecenie. Ocena: lockstep ~2–4 mies., stan od gospodarza ~6–12 mies. Raport:
-     `docs\COOP_PROBE.md`, adresy: `docs\RE_NOTES.md` („Co-op”). ☐ Decyzja użytkownika, czy robić.
+     `docs\COOP_PROBE.md`, adresy: `docs\RE_NOTES.md` („Co-op”). ✔ Decyzja użytkownika 2026-11-29: robimy.
+   - ◐ **Kooperacja — wykonanie** (od 2026-11-29): plan `docs\COOP_PLAN.md` (wersja 2, po audycie
+     `docs\COOP_PLAN_AUDIT.md`), postęp w jego sekcji „Stan wykonania”, notatki pakietów w `docs\coop\`. Ustalenia z
+     użytkownikiem: zaznaczenie = blokada (kto zaznaczył, ten trzyma, inni nie ruszą do odznaczenia), wspólny obóz
+     (każdy wybiera postacie, gospodarz startuje i kończy misję), połączenie wprost na publiczny adres gospodarza,
+     paczka testowa dla partnera — zgoda.
    - ✔ **Wydanie na GitHubie** (2026-11-14): v1.0.0 (README po angielsku), paczki grafiki HD jako osobne wydanie
      (7 plików ZIP < 2 GB; magazyn postaci w dwóch częściach — mod czyta `sprites.dat` + `sprites.dat.2`).
 5. ✔ (zrobione 2026-11-22, poza własną oceną gracza) Klatki pośrednie animacji postaci (prośba użytkownika; „jak się nie uda, trudno"): eksperyment zakończony

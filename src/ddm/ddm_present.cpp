@@ -24,10 +24,27 @@
 #include <string>
 #include <vector>
 
+// ddm_hd.cpp (test mode, SHERWOODFIX_HDROOT - docs\COOP_PLAN.md §6.1 item 4): the folder that holds hd\. The
+// declaration belongs in ddm_hd.h (WP-INT).
+namespace DDM::HD { std::string HdBaseFolder(); }
+
 namespace DDM::Present {
 namespace {
     std::mutex g_lock;
     HWND g_hwnd = nullptr;
+
+    // Test mode only (docs\COOP_PLAN.md §3.4, §6.1 item 6): SHERWOODFIX_NOPRESENT=1 leaves out the swap chain's Present
+    // itself - the frame is composed and drawn as always (frame dumps still work). Behind the lock screen Windows
+    // throttles the presentation of a hidden window to about 4 frames a second, and the game's tick waits for it.
+    bool NoPresent() {
+        static const bool off = [] {
+            char v[8]{};
+            const bool set = TestHarness::Enabled() && GetEnvironmentVariableA("SHERWOODFIX_NOPRESENT", v, sizeof(v)) > 0 && v[0] == '1';
+            if (set) Logger::Warn("TEST MODE: SHERWOODFIX_NOPRESENT=1 - frames are drawn but not presented.");
+            return set;
+        }();
+        return off;
+    }
 
     enum class Backend { None, D3D11, GDI };
     Backend g_backend = Backend::None;
@@ -831,7 +848,7 @@ namespace {
         found.clear();
         char name[48];
         std::snprintf(name, sizeof(name), "\\%016llx.hdm4", static_cast<unsigned long long>(lp.key));
-        const std::string path = DDM::HD::GameFolder() + "hd\\maps4k\\" + variant + name;
+        const std::string path = DDM::HD::HdBaseFolder() + "hd\\maps4k\\" + variant + name;
         const DWORD a = variant.empty() ? INVALID_FILE_ATTRIBUTES : GetFileAttributesA(path.c_str());
         if (a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY)) found = path;
         return found;
@@ -1580,7 +1597,14 @@ namespace {
         }
 
         const bool vsync = SherwoodConfig::Get().vsync;
-        const HRESULT hr = g_swap->Present(vsync ? 1 : 0, (!vsync && g_tearing) ? DXGI_PRESENT_ALLOW_TEARING : 0);
+        HRESULT hr = S_OK;
+        if (NoPresent()) {
+            // what Present would have done for the card's command queue: without it the frames' commands and the
+            // discarded texture buffers pile up (measured 2026-11-29: 2.9 GB of working set, ticks of 750 ms)
+            g_ctx->Flush();
+        } else {
+            hr = g_swap->Present(vsync ? 1 : 0, (!vsync && g_tearing) ? DXGI_PRESENT_ALLOW_TEARING : 0);
+        }
         if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
             Logger::Warn("Present: device lost (0x%08X).", static_cast<unsigned>(hr));
             return false;

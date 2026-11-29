@@ -21,6 +21,7 @@
 #include <intrin.h>
 #include <mmdeviceapi.h>
 #include <share.h>
+#include <tlhelp32.h>
 #include <algorithm>
 #include <atomic>
 #include <cstdarg>
@@ -28,9 +29,15 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <iterator>
 #include <mutex>
 #include <string>
 #include <vector>
+
+// Laboratory (docs\COOP_PLAN.md §6.1, WP-01a): declared here and in the files that use them, because the headers are
+// not WP-01a's - they belong in test_harness.h / diag.h (WP-INT).
+namespace TestHarness { const char* LabName(); }
+namespace Diag { void LabFileStats(unsigned& opens, unsigned& outside); }
 
 namespace TestHarness {
 namespace {
@@ -117,6 +124,198 @@ namespace {
         x = v[0];
         y = v[1];
         return true;
+    }
+
+    // ---- events without a name (every test mode; docs\COOP_PLAN.md §2.5, §6.1 item 3) ----------------
+    // The game makes three auto-reset events WITH names: "Mouse Event" and "Keyboard Event" of its input thread
+    // (CreateEventA called at 0x005F0A8A and 0x005F0A99 -> [0x006C1330], [0x006C1334]: the DirectInput notifications
+    // the thread waits for) and "Wake up" of its path-finding thread (0x0061E510). A named event is one object for
+    // every Game.exe of the Windows session: a hidden test instance took the player's keyboard and mouse signals away
+    // (it waits for them too) and the instances woke each other's path threads. In test mode the game's import of
+    // CreateEventA (0x006771F8) makes every event without a name; "stat" shows what was made.
+    constexpr uintptr_t kIatCreateEventA = 0x006771F8;
+    using PFN_CreateEventA = HANDLE(WINAPI*)(LPSECURITY_ATTRIBUTES, BOOL, BOOL, LPCSTR);
+    PFN_CreateEventA o_CreateEventA = nullptr;
+    struct EventRec { HANDLE handle; uint32_t caller; char name[28]; };
+    EventRec g_events[16]{};
+    unsigned g_eventCount = 0;          // calls so far (the first 16 are kept), under g_eventLock
+    std::mutex g_eventLock;
+
+    HANDLE WINAPI Hook_CreateEventA(LPSECURITY_ATTRIBUTES sa, BOOL manualReset, BOOL initialState, LPCSTR name) {
+        const uint32_t caller = reinterpret_cast<uint32_t>(_ReturnAddress());
+        const HANDLE h = o_CreateEventA(sa, manualReset, initialState, nullptr);
+        const DWORD err = GetLastError();
+        unsigned n = 0;
+        {
+            std::lock_guard<std::mutex> lock(g_eventLock);
+            n = g_eventCount++;
+            if (n < std::size(g_events)) {
+                g_events[n].handle = h;
+                g_events[n].caller = caller;
+                std::snprintf(g_events[n].name, sizeof(g_events[n].name), "%s", name ? name : "(none)");
+            }
+        }
+        if (n < std::size(g_events)) {
+            Logger::Info("TEST MODE: CreateEventA(\"%s\") (returns to 0x%08X) made without a name (handle 0x%X).",
+                         name ? name : "(none)", caller, static_cast<unsigned>(reinterpret_cast<uintptr_t>(h)));
+        }
+        SetLastError(err);
+        return h;
+    }
+
+    // What the handle is now: 0 = not an event (closed; the value may belong to something else), 1 = an event
+    // without a name, 2 = an event with a name. Asked from Windows (NtQueryObject), not taken from what was requested.
+    int EventNameState(HANDLE h) {
+        using PFN_NtQueryObject = LONG(NTAPI*)(HANDLE, int, void*, ULONG, ULONG*);
+        static const auto query = reinterpret_cast<PFN_NtQueryObject>(
+            reinterpret_cast<void*>(GetProcAddress(GetModuleHandleA("ntdll.dll"), "NtQueryObject")));
+        if (!query || !h) return 0;
+        struct UStr { USHORT len, cap; const wchar_t* text; };
+        alignas(8) uint8_t buf[1024]{};
+        ULONG got = 0;
+        if (query(h, 2 /* ObjectTypeInformation: the type's name first */, buf, sizeof(buf), &got) < 0) return 0;
+        const auto* type = reinterpret_cast<const UStr*>(buf);
+        if (type->len != 5 * sizeof(wchar_t) || !type->text || std::memcmp(type->text, L"Event", type->len) != 0) return 0;
+        if (query(h, 1 /* ObjectNameInformation */, buf, sizeof(buf), &got) < 0) return 2;  // too long for the buffer: a name
+        return reinterpret_cast<const UStr*>(buf)->len ? 2 : 1;
+    }
+
+    // " events=3 eventsUnnamed=3 eventsNamed=0 eventsClosed=0 eventNames=Mouse Event|Keyboard Event|Wake up"
+    std::string DescribeEvents() {
+        EventRec recs[std::size(g_events)];
+        unsigned calls = 0;
+        {
+            std::lock_guard<std::mutex> lock(g_eventLock);
+            calls = g_eventCount;
+            std::memcpy(recs, g_events, sizeof(recs));
+        }
+        unsigned unnamed = 0, named = 0, closed = 0;
+        std::string names;
+        for (unsigned i = 0; i < calls && i < std::size(recs); ++i) {
+            const int st = EventNameState(recs[i].handle);
+            ++(st == 1 ? unnamed : (st == 2 ? named : closed));
+            names += (names.empty() ? "" : "|");
+            names += recs[i].name;
+        }
+        char head[120];
+        std::snprintf(head, sizeof(head), " events=%u eventsUnnamed=%u eventsNamed=%u eventsClosed=%u eventNames=", calls, unnamed, named, closed);
+        return head + names;
+    }
+
+    // ---- laboratory: several instances on one PC (docs\COOP_PLAN.md §6.1, WP-01a) ---------------------
+    // tools\coop_lab.ps1 starts Game.exe from copies of the game ("mirrors", coopmirror\<name>) with SHERWOODFIX_TEST=1
+    // and SHERWOODFIX_LAB=<name>. Only in test mode: a game the player starts never gets here.
+    char g_labName[20]{};
+    bool g_labChecked = false;
+
+    // The same directory? By what the two paths open (volume and file number), so that spelling, short names and
+    // links do not matter; by the spelled paths only if Windows will not say.
+    bool SameDirectory(const char* a, const char* b) {
+        auto open = [](const char* p) {
+            return CreateFileA(p, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                               FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+        };
+        const HANDLE ha = open(a), hb = open(b);
+        BY_HANDLE_FILE_INFORMATION ia{}, ib{};
+        const bool known = ha != INVALID_HANDLE_VALUE && hb != INVALID_HANDLE_VALUE &&
+                           GetFileInformationByHandle(ha, &ia) && GetFileInformationByHandle(hb, &ib);
+        if (ha != INVALID_HANDLE_VALUE) CloseHandle(ha);
+        if (hb != INVALID_HANDLE_VALUE) CloseHandle(hb);
+        if (known) {
+            return ia.dwVolumeSerialNumber == ib.dwVolumeSerialNumber && ia.nFileIndexHigh == ib.nFileIndexHigh &&
+                   ia.nFileIndexLow == ib.nFileIndexLow;
+        }
+        std::string sa(a), sb(b);
+        while (!sa.empty() && (sa.back() == '\\' || sa.back() == '/')) sa.pop_back();
+        while (!sb.empty() && (sb.back() == '\\' || sb.back() == '/')) sb.pop_back();
+        return _stricmp(sa.c_str(), sb.c_str()) == 0;
+    }
+
+    // (1) The game takes Data\Savegame, Data\RobinHood.bks, Campaign.bck and the language folder from the process's
+    // WORKING DIRECTORY, not from where Game.exe lies (docs\COOP_PLAN.md §2.5): a mirror's instance started with the
+    // project folder as its working directory would log into the mirror and play on the player's saves. Such an
+    // instance ends here, in DllMain, before the game has opened anything.
+    void LabCheckWorkingDirectory() {
+        char exe[MAX_PATH]{}, cwd[MAX_PATH]{};
+        GetModuleFileNameA(nullptr, exe, MAX_PATH);
+        std::string dir(exe);
+        dir.erase(dir.find_last_of("\\/"));
+        const DWORD n = GetCurrentDirectoryA(MAX_PATH, cwd);
+        if (n > 0 && n < MAX_PATH && SameDirectory(cwd, dir.c_str())) {
+            Logger::Info("LAB %s: the working directory is the folder of Game.exe (%s).", g_labName, dir.c_str());
+            return;
+        }
+        Logger::Error("LAB %s: the working directory \"%s\" is NOT the folder of Game.exe \"%s\" - the game would take "
+                      "Data\\Savegame, Data\\RobinHood.bks, Campaign.bck and the language folder from there. Ending this instance.",
+                      g_labName, cwd, dir.c_str());
+        Logger::Shutdown();
+        TerminateProcess(GetCurrentProcess(), 4);
+    }
+
+    // (5) The player has priority: a laboratory instance ends itself as soon as another Game.exe shows a window (the
+    // player started the game). Looked for here and not by the script that started the instances - a script does
+    // not outlive the tool call that ran it. Needs no access to the other process (it may run as administrator).
+    struct ForeignWindow {
+        DWORD pids[64];
+        int   count;
+        DWORD pid;
+        HWND  wnd;
+    };
+
+    BOOL CALLBACK FindForeignGameWindow(HWND wnd, LPARAM lp) {
+        auto* f = reinterpret_cast<ForeignWindow*>(lp);
+        if (!IsWindowVisible(wnd)) return TRUE;
+        DWORD pid = 0;
+        GetWindowThreadProcessId(wnd, &pid);
+        for (int i = 0; i < f->count; ++i) {
+            if (f->pids[i] == pid) {
+                f->pid = pid;
+                f->wnd = wnd;
+                return FALSE;
+            }
+        }
+        return TRUE;
+    }
+
+    bool OtherGameVisible(DWORD& pid, HWND& wnd) {
+        ForeignWindow f{};
+        const DWORD self = GetCurrentProcessId();
+        const HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if (snap == INVALID_HANDLE_VALUE) return false;
+        PROCESSENTRY32 pe{};
+        pe.dwSize = sizeof(pe);
+        if (Process32First(snap, &pe)) {
+            do {
+                if (pe.th32ProcessID != self && _stricmp(pe.szExeFile, "Game.exe") == 0 && f.count < static_cast<int>(std::size(f.pids))) {
+                    f.pids[f.count++] = pe.th32ProcessID;
+                }
+            } while (Process32Next(snap, &pe));
+        }
+        CloseHandle(snap);
+        if (f.count == 0) return false;
+        EnumWindows(FindForeignGameWindow, reinterpret_cast<LPARAM>(&f));
+        pid = f.pid;
+        wnd = f.wnd;
+        return f.wnd != nullptr;
+    }
+
+    void LabEndForPlayer(DWORD pid, HWND wnd) {
+        char title[128]{}, cls[64]{};
+        GetWindowTextA(wnd, title, sizeof(title));      // another process's window: read from the window, no message sent
+        GetClassNameA(wnd, cls, sizeof(cls));
+        Logger::Warn("LAB %s: another Game.exe (PID %lu) shows a window (\"%s\", class %s) - the player has priority. Ending this instance.",
+                     g_labName, pid, title, cls);
+        Logger::Shutdown();
+        TerminateProcess(GetCurrentProcess(), 5);
+    }
+
+    DWORD WINAPI LabGuardThread(LPVOID) {
+        for (;;) {
+            Sleep(2000);
+            DWORD pid = 0;
+            HWND wnd = nullptr;
+            if (OtherGameVisible(pid, wnd)) LabEndForPlayer(pid, wnd);
+        }
     }
 
     void QueueMove(int dx, int dy) {
@@ -268,6 +467,7 @@ namespace {
             ReadMem(kAddrEnginePtr, &engine, sizeof(engine));
             float cam[2]{}, mapSize[2]{}, view[2]{}, zoom = 0;
             uint8_t camState = 0;
+            uint32_t tick = 0;
             if (engine) {
                 const auto e = reinterpret_cast<uintptr_t>(engine);
                 ReadMem(e + 0x4738, cam, sizeof(cam));
@@ -275,13 +475,22 @@ namespace {
                 ReadMem(e + 0x4728, view, sizeof(view));
                 ReadMem(e + 0x475C, &zoom, sizeof(zoom));
                 ReadMem(e + 0x48C0, &camState, 1);
+                ReadMem(e + 0x4A94, &tick, sizeof(tick));       // the engine's tick counter
             }
             int iw = 0, ih = 0;
             WindowManager::GetInternalResolution(iw, ih);
-            Ack(seq, "ok active=%u cursor=%.0f,%.0f internal=%dx%d engine=%d map=%.0fx%.0f viewport=%.0fx%.0f cam=%.0f,%.0f zoom=%.2f camState=%u desktopBlocked=%u hd=%s hdSprites=%u hdColourDiff=%.1f between=%s hdBetween=%u",
+            // appended (the fields before stay where the scripts look for them): the engine's tick counter, the
+            // laboratory instance's name and its file opens (diag.cpp), the events the game made (see DescribeEvents)
+            unsigned fileOpens = 0, fileOutside = 0;
+            Diag::LabFileStats(fileOpens, fileOutside);
+            char labText[96];
+            std::snprintf(labText, sizeof(labText), " tick=%u lab=%s fileOpens=%u fileOutside=%u", tick, LabName()[0] ? LabName() : "-",
+                          fileOpens, fileOutside);
+            Ack(seq, "ok active=%u cursor=%.0f,%.0f internal=%dx%d engine=%d map=%.0fx%.0f viewport=%.0fx%.0f cam=%.0f,%.0f zoom=%.2f camState=%u desktopBlocked=%u hd=%s hdSprites=%u hdColourDiff=%.1f between=%s hdBetween=%u%s%s",
                 active, cx, cy, iw, ih, engine ? 1 : 0, mapSize[0], mapSize[1], view[0], view[1], cam[0], cam[1], zoom, camState,
                 g_desktopCallsBlocked.load(), DDM::HD::CurrentVariantName(), DDM::HD::Sprites::FramesDrawn(),
-                DDM::HD::Sprites::WorstColourDiff(), DDM::HD::BetweenOn() ? "on" : "off", DDM::HD::Sprites::BetweenDrawn());
+                DDM::HD::Sprites::WorstColourDiff(), DDM::HD::BetweenOn() ? "on" : "off", DDM::HD::Sprites::BetweenDrawn(),
+                labText, DescribeEvents().c_str());
         } else if (!std::strcmp(cmd, "zoomin") || !std::strcmp(cmd, "zoomout")) {
             // the engine's own zoom requests, run on the main thread at the next game tick
             g_mainCmd.store(cmd[4] == 'i' ? 1 : 2);
@@ -919,6 +1128,23 @@ bool Enabled() {
     return g_enabled;
 }
 
+// "" unless this is a laboratory instance: test mode and SHERWOODFIX_LAB=<name> (letters, digits, '_', '-').
+const char* LabName() {
+    if (!g_labChecked) {
+        char v[64]{};
+        if (Enabled() && GetEnvironmentVariableA("SHERWOODFIX_LAB", v, sizeof(v)) > 0) {
+            size_t n = 0;
+            for (const char* p = v; *p && n + 1 < sizeof(g_labName); ++p) {
+                const char c = *p;
+                if ((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_' || c == '-') g_labName[n++] = c;
+            }
+            g_labName[n] = 0;
+        }
+        g_labChecked = true;
+    }
+    return g_labName;
+}
+
 void Init() {
     if (!Enabled()) {
         // SHERWOODFIX_QUIET=1: an ordinary, visible run without sound (tools\gamectl.ps1 -Quiet),
@@ -932,6 +1158,15 @@ void Init() {
         return;
     }
 
+    // Laboratory instance: first of all, is it in its own copy of the game - and is the player not playing?
+    const bool lab = LabName()[0] != 0;
+    if (lab) {
+        LabCheckWorkingDirectory();
+        DWORD pid = 0;
+        HWND wnd = nullptr;
+        if (OtherGameVisible(pid, wnd)) LabEndForPlayer(pid, wnd);
+    }
+
     char exe[MAX_PATH]{};
     GetModuleFileNameA(nullptr, exe, MAX_PATH);
     std::string dir(exe);
@@ -942,6 +1177,26 @@ void Init() {
     CreateDirectoryA(g_dir.c_str(), nullptr);
 
     g_marker = CreateEventA(nullptr, TRUE, FALSE, "Local\\SherwoodFixTestInstance");
+
+    // The game's events without names - here, in DllMain: its input thread makes two of them as soon as it starts.
+    const bool eventsOk = PatchIat(kIatCreateEventA, reinterpret_cast<void*>(&Hook_CreateEventA), reinterpret_cast<void**>(&o_CreateEventA));
+    if (eventsOk) {
+        Logger::Info("TEST MODE: the game's events (\"Mouse Event\", \"Keyboard Event\", \"Wake up\") are made without names - "
+                     "not shared with other Game.exe processes.");
+    } else {
+        Logger::Warn("TEST MODE: the game's import of CreateEventA could not be replaced - its three named events stay shared "
+                     "with every other Game.exe.");
+    }
+    if (lab) {
+        if (!eventsOk) {
+            Logger::Error("LAB %s: without that an instance takes input signals from the player's game - ending this instance.", g_labName);
+            Logger::Shutdown();
+            TerminateProcess(GetCurrentProcess(), 6);
+        }
+        CreateThread(nullptr, 0, LabGuardThread, nullptr, 0, nullptr);
+        Logger::Warn("LAB %s (SHERWOODFIX_LAB): laboratory instance - ends itself when another Game.exe shows a window (checked every 2 s).",
+                     g_labName);
+    }
 
     bool cursorPosSafe = false;
     const int notIsolated = IsolateDesktop(cursorPosSafe);

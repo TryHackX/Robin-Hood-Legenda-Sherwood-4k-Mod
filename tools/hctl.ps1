@@ -7,15 +7,27 @@
 #   -Crop "x,y,w,h" cut this rectangle out of the dump (pixels of the dumped image)
 #   -MaxWidth n     shrink the saved PNG to at most n pixels wide (0 = keep; default 1600)
 #   -Wait ms        sleep after the commands (before the shot)
+#   -Root dir       the folder of the Game.exe to talk to (default: the project folder). A laboratory instance
+#                   (tools\coop_lab.ps1) runs from its own copy of the game and has its own command channel there:
+#                   -Root coopmirror\A  ->  coopmirror\A\tools\out\harness\cmd.txt / ack.txt, shots in coopmirror\A\tools\out
 # Commands (src\test_harness.h): move DX DY | moveto X Y | click [L|R] | down [L|R] | up [L|R] |
 #   key DIK [HOLD_MS] | shot NAME | shotout NAME | mem ADDR LEN | stat | quit
 # DIK scan codes: 0x01 Esc, 0x1C Enter, 0x39 Space, 0x0F Tab, 0x3B.. F1.., arrows 0xC8/0xD0/0xCB/0xCD.
 param(
     [string[]]$Cmd = @(), [int]$TimeoutMs = 15000, [string]$Shot = '', [string]$ShotOut = '',
-    [string]$Crop = '', [int]$MaxWidth = 1600, [int]$Wait = 0
+    [string]$Crop = '', [int]$MaxWidth = 1600, [int]$Wait = 0, [string]$Root = ''
 )
 
-$root = Split-Path -Parent $PSScriptRoot
+# ($root and the parameter -Root are one variable: PowerShell names ignore case)
+$project = Split-Path -Parent $PSScriptRoot
+if ($Root) {
+    # a relative -Root is taken from the project folder, wherever the script was called from
+    $given = if ([IO.Path]::IsPathRooted($Root)) { $Root } else { Join-Path $project $Root }
+    if (-not (Test-Path -LiteralPath (Join-Path $given 'Game.exe'))) { Write-Output "err -Root: no Game.exe in $given"; exit 2 }
+    $root = (Resolve-Path -LiteralPath $given).Path.TrimEnd('\')
+} else {
+    $root = $project
+}
 $dir  = Join-Path $root 'tools\out\harness'
 New-Item -ItemType Directory -Force $dir | Out-Null
 $cmdFile = Join-Path $dir 'cmd.txt'

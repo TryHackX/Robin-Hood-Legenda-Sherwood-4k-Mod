@@ -1,0 +1,39 @@
+﻿x87table - krótki test procesora przed wspólną grą (co-op) w "Robin Hood: Legenda Sherwood"
+=========================================================================================
+
+Po co to jest
+-------------
+W grze we dwóch oba komputery muszą liczyć dokładnie tak samo, co do ostatniej cyfry.
+Ten program sprawdza, czy Twój procesor daje te same wyniki obliczeń co procesor drugiego
+gracza. Gra nie jest do tego potrzebna.
+
+Co zrobić (około minuty)
+------------------------
+1. Zapisz plik x87table.exe w zwykłym folderze, na przykład na Pulpicie.
+   Jeśli dostałeś archiwum ZIP, najpierw je wypakuj - nie uruchamiaj programu prosto z archiwum.
+
+2. Uruchom x87table.exe (dwa kliknięcia).
+   Windows może pokazać niebieskie okno "System Windows ochronił ten komputer" (SmartScreen),
+   bo program nie ma podpisu cyfrowego. Kliknij:  Więcej informacji  ->  Uruchom mimo to.
+
+3. Otworzy się czarne okno z tekstem. Poczekaj na napis "Gotowe" - zwykle kilkanaście sekund,
+   najwyżej około minuty. Potem naciśnij Enter, okno się zamknie.
+
+4. Obok programu pojawi się plik  x87table_result.txt  (około 0,7 MB).
+   Odeślij ten jeden plik. To wszystko.
+
+Co program robi, a czego nie
+----------------------------
+- Liczy na procesorze tabelę wyników (sinus, cosinus, tangens, logarytm, potęga, pierwiastek)
+  i zapisuje ją do pliku tekstowego.
+- W pliku są tylko liczby i nazwa modelu procesora. Nie ma w nim nazw kont, plików ani żadnych
+  danych osobistych - można go otworzyć w Notatniku i sprawdzić.
+- Niczego nie instaluje, nie zmienia ustawień i nie łączy się z internetem.
+- Po odesłaniu wyniku program i plik wyniku można skasować.
+
+Gdyby coś poszło nie tak
+------------------------
+- Okno zamknęło się od razu albo plik się nie pojawił: przenieś x87table.exe do innego
+  folderu (np. Dokumenty) i uruchom jeszcze raz.
+- Program antywirusowy zablokował plik: napisz o tym, nie trzeba niczego wyłączać na siłę.
+- W każdym innym przypadku: zrób zdjęcie albo zrzut czarnego okna i wyślij je z krótkim opisem.

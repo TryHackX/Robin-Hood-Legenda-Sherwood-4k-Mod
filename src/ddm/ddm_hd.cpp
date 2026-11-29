@@ -159,6 +159,46 @@ namespace {
         return path;
     }
 
+    // ---- test mode: the HD pictures of another folder, read only (docs\COOP_PLAN.md §6.1 item 4) --------
+    // A laboratory instance runs from a copy of the game without hd\ (23 GB; no links - a refreshed copy with a
+    // link in it once deleted the link's target). SHERWOODFIX_HDROOT=<the project's hd folder>, honoured in test mode
+    // (SHERWOODFIX_TEST=1) only, makes this file read hd\maps and hd\maps4k from there and switches every collector
+    // of pictures without an HD version off (WorkFolder() == ""): nothing is ever written under that folder.
+    // The value is the hd folder itself (...\hd) or the folder that holds it. NOT covered yet: the readers with a
+    // GameDir() of their own (ddm_hd_sprites.cpp, ddm_hd_font.cpp, ddm_hd_menu.cpp, ddm_hd_patch.cpp) - they still
+    // look under the folder of Game.exe (WP-INT: use DDM::HD::HdBaseFolder()).
+    bool g_hdRootSet = false;
+
+    const std::string& HdBase() {       // the folder that holds hd\, with a trailing backslash
+        static const std::string base = [] {
+            char v[MAX_PATH]{};
+            if (TestHarness::Enabled() && GetEnvironmentVariableA("SHERWOODFIX_HDROOT", v, sizeof(v)) > 0) {
+                std::string root(v);
+                while (!root.empty() && (root.back() == '\\' || root.back() == '/')) root.pop_back();
+                auto isDir = [](const std::string& p) {
+                    const DWORD a = GetFileAttributesA(p.c_str());
+                    return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY);
+                };
+                std::string holder;
+                const size_t cut = root.find_last_of("\\/");
+                if (isDir(root + "\\hd")) {
+                    holder = root + "\\";
+                } else if (cut != std::string::npos && _stricmp(root.c_str() + cut + 1, "hd") == 0 && isDir(root)) {
+                    holder = root.substr(0, cut + 1);
+                }
+                if (!holder.empty()) {
+                    g_hdRootSet = true;
+                    Logger::Warn("TEST MODE: HD pictures are read from %shd\\ (SHERWOODFIX_HDROOT) - backgrounds (hd\\maps, hd\\maps4k) "
+                                 "only; nothing is collected (hd\\work off).", holder.c_str());
+                    return holder;
+                }
+                Logger::Warn("TEST MODE: SHERWOODFIX_HDROOT=%s is not an hd folder - ignored.", v);
+            }
+            return GameDir();
+        }();
+        return base;
+    }
+
     uint8_t* Engine() {
         __try {
             return *reinterpret_cast<uint8_t**>(kAddrEnginePtr);
@@ -289,7 +329,7 @@ namespace {
     void ScanVariants() {
         if (g_scanned) return;
         g_scanned = true;
-        const std::string base = GameDir() + "hd\\maps\\";
+        const std::string base = HdBase() + "hd\\maps\\";
         WIN32_FIND_DATAA fd{};
         HANDLE find = FindFirstFileA((base + "*").c_str(), &fd);
         if (find != INVALID_HANDLE_VALUE) {
@@ -339,7 +379,7 @@ namespace {
         char name[160];
         std::snprintf(name, sizeof(name), "hd\\maps\\%s\\%016llx.hdmap", g_variants[static_cast<size_t>(m.variant)].c_str(),
                       static_cast<unsigned long long>(m.key));
-        const std::string path = GameDir() + name;
+        const std::string path = HdBase() + name;
         m.file = CreateFileA(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (m.file == INVALID_HANDLE_VALUE) {
             m.state = Load::Missing;
@@ -2127,6 +2167,12 @@ std::string GameFolder() {
     return GameDir();
 }
 
+// The folder that holds hd\ (trailing backslash): the game's folder, or in test mode the one SHERWOODFIX_HDROOT names
+// (see HdBase). Declared where it is used (ddm_present.cpp) until WP-INT moves the declaration into ddm_hd.h.
+std::string HdBaseFolder() {
+    return HdBase();
+}
+
 const std::string& WorkFolder() {
     // with the tools that use what is collected (tools\hd): earlier versions created hd\work for every player
     static const std::string work = [] {
@@ -2134,6 +2180,8 @@ const std::string& WorkFolder() {
             const DWORD a = GetFileAttributesA(p.c_str());
             return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY);
         };
+        HdBase();
+        if (g_hdRootSet) return std::string();      // test mode, HD pictures of another folder: read only
         const std::string dir = GameDir() + "hd\\work\\";
         return (isDir(dir) && isDir(GameDir() + "tools\\hd")) ? dir : std::string();
     }();

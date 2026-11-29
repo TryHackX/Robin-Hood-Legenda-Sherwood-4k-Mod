@@ -6,8 +6,12 @@
 #include "test_harness.h"
 #include "watchdog.h"
 #include <MinHook.h>
+#include <cstdio>
 #include <cstring>
 #include <algorithm>
+
+// test_harness.cpp (laboratory, docs\COOP_PLAN.md §6.1): the declaration belongs in test_harness.h (WP-INT)
+namespace TestHarness { const char* LabName(); }
 
 namespace WindowManager {
     namespace {
@@ -23,6 +27,11 @@ namespace WindowManager {
 
         int  g_savedMouseParams[3] = { 0, 0, 0 };
         bool g_mouseParamsSaved = false;
+
+        // test mode only (see Hook_SetWindowTextA): the title the game's single-instance check looks for, and what a
+        // hidden test instance appends to it (" [lab A]" / " [test]"; empty in a normal game)
+        const char kGameTitle[] = "Robin Hood - Legend Of Sherwood";
+        char g_titleSuffix[32]{};
 
         using PFN_CreateWindowExA = HWND(WINAPI*)(DWORD, LPCSTR, LPCSTR, DWORD, int, int, int, int, HWND, HMENU, HINSTANCE, LPVOID);
         using PFN_SetWindowLongA  = LONG(WINAPI*)(HWND, int, LONG);
@@ -159,10 +168,17 @@ namespace WindowManager {
                                     (lpClassName && (reinterpret_cast<uintptr_t>(lpClassName) > 0xFFFF) &&
                                      std::strstr(lpClassName, "Robin Hood") != nullptr);
 
+            char testTitle[256];
             if (isMainGameWindow && TestHarness::Enabled()) {
                 // invisible, never activated, no taskbar button
                 dwStyle &= ~static_cast<DWORD>(WS_VISIBLE);
                 dwExStyle |= WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
+                // never under the title the game's single-instance check looks for (see Hook_SetWindowTextA; the
+                // game creates the window under another one - this is for a build that would not)
+                if (lpWindowName && std::strcmp(lpWindowName, kGameTitle) == 0 && g_titleSuffix[0]) {
+                    std::snprintf(testTitle, sizeof(testTitle), "%s%s", lpWindowName, g_titleSuffix);
+                    lpWindowName = testTitle;
+                }
             }
             if (isMainGameWindow) {
                 RefreshMonitorDimensions();
@@ -282,6 +298,52 @@ namespace WindowManager {
             }
             return o_IsIconic(hWnd);
         }
+
+        // ---- test mode: another window title (docs\COOP_PLAN.md §2.5, §6.1 item 2) -----------------------
+        // The game allows one copy of itself: WinMain looks for a window of class "SBDRAW" with the title "Robin Hood -
+        // Legend Of Sherwood" (FindWindowA at 0x0040A2B3) and, if there is one - a hidden one too - activates it and
+        // exits. The window is created under another title; the game's only SetWindowTextA (0x005E3F58, import slot
+        // 0x0067723C) gives it that one. A hidden test instance keeps the title from being found: with it the player
+        // could not start his own game while a laboratory instance (another folder: not ended by the watchdog) runs,
+        // and a second laboratory instance would not start. Game.exe's import only, test mode only.
+        constexpr uintptr_t kIatSetWindowTextA = 0x0067723C;
+        using PFN_SetWindowTextA = BOOL(WINAPI*)(HWND, LPCSTR);
+        PFN_SetWindowTextA o_SetWindowTextA = nullptr;
+
+        BOOL WINAPI Hook_SetWindowTextA(HWND hWnd, LPCSTR text) {
+            char title[256];
+            std::snprintf(title, sizeof(title), "%s%s", text ? text : "", g_titleSuffix);
+            const BOOL ok = o_SetWindowTextA(hWnd, title);
+            const DWORD err = GetLastError();
+            static bool s_logged = false;
+            if (!s_logged) {
+                s_logged = true;
+                Logger::Info("TEST MODE: window title \"%s\" instead of \"%s\" (the game's single-instance check does not find this window).",
+                             title, text ? text : "");
+            }
+            SetLastError(err);
+            return ok;
+        }
+
+        // false = the title could not be taken over (the caller decides what that means)
+        bool InstallTestTitle() {
+            const char* lab = TestHarness::LabName();
+            if (lab[0]) std::snprintf(g_titleSuffix, sizeof(g_titleSuffix), " [lab %s]", lab);
+            else std::snprintf(g_titleSuffix, sizeof(g_titleSuffix), " [test]");
+            // whatever the loader put into the slot stays the target (as for CreateFileA in diag.cpp)
+            auto** slot = reinterpret_cast<void**>(kIatSetWindowTextA);
+            void* current = *slot;
+            MEMORY_BASIC_INFORMATION mbi{};
+            DWORD oldProt = 0;
+            if (!current || VirtualQuery(current, &mbi, sizeof(mbi)) != sizeof(mbi) || mbi.State != MEM_COMMIT ||
+                mbi.Type != MEM_IMAGE || !VirtualProtect(slot, sizeof(void*), PAGE_READWRITE, &oldProt)) {
+                return false;
+            }
+            o_SetWindowTextA = reinterpret_cast<PFN_SetWindowTextA>(current);
+            *slot = reinterpret_cast<void*>(&Hook_SetWindowTextA);
+            VirtualProtect(slot, sizeof(void*), oldProt, &oldProt);
+            return true;
+        }
     }
 
     void EnforceHighDPIAwareness() {
@@ -326,6 +388,17 @@ namespace WindowManager {
         g_hasLocalDDrawWrapper = DetectLocalDDrawWrapper();
         Logger::Info("Detected primary monitor native resolution: %dx%d (Local DDraw Wrapper=%d)",
                      g_monitorWidth, g_monitorHeight, g_hasLocalDDrawWrapper ? 1 : 0);
+
+        if (TestHarness::Enabled() && !InstallTestTitle()) {
+            const char* lab = TestHarness::LabName();
+            Logger::Warn("TEST MODE: the game's import of SetWindowTextA could not be replaced - the hidden window keeps the game's title.");
+            if (lab[0]) {
+                // with the game's title on a laboratory window the player's own game would refuse to start
+                Logger::Error("LAB %s: a laboratory instance must not carry the game's window title - ending this instance.", lab);
+                Logger::Shutdown();
+                TerminateProcess(GetCurrentProcess(), 7);
+            }
+        }
 
         HMODULE hUser32 = GetModuleHandleA("user32.dll");
         if (!hUser32) return false;

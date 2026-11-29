@@ -6,11 +6,17 @@
 #include <MinHook.h>
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <cstdio>
 #include <cstring>
+#include <mutex>
 #include <string>
 #include <unordered_map>
 #include <vector>
+
+// Laboratory (docs\COOP_PLAN.md §6.1, WP-01a): the declarations belong in test_harness.h / diag.h (WP-INT).
+namespace TestHarness { const char* LabName(); }
+namespace Diag { void LabFileStats(unsigned& opens, unsigned& outside); }
 
 namespace Diag {
 namespace {
@@ -250,12 +256,112 @@ namespace {
     PFN_CreateFileA o_CreateFileA = nullptr;
     std::atomic<int> g_fileFailLogged{ 0 };
 
+    // ---------------------------------------------------------------- laboratory: where the game's files are
+    // (docs\COOP_PLAN.md §2.5, §6.1 item 7.) The game opens Data\..., Campaign.bck and the language folder (1045\...)
+    // relative to the process's WORKING DIRECTORY, not to Game.exe. A laboratory instance (SHERWOODFIX_LAB, test mode
+    // only) has to stay inside its own copy of the game: the full path of every file the game opens - as Windows
+    // names the opened file, links resolved - is compared with the folder of Game.exe. Logged with that path: the
+    // first read and the first write of the sprite bank (.bks), of each file under Savegame, of Campaign.bck and of
+    // the first files of the language folder - and every open outside the folder of Game.exe.
+    bool   g_labPaths = false;
+    char   g_labRoot[MAX_PATH * 2]{};       // the folder of Game.exe as Windows names it, with a trailing backslash
+    size_t g_labRootLen = 0;
+    std::atomic<unsigned> g_labOpens{ 0 }, g_labOutside{ 0 };
+    std::mutex g_labLock;
+    std::vector<std::string> g_labSeen;     // "<category><r|w><path>" logged already
+    int g_labLogged[5]{};                   // lines per category (under g_labLock)
+
+    bool FinalPathOf(HANDLE h, char* out, DWORD size) {
+        const DWORD n = GetFinalPathNameByHandleA(h, out, size, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+        if (n == 0 || n >= size) return false;
+        if (std::strncmp(out, "\\\\?\\UNC\\", 8) == 0) {
+            std::memmove(out + 2, out + 8, std::strlen(out + 8) + 1);       // \\?\UNC\server\share -> \\server\share
+        } else if (std::strncmp(out, "\\\\?\\", 4) == 0) {
+            std::memmove(out, out + 4, std::strlen(out + 4) + 1);
+        }
+        return true;
+    }
+
+    void LabPathsInit() {
+        char exe[MAX_PATH]{};
+        GetModuleFileNameA(nullptr, exe, MAX_PATH);
+        std::string dir(exe);
+        dir.erase(dir.find_last_of("\\/"));
+        const HANDLE h = CreateFileA(dir.c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                                     FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+        if (h == INVALID_HANDLE_VALUE || !FinalPathOf(h, g_labRoot, sizeof(g_labRoot) - 2)) {
+            std::snprintf(g_labRoot, sizeof(g_labRoot) - 2, "%s", dir.c_str());
+        }
+        if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+        g_labRootLen = std::strlen(g_labRoot);
+        if (g_labRootLen && g_labRoot[g_labRootLen - 1] != '\\') g_labRoot[g_labRootLen++] = '\\';
+        g_labRoot[g_labRootLen] = 0;        // (FinalPathOf leaves the tail of the longer \\?\ form behind the end)
+        g_labPaths = true;
+        Logger::Info("LAB %s: every file the game opens is checked against %s (lines \"LAB path\").", TestHarness::LabName(), g_labRoot);
+    }
+
+    void LabNoteOpen(LPCSTR name, HANDLE h, DWORD access, DWORD err) {
+        static const char* const kCategory[5] = { "bks", "Savegame", "Campaign.bck", "language", "other" };
+        static const int kMaxLines[5] = { 6, 80, 6, 8, 40 };
+        char full[MAX_PATH * 2]{};
+        const bool opened = h != INVALID_HANDLE_VALUE;
+        if (!opened || !FinalPathOf(h, full, sizeof(full))) {
+            if (!name || !GetFullPathNameA(name, sizeof(full), full, nullptr)) std::snprintf(full, sizeof(full), "%s", name ? name : "(null)");
+        }
+        const bool inside = _strnicmp(full, g_labRoot, g_labRootLen) == 0;
+        g_labOpens.fetch_add(1, std::memory_order_relaxed);
+        if (!inside) g_labOutside.fetch_add(1, std::memory_order_relaxed);
+
+        std::string low(full);
+        for (char& c : low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        auto endsWith = [&](const char* tail) {
+            const size_t n = std::strlen(tail);
+            return low.size() >= n && low.compare(low.size() - n, n, tail) == 0;
+        };
+        int cat = 4;
+        if (endsWith(".bks")) cat = 0;
+        else if (low.find("\\savegame") != std::string::npos) cat = 1;
+        else if (endsWith("campaign.bck")) cat = 2;
+        else {
+            // a language folder: a path component of four digits (1045\ = Polish) followed by more
+            for (size_t i = 0; i + 5 < low.size(); ++i) {
+                if (low[i] == '\\' && low[i + 5] == '\\' && std::isdigit(static_cast<unsigned char>(low[i + 1])) &&
+                    std::isdigit(static_cast<unsigned char>(low[i + 2])) && std::isdigit(static_cast<unsigned char>(low[i + 3])) &&
+                    std::isdigit(static_cast<unsigned char>(low[i + 4]))) {
+                    cat = 3;
+                    break;
+                }
+            }
+        }
+        if (cat == 4 && inside) return;         // the rest of the game's data inside its own folder: counted only
+
+        const bool write = (access & (GENERIC_WRITE | GENERIC_ALL | FILE_WRITE_DATA | FILE_APPEND_DATA)) != 0;
+        const int group = inside ? cat : 4;     // everything outside shares the "outside" budget of lines
+        {
+            std::lock_guard<std::mutex> lock(g_labLock);
+            if (g_labLogged[group] >= kMaxLines[group]) return;
+            std::string key = std::string(1, static_cast<char>('0' + cat)) + (write ? 'w' : 'r') + (opened ? 'o' : 'f') + low;
+            if (std::find(g_labSeen.begin(), g_labSeen.end(), key) != g_labSeen.end()) return;
+            g_labSeen.push_back(std::move(key));
+            ++g_labLogged[group];
+        }
+        char failed[48]{};
+        if (!opened) std::snprintf(failed, sizeof(failed), " (not opened: error %lu)", err);
+        if (inside) {
+            Logger::Info("LAB path [%s] %s \"%s\" -> %s%s", kCategory[cat], write ? "write" : "read", name ? name : "(null)", full, failed);
+        } else {
+            Logger::Warn("LAB path OUTSIDE the folder of Game.exe [%s] %s \"%s\" -> %s%s", kCategory[cat], write ? "write" : "read",
+                         name ? name : "(null)", full, failed);
+        }
+    }
+
     HANDLE WINAPI Hook_CreateFileA(LPCSTR name, DWORD access, DWORD share, LPSECURITY_ATTRIBUTES sa,
                                    DWORD disposition, DWORD flags, HANDLE templ) {
         const HANDLE h = o_CreateFileA(name, access, share, sa, disposition, flags, templ);
         if (h != INVALID_HANDLE_VALUE) {
             const DWORD err = GetLastError();
             SaveThumbs::NoteFileOpened(name, access);   // a save's picture read: the load screen shows its date
+            if (g_labPaths) LabNoteOpen(name, h, access, err);
             SetLastError(err);
         }
         if (h == INVALID_HANDLE_VALUE) {
@@ -266,6 +372,7 @@ namespace {
                              err == ERROR_SHARING_VIOLATION ? " = in use by another process" : "",
                              name ? name : "(null)", access, share);
             }
+            if (g_labPaths) LabNoteOpen(name, h, access, err);
             SetLastError(err);
         }
         return h;
@@ -314,9 +421,13 @@ void Init() {
                                    mbi.State == MEM_COMMIT && mbi.Type == MEM_IMAGE;
         DWORD oldProt = 0;
         if (looksLikeCode && VirtualProtect(slot, sizeof(void*), PAGE_READWRITE, &oldProt)) {
+            if (TestHarness::LabName()[0]) LabPathsInit();     // laboratory instance: before the first open
             o_CreateFileA = reinterpret_cast<PFN_CreateFileA>(current);
             *slot = reinterpret_cast<void*>(&Hook_CreateFileA);
             VirtualProtect(slot, sizeof(void*), oldProt, &oldProt);
+        } else if (TestHarness::LabName()[0]) {
+            Logger::Warn("LAB %s: the game's import of CreateFileA could not be replaced - its file opens are not checked.",
+                         TestHarness::LabName());
         }
     }
 
@@ -340,6 +451,13 @@ void Init() {
         g_profThread = CreateThread(nullptr, 0, ProfilerThread, nullptr, 0, nullptr);
         Logger::Info("Diag: sampling profiler enabled (1 kHz, main thread TID=%lu).", g_mainTid);
     }
+}
+
+// Laboratory instance: files the game opened (or tried to) so far, and how many of them lie outside the folder of
+// Game.exe; both 0 in any other run. Shown by the test command "stat".
+void LabFileStats(unsigned& opens, unsigned& outside) {
+    opens = g_labOpens.load(std::memory_order_relaxed);
+    outside = g_labOutside.load(std::memory_order_relaxed);
 }
 
 void StopProfiler() {

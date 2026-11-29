@@ -1,6 +1,7 @@
 #include "view_zoom.h"
 #include "config.h"
 #include "coop_probe.h"
+#include "coop/coop.h"
 #include "logger.h"
 #include "ui_scale.h"
 #include "widescreen_patch.h"
@@ -141,9 +142,10 @@ namespace {
     bool CanZoomOutNow(const uint8_t* e) { return e && g_zTarget > ZMin(e) + 0.001f; }
 
     // the HUD's zoom buttons: enabled / greyed as the zoom allows (the game tells it after its
-    // own zoom animations only)
+    // own zoom animations only). The message goes to the live input translator - the object in E+0x68 and
+    // [0x006C0C4C] while a level runs; co-op may put another one there for a while (coop.h LiveTranslator)
     void RefreshHud(uint8_t* e) {
-        void* target = *reinterpret_cast<void**>(e + 0x68);
+        void* target = Coop::LiveTranslator();
         if (!target) return;
         const uint32_t value = (CanZoomInNow(e) ? 1u << 16 : 0u) | (CanZoomOutNow(e) ? 1u : 0u);
         alignas(8) uint8_t msg[64] = {};
@@ -252,7 +254,9 @@ namespace {
 
     void __fastcall Hook_ScreenToWorld(uint8_t* e, void* edx, float* out) {
         o_ScreenToWorld(e, edx, out);
-        ScreenToWorldShown(e, out);
+        // the shown part of the smooth zoom is this machine's view: not in a co-op phase (coop.h; always on without co-op)
+        if (Coop::ModInputMappingActive()) ScreenToWorldShown(e, out);
+        Coop::OnScreenToWorld(out);        // co-op: a command's own world point (WP-10a); nothing without co-op
         CoopProbe::OnScreenToWorld(out);   // background test only (co-op probe); returns at once otherwise
     }
 
@@ -394,7 +398,7 @@ void OnGameTick(uint8_t* e) {
         g_offY = vy - (cam[1] + H / (2.0f * z));
         if (g_zShown == g_zTarget) g_anchor = false;
     }
-    if (g_hudDirty) {
+    if (g_hudDirty && Coop::Context() == Coop::Ctx::Live) {    // (always Live without co-op)
         g_hudDirty = false;
         RefreshHud(e);
     }

@@ -24,9 +24,14 @@
 // the answer "<seq> ok|err ..." is appended to ack.txt. See tools\hctl.ps1.
 //   move DX DY | moveto X Y | click [L|R] | down [L|R] | up [L|R] | wheel N | key DIK [HOLD_MS]
 //   zoomin | zoomout | shot NAME | shotout NAME | mem ADDR LEN | stat | quit
+//   coop ... (the co-op probe, coop_probe.h) | co ... (co-op, src\coop\coop.h: "co help")
 namespace TestHarness {
     bool Enabled();
     void Init(); // DllMain, game process only
+
+    // "" unless this is a laboratory instance (docs\COOP_PLAN.md section 6.1): test mode and SHERWOODFIX_LAB=<name>
+    // (letters, digits, '_', '-'; at most 19). tools\coop_lab.ps1 starts such instances in copies of the game.
+    const char* LabName();
 
     struct InputRecord {
         uint32_t type; // 0 = mouse, 1 = keyboard (first argument of ProcessInputEvent)

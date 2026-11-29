@@ -90,13 +90,8 @@ namespace {
     unsigned g_glyphs = 0, g_glyphsNoHd = 0, g_pictures = 0, g_picturesNoHd = 0, g_copies = 0, g_created = 0, g_resets = 0;
     unsigned g_picLoaded = 0, g_picCollected = 0;
 
-    std::string GameDir() {
-        char exe[MAX_PATH]{};
-        GetModuleFileNameA(nullptr, exe, MAX_PATH);
-        std::string path(exe);
-        path.erase(path.find_last_of("\\/") + 1);
-        return path;
-    }
+    // the folder that holds hd\: the game's, in test mode the one SHERWOODFIX_HDROOT names (ddm_hd.h HdBaseFolder)
+    std::string HdRoot() { return DDM::HD::HdBaseFolder(); }
 
     bool FrameSized(const Buf& b) {
         int fw = 0, fh = 0;
@@ -212,7 +207,7 @@ namespace {
         if (g_picMissing.count(key)) return nullptr;
         char name[64];
         std::snprintf(name, sizeof(name), "%016llx.hdp", static_cast<unsigned long long>(key));
-        const std::string path = GameDir() + "hd\\menu_parts\\" + name;
+        const std::string path = HdRoot() + "hd\\menu_parts\\" + name;
         std::unique_ptr<Picture> p;
         HANDLE f = CreateFileA(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (f != INVALID_HANDLE_VALUE) {
@@ -1157,7 +1152,7 @@ namespace {
         if (it != cache.end()) return it->second.get();
         char name[64];
         std::snprintf(name, sizeof(name), "%016llx.hdp", static_cast<unsigned long long>(key));
-        const std::string path = GameDir() + "hd\\minimap\\" + kMinimapKind[kind] + "\\" + name;
+        const std::string path = HdRoot() + "hd\\minimap\\" + kMinimapKind[kind] + "\\" + name;
         std::unique_ptr<Picture> p;
         HANDLE f = CreateFileA(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (f != INVALID_HANDLE_VALUE) {

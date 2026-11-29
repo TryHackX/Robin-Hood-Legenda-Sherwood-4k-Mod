@@ -16,6 +16,11 @@
 #                                            SHERWOODFIX_INI, __COMPAT_LAYER=RunAsInvoker; -HdRoot: the project's hd\ read
 #                                            only; -NoPresent: frames drawn but not presented). REFUSES while any Game.exe
 #                                            that is not a laboratory instance runs (the player's game above all)
+#            [-Coop 0|1] [-CoopAddr a] [-CoopPort n] [-SaveRoot dir] [-TickMs n]   co-op of a SHERWOODFIX_COOP build
+#                                            (docs\COOP_PLAN.md appendix C, WP-00): SHERWOODFIX_COOP (overrides [Coop]
+#                                            Enabled of the mirror's INI), _COOP_ADDR, _COOP_PORT, SHERWOODFIX_SAVEROOT,
+#                                            SHERWOODFIX_TICKMS (a tick every n ms; only with co-op on). Not given = not
+#                                            set for the instance. Every mode that starts instances (-Smoke, -Run ...) passes them
 #   -Stop    [-Names ..]                     end the instances of these mirrors - by process id, never by name
 #   -Status                                  what runs, and each instance's "stat"
 #   -Smoke   [-Names ..] [-Ticks N] [-Keep] [-NoReset]   saves from the fixture, start, load the fixture's Continue point,
@@ -67,7 +72,8 @@ param(
     [string]$Scenario = '', [ValidateSet('rec', 'play', 'none')][string]$Mode = 'none', [string]$Session = '',
     [string]$Tag = 'play', [string]$Tags = '', [string]$Busy = '', [string]$RecFrom = '', [string]$Camera = '',
     [int]$Isolate = 64, [int]$DumpEvery = 50, [int]$MinTicks = 1500, [string]$Fields = '', [int]$Seconds = 20,
-    [string]$Note = '', [string]$CampaignFrom = '', [string]$Out = '', [string]$Against = '', [switch]$Strict
+    [string]$Note = '', [string]$CampaignFrom = '', [string]$Out = '', [string]$Against = '', [switch]$Strict,
+    [ValidateSet('0', '1')][string]$Coop = '', [string]$CoopAddr = '', [int]$CoopPort = 0, [string]$SaveRoot = '', [int]$TickMs = 0
 )
 $dumpEveryGiven = $PSBoundParameters.ContainsKey('DumpEvery')
 
@@ -460,6 +466,12 @@ function Start-Instance([string]$name, [string]$workDir = '') {
         'SHERWOODFIX_NOPRESENT'     = $(if ($NoPresent) { '1' } else { $null })
         'SHERWOODFIX_QUIET'         = $null
         'SHERWOODFIX_IGNORE_LEFTOVER' = $null
+        # co-op of a SHERWOODFIX_COOP build (WP-00); $null = not set for the instance (also not inherited from this shell)
+        'SHERWOODFIX_COOP'          = $(if ($Coop -ne '') { $Coop } else { $null })
+        'SHERWOODFIX_COOP_ADDR'     = $(if ($CoopAddr) { $CoopAddr } else { $null })
+        'SHERWOODFIX_COOP_PORT'     = $(if ($CoopPort -gt 0) { "$CoopPort" } else { $null })
+        'SHERWOODFIX_SAVEROOT'      = $(if ($SaveRoot) { $SaveRoot } else { $null })
+        'SHERWOODFIX_TICKMS'        = $(if ($TickMs -gt 0) { "$TickMs" } else { $null })
     }
     $saved = @{}
     try {

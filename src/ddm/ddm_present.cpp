@@ -1,6 +1,7 @@
 #include "ddm_present.h"
 #include "ddm.h"
 #include "../config.h"
+#include "../coop/coop.h"
 #include "../logger.h"
 #include "../render_ddraw.h"
 #include "../save_thumbs.h"
@@ -23,10 +24,6 @@
 #include <mutex>
 #include <string>
 #include <vector>
-
-// ddm_hd.cpp (test mode, SHERWOODFIX_HDROOT - docs\COOP_PLAN.md §6.1 item 4): the folder that holds hd\. The
-// declaration belongs in ddm_hd.h (WP-INT).
-namespace DDM::HD { std::string HdBaseFolder(); }
 
 namespace DDM::Present {
 namespace {
@@ -1487,6 +1484,7 @@ namespace {
             uncover(true);
             RenderDDraw::DrawOverlayRGB565(dst, static_cast<LONG>(map.RowPitch), w, h, bits, pitch);
             SaveThumbs::Draw(dst, static_cast<LONG>(map.RowPitch), false, w, h, crop.left, crop.top);
+            Coop::DrawOverlay(dst, static_cast<long>(map.RowPitch), false, w, h);   // co-op's overlay (write only); nothing without co-op
             SettingsMenu::Draw(dst, static_cast<LONG>(map.RowPitch), false, w, h, crop.left, crop.top, bits, pitch);
         } else {
             // the FPS line and notices exist for RGB565 only: drawn into a copy first
@@ -1500,6 +1498,7 @@ namespace {
                                                       reinterpret_cast<uint32_t*>(dst), static_cast<int>(map.RowPitch), w, h);
             uncover(false);
             SaveThumbs::Draw(dst, static_cast<LONG>(map.RowPitch), true, w, h, crop.left, crop.top);
+            Coop::DrawOverlay(dst, static_cast<long>(map.RowPitch), true, w, h);
             SettingsMenu::Draw(dst, static_cast<LONG>(map.RowPitch), true, w, h, crop.left, crop.top, bits, pitch);
         }
         g_ctx->Unmap(g_tex, 0);
@@ -1639,6 +1638,7 @@ namespace {
         s_copy.resize(static_cast<size_t>(pitch) * static_cast<size_t>(h));
         std::memcpy(s_copy.data(), bits, s_copy.size());
         RenderDDraw::DrawOverlayRGB565(s_copy.data(), pitch, w, h, bits, pitch);
+        Coop::DrawOverlay(s_copy.data(), static_cast<long>(pitch), false, w, h);
         SettingsMenu::Draw(s_copy.data(), pitch, false, w, h, 0, 0, bits, pitch);
 
         int x, y, cw, ch;

@@ -1,6 +1,7 @@
 #include "ui_scale.h"
 #include "config.h"
 #include "coop_probe.h"
+#include "coop/coop.h"
 #include "input_fix.h"
 #include "logger.h"
 #include "pattern.h"
@@ -862,7 +863,9 @@ namespace {
     std::atomic<int> g_trailRepeatsLeftOut{ 0 };
 
     uint32_t __fastcall Hook_SwingRecognise(void* mgr, void* edx, void* a, void* b) {
-        TrailInFrame inFrame(mgr);
+        // the trail mapped by this machine's smooth zoom - not in a co-op phase, where a command's own block of view
+        // is in force (coop.h ModInputMappingActive; always on without co-op)
+        TrailInFrame inFrame(Coop::ModInputMappingActive() ? mgr : nullptr);
         // The log part (2026-11-18, YouTuber: "the character does not react to what I draw, normal strikes take
         // a lot of waving, the spin attack works"): what the game recognised, from which stroke - the first
         // 60 swings of a session, and the points themselves of the first 10 (2026-11-19: a stroke from a
@@ -918,7 +921,8 @@ namespace {
                          count, repeats, count > 0 ? x1 - x0 : 0.0f, count > 0 ? y1 - y0 : 0.0f, length, inFrame.n, crosses,
                          who ? who[0] : 0.0f, who ? who[1] : 0.0f, r, r == 0 ? " (no attack)" : "", g_trailRepeatsLeftOut.load());
         }
-        return CoopProbe::OnSwingRecognised(r);   // background test only (co-op probe); r unchanged otherwise
+        // background test only (co-op probe), then co-op's plan B of docs\COOP_PLAN.md section 3.3; r unchanged otherwise
+        return Coop::OnSwingRecognised(CoopProbe::OnSwingRecognised(r));
     }
 
     // Repeated points (2026-11-19, the YouTuber's recordings with and without the mod, and the hidden test: a
@@ -1025,7 +1029,9 @@ namespace {
         if (g_dialogLoopDepth == 0) InputFix::OnDialogLoop(true);  // the game's own quick save / load keys
         g_missionFramed = false;
         ++g_dialogLoopDepth;
+        Coop::OnDialog(dlg, true);      // co-op (coop.h): a dialog's loop starts - e.g. inside a command; nothing without co-op
         o_DialogLoop(dlg, edx);
+        Coop::OnDialog(dlg, false);
         --g_dialogLoopDepth;
         // HD letters and pictures of the dialogs (ddm_hd_patch.h): the next one draws itself anew
         // (not at the start: the briefing has drawn its parchment by then)

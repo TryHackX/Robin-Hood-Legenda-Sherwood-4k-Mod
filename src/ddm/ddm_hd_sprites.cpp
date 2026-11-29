@@ -372,13 +372,8 @@ namespace {
     std::atomic<int>  g_missTicks{ 0 };   // > 0: collecting, this many game ticks left
     unsigned          g_missDrawn0 = 0;
 
-    std::string GameDir() {
-        char exe[MAX_PATH]{};
-        GetModuleFileNameA(nullptr, exe, MAX_PATH);
-        std::string path(exe);
-        path.erase(path.find_last_of("\\/") + 1);
-        return path;
-    }
+    // the folder that holds hd\: the game's, in test mode the one SHERWOODFIX_HDROOT names (ddm_hd.h HdBaseFolder)
+    std::string HdRoot() { return DDM::HD::HdBaseFolder(); }
 
     void CloseStore(Store& st) {
         CloseData(st.dat);
@@ -394,7 +389,7 @@ namespace {
     void OpenStore(Store& st) {
         if (st.tried) return;
         st.tried = true;
-        const std::string dir = GameDir() + "hd\\sprites\\" + st.name + "\\";
+        const std::string dir = HdRoot() + "hd\\sprites\\" + st.name + "\\";
         const DWORD share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE; // the upscaler may be appending
         HANDLE idx = CreateFileA((dir + "sprites.idx").c_str(), GENERIC_READ, share, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (idx == INVALID_HANDLE_VALUE) {
@@ -462,7 +457,7 @@ namespace {
     void OpenIcons() {
         if (g_iconsTried) return;
         g_iconsTried = true;
-        const std::string dir = GameDir() + "hd\\sprites\\_icons\\";
+        const std::string dir = HdRoot() + "hd\\sprites\\_icons\\";
         const DWORD share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
         HANDLE idx = CreateFileA((dir + "icons.idx").c_str(), GENERIC_READ, share, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (idx == INVALID_HANDLE_VALUE) {
@@ -686,7 +681,7 @@ namespace {
     // list and step lengths. `label` names it in the log.
     void OpenBetweenStore(const char* folder, const char* label, std::vector<BetweenEntry>& entries, DataFile& dat,
                           std::vector<uint8_t>& quality, std::vector<uint8_t>& hold) {
-        const std::string dir = GameDir() + "hd\\sprites\\" + folder + "\\";
+        const std::string dir = HdRoot() + "hd\\sprites\\" + folder + "\\";
         const DWORD share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE; // the generator may be appending
         HANDLE idx = CreateFileA((dir + "between.idx").c_str(), GENERIC_READ, share, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (idx == INVALID_HANDLE_VALUE) {

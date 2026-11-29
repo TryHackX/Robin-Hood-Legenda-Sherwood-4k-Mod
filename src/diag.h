@@ -64,4 +64,8 @@ namespace Diag {
     // Called by the game-loop pacer: end of a tick's CPU work / start of the next one.
     void OnTickWorkEnd(double mainWorkUs);
     void OnTickWorkBegin();
+
+    // Laboratory instance (docs\COOP_PLAN.md section 6.1 item 7): files the game opened so far, and how many of them
+    // lay outside the folder of Game.exe (the test command "stat").
+    void LabFileStats(unsigned& opens, unsigned& outside);
 }

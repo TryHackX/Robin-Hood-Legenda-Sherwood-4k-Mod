@@ -1,5 +1,6 @@
 #include "test_harness.h"
 #include "coop_probe.h"
+#include "coop/coop.h"
 #include "diag.h"
 #include "logger.h"
 #include "save_thumbs.h"
@@ -28,16 +29,12 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <cwchar>
 #include <deque>
 #include <iterator>
 #include <mutex>
 #include <string>
 #include <vector>
-
-// Laboratory (docs\COOP_PLAN.md §6.1, WP-01a): declared here and in the files that use them, because the headers are
-// not WP-01a's - they belong in test_harness.h / diag.h (WP-INT).
-namespace TestHarness { const char* LabName(); }
-namespace Diag { void LabFileStats(unsigned& opens, unsigned& outside); }
 
 namespace TestHarness {
 namespace {
@@ -163,9 +160,9 @@ namespace {
         return h;
     }
 
-    // What the handle is now: 0 = not an event (closed; the value may belong to something else), 1 = an event
-    // without a name, 2 = an event with a name. Asked from Windows (NtQueryObject), not taken from what was requested.
-    int EventNameState(HANDLE h) {
+    // What the handle is now: 0 = not an object of that type (closed; the value may belong to something else), 1 = one
+    // without a name, 2 = one with a name. Asked from Windows (NtQueryObject), not taken from what was requested.
+    int ObjectNameState(HANDLE h, const wchar_t* typeName) {
         using PFN_NtQueryObject = LONG(NTAPI*)(HANDLE, int, void*, ULONG, ULONG*);
         static const auto query = reinterpret_cast<PFN_NtQueryObject>(
             reinterpret_cast<void*>(GetProcAddress(GetModuleHandleA("ntdll.dll"), "NtQueryObject")));
@@ -175,10 +172,12 @@ namespace {
         ULONG got = 0;
         if (query(h, 2 /* ObjectTypeInformation: the type's name first */, buf, sizeof(buf), &got) < 0) return 0;
         const auto* type = reinterpret_cast<const UStr*>(buf);
-        if (type->len != 5 * sizeof(wchar_t) || !type->text || std::memcmp(type->text, L"Event", type->len) != 0) return 0;
+        const size_t typeBytes = std::wcslen(typeName) * sizeof(wchar_t);
+        if (type->len != typeBytes || !type->text || std::memcmp(type->text, typeName, typeBytes) != 0) return 0;
         if (query(h, 1 /* ObjectNameInformation */, buf, sizeof(buf), &got) < 0) return 2;  // too long for the buffer: a name
         return reinterpret_cast<const UStr*>(buf)->len ? 2 : 1;
     }
+    int EventNameState(HANDLE h) { return ObjectNameState(h, L"Event"); }
 
     // " events=3 eventsUnnamed=3 eventsNamed=0 eventsClosed=0 eventNames=Mouse Event|Keyboard Event|Wake up"
     std::string DescribeEvents() {
@@ -200,6 +199,64 @@ namespace {
         char head[120];
         std::snprintf(head, sizeof(head), " events=%u eventsUnnamed=%u eventsNamed=%u eventsClosed=%u eventNames=", calls, unnamed, named, closed);
         return head + names;
+    }
+
+    // ---- the bank's file mapping without a name (every test mode; docs\COOP_PLAN.md §2.4, §6.1 item 8, WP-00) -------
+    // 0x005F5D60 (called once, from 0x00504195) opens Data\RobinHood.bks without sharing and maps it with the name
+    // "bank" (CreateFileMappingA at 0x005F5E3D - the only call through the import 0x00677210). A named mapping is one object
+    // for the Windows session: a second Game.exe got the first one's mapping, its own file handle ignored - the
+    // instance started first imposed its .bks on every other one and on the player's game started beside it, and kept
+    // its file open. The game uses the mapping only through the handle (MapViewOfFile 0x005F5EB4; OpenFileMappingA
+    // is not imported, nothing looks at ERROR_ALREADY_EXISTS after the call): in test mode it is made without a name.
+    constexpr uintptr_t kIatCreateFileMappingA = 0x00677210;
+    using PFN_CreateFileMappingA = HANDLE(WINAPI*)(HANDLE, LPSECURITY_ATTRIBUTES, DWORD, DWORD, DWORD, LPCSTR);
+    PFN_CreateFileMappingA o_CreateFileMappingA = nullptr;
+    EventRec g_mappings[4]{};
+    unsigned g_mappingCount = 0;        // calls so far (the first 4 are kept), under g_eventLock
+
+    HANDLE WINAPI Hook_CreateFileMappingA(HANDLE file, LPSECURITY_ATTRIBUTES sa, DWORD protect, DWORD sizeHigh, DWORD sizeLow, LPCSTR name) {
+        const uint32_t caller = reinterpret_cast<uint32_t>(_ReturnAddress());
+        const HANDLE h = o_CreateFileMappingA(file, sa, protect, sizeHigh, sizeLow, nullptr);
+        const DWORD err = GetLastError();
+        unsigned n = 0;
+        {
+            std::lock_guard<std::mutex> lock(g_eventLock);
+            n = g_mappingCount++;
+            if (n < std::size(g_mappings)) {
+                g_mappings[n].handle = h;
+                g_mappings[n].caller = caller;
+                std::snprintf(g_mappings[n].name, sizeof(g_mappings[n].name), "%s", name ? name : "(none)");
+            }
+        }
+        if (n < std::size(g_mappings)) {
+            Logger::Info("TEST MODE: CreateFileMappingA(\"%s\") (returns to 0x%08X) made without a name (handle 0x%X).",
+                         name ? name : "(none)", caller, static_cast<unsigned>(reinterpret_cast<uintptr_t>(h)));
+        }
+        SetLastError(err);
+        return h;
+    }
+
+    // " mappings=1 mappingsUnnamed=1 mappingsNamed=0 mappingNames=bank" (before the events in "stat": their names have spaces)
+    std::string DescribeMappings() {
+        EventRec recs[std::size(g_mappings)];
+        unsigned calls = 0;
+        {
+            std::lock_guard<std::mutex> lock(g_eventLock);
+            calls = g_mappingCount;
+            std::memcpy(recs, g_mappings, sizeof(recs));
+        }
+        unsigned unnamed = 0, named = 0, closed = 0;
+        std::string names;
+        for (unsigned i = 0; i < calls && i < std::size(recs); ++i) {
+            const int st = ObjectNameState(recs[i].handle, L"Section");
+            ++(st == 1 ? unnamed : (st == 2 ? named : closed));
+            names += (names.empty() ? "" : "|");
+            names += recs[i].name;
+        }
+        char text[160];
+        std::snprintf(text, sizeof(text), " mappings=%u mappingsUnnamed=%u mappingsNamed=%u mappingsClosed=%u mappingNames=%s", calls,
+                      unnamed, named, closed, names.empty() ? "-" : names.c_str());
+        return text;
     }
 
     // ---- laboratory: several instances on one PC (docs\COOP_PLAN.md §6.1, WP-01a) ---------------------
@@ -486,11 +543,12 @@ namespace {
             char labText[96];
             std::snprintf(labText, sizeof(labText), " tick=%u lab=%s fileOpens=%u fileOutside=%u", tick, LabName()[0] ? LabName() : "-",
                           fileOpens, fileOutside);
-            Ack(seq, "ok active=%u cursor=%.0f,%.0f internal=%dx%d engine=%d map=%.0fx%.0f viewport=%.0fx%.0f cam=%.0f,%.0f zoom=%.2f camState=%u desktopBlocked=%u hd=%s hdSprites=%u hdColourDiff=%.1f between=%s hdBetween=%u%s%s",
+            // (the bank's mapping before the events: eventNames has spaces and stays last)
+            Ack(seq, "ok active=%u cursor=%.0f,%.0f internal=%dx%d engine=%d map=%.0fx%.0f viewport=%.0fx%.0f cam=%.0f,%.0f zoom=%.2f camState=%u desktopBlocked=%u hd=%s hdSprites=%u hdColourDiff=%.1f between=%s hdBetween=%u%s%s%s",
                 active, cx, cy, iw, ih, engine ? 1 : 0, mapSize[0], mapSize[1], view[0], view[1], cam[0], cam[1], zoom, camState,
                 g_desktopCallsBlocked.load(), DDM::HD::CurrentVariantName(), DDM::HD::Sprites::FramesDrawn(),
                 DDM::HD::Sprites::WorstColourDiff(), DDM::HD::BetweenOn() ? "on" : "off", DDM::HD::Sprites::BetweenDrawn(),
-                labText, DescribeEvents().c_str());
+                labText, DescribeMappings().c_str(), DescribeEvents().c_str());
         } else if (!std::strcmp(cmd, "zoomin") || !std::strcmp(cmd, "zoomout")) {
             // the engine's own zoom requests, run on the main thread at the next game tick
             g_mainCmd.store(cmd[4] == 'i' ? 1 : 2);
@@ -694,10 +752,11 @@ namespace {
             Ack(seq, "ok %s", g_zoneqOut);
         } else if (!std::strcmp(cmd, "pause")) {
             // the game's pause - the input translator's flag (singleton [0x006C0C4C] + 0x1B; RHGame::Run then skips
-            // the engine's tick and the frame limiter): pause 1 | pause 0 | pause (state)
+            // the engine's tick and the frame limiter): pause 1 | pause 0 | pause (state). On the live translator - the
+            // one Run reads; co-op may have put another one into [0x006C0C4C] for a while (coop.h LiveTranslator)
             int v = -1;
             std::sscanf(args, "%d", &v);
-            auto* tr = *reinterpret_cast<uint8_t* volatile*>(0x006C0C4C);
+            auto* tr = static_cast<uint8_t*>(Coop::LiveTranslator());
             if (!tr) {
                 Ack(seq, "err no input translator (no level)");
             } else {
@@ -863,6 +922,12 @@ namespace {
             // co-op probe (coop_probe.h): sessions of recorded / replayed input with a state hash per tick
             static char text[1200];
             CoopProbe::Command(args, text, sizeof(text));
+            Ack(seq, "%s", text);
+        } else if (!std::strcmp(cmd, "co")) {
+            // co-op (src\coop\coop.h, docs\COOP_PLAN.md section 6.3): "co stat", "co help", ... - a build without the
+            // CMake option SHERWOODFIX_COOP answers that it has no co-op code
+            static char text[1600];
+            Coop::Command(args, text, sizeof(text));
             Ack(seq, "%s", text);
         } else if (!std::strcmp(cmd, "quit")) {
             const HWND hwnd = WindowManager::GetGameWindow();
@@ -1187,9 +1252,27 @@ void Init() {
         Logger::Warn("TEST MODE: the game's import of CreateEventA could not be replaced - its three named events stay shared "
                      "with every other Game.exe.");
     }
+    // The bank's file mapping without a name - also here: the game maps the bank (Data\RobinHood.bks) while it starts, before
+    // the slide show.
+    const bool bankOk = PatchIat(kIatCreateFileMappingA, reinterpret_cast<void*>(&Hook_CreateFileMappingA),
+                                 reinterpret_cast<void**>(&o_CreateFileMappingA));
+    if (bankOk) {
+        Logger::Info("TEST MODE: the bank's file mapping (Data\\RobinHood.bks, \"bank\") is made without a name - every Game.exe "
+                     "maps its own file.");
+    } else {
+        Logger::Warn("TEST MODE: the game's import of CreateFileMappingA could not be replaced - the mapping \"bank\" stays shared "
+                     "with every other Game.exe.");
+    }
     if (lab) {
+        // exit code 6: a named kernel object of the game could not be made unnamed (the events, the bank's mapping)
         if (!eventsOk) {
             Logger::Error("LAB %s: without that an instance takes input signals from the player's game - ending this instance.", g_labName);
+            Logger::Shutdown();
+            TerminateProcess(GetCurrentProcess(), 6);
+        }
+        if (!bankOk) {
+            Logger::Error("LAB %s: without that the first instance imposes its Data\\RobinHood.bks on the others and on the player's "
+                          "game - ending this instance.", g_labName);
             Logger::Shutdown();
             TerminateProcess(GetCurrentProcess(), 6);
         }

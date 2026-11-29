@@ -162,11 +162,11 @@ namespace {
     // ---- test mode: the HD pictures of another folder, read only (docs\COOP_PLAN.md §6.1 item 4) --------
     // A laboratory instance runs from a copy of the game without hd\ (23 GB; no links - a refreshed copy with a
     // link in it once deleted the link's target). SHERWOODFIX_HDROOT=<the project's hd folder>, honoured in test mode
-    // (SHERWOODFIX_TEST=1) only, makes this file read hd\maps and hd\maps4k from there and switches every collector
+    // (SHERWOODFIX_TEST=1) only, makes every reader of HD pictures take them from there through HdBaseFolder() -
+    // this file (hd\maps), the presenter (hd\maps4k) and, since WP-00, the sprites, fonts, menus, menu parts and
+    // minimaps (ddm_hd_sprites.cpp, ddm_hd_font.cpp, ddm_hd_menu.cpp, ddm_hd_patch.cpp) - and switches every collector
     // of pictures without an HD version off (WorkFolder() == ""): nothing is ever written under that folder.
-    // The value is the hd folder itself (...\hd) or the folder that holds it. NOT covered yet: the readers with a
-    // GameDir() of their own (ddm_hd_sprites.cpp, ddm_hd_font.cpp, ddm_hd_menu.cpp, ddm_hd_patch.cpp) - they still
-    // look under the folder of Game.exe (WP-INT: use DDM::HD::HdBaseFolder()).
+    // The value is the hd folder itself (...\hd) or the folder that holds it.
     bool g_hdRootSet = false;
 
     const std::string& HdBase() {       // the folder that holds hd\, with a trailing backslash
@@ -188,8 +188,8 @@ namespace {
                 }
                 if (!holder.empty()) {
                     g_hdRootSet = true;
-                    Logger::Warn("TEST MODE: HD pictures are read from %shd\\ (SHERWOODFIX_HDROOT) - backgrounds (hd\\maps, hd\\maps4k) "
-                                 "only; nothing is collected (hd\\work off).", holder.c_str());
+                    Logger::Warn("TEST MODE: HD pictures are read from %shd\\ (SHERWOODFIX_HDROOT) - backgrounds, sprites, fonts, "
+                                 "menus, menu parts, minimaps; read only, nothing is collected (hd\\work off).", holder.c_str());
                     return holder;
                 }
                 Logger::Warn("TEST MODE: SHERWOODFIX_HDROOT=%s is not an hd folder - ignored.", v);
@@ -2168,7 +2168,7 @@ std::string GameFolder() {
 }
 
 // The folder that holds hd\ (trailing backslash): the game's folder, or in test mode the one SHERWOODFIX_HDROOT names
-// (see HdBase). Declared where it is used (ddm_present.cpp) until WP-INT moves the declaration into ddm_hd.h.
+// (see HdBase; ddm_hd.h).
 std::string HdBaseFolder() {
     return HdBase();
 }

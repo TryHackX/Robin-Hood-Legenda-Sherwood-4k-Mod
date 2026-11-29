@@ -11,6 +11,7 @@
 #include "input_fix.h"
 #include "test_harness.h"
 #include "coop_probe.h"
+#include "coop/coop.h"
 #include "watchdog.h"
 #include "ddm/ddm.h"
 #include "ddm/ddm_hd.h"
@@ -467,6 +468,8 @@ namespace Timing {
         // Called from the hooked game loop frame limiter @ 0x00510114 (end of every tick's work).
         void __stdcall PaceGameLoopTick(void* pGame, DWORD /*frameStartTick*/, DWORD targetMs) {
             const auto& cfg = SherwoodConfig::Get();
+            // co-op test mode (SHERWOODFIX_TICKMS, docs\COOP_PLAN.md section 3.4): another tick length; 40 ms otherwise
+            if (targetMs == 0x28) targetMs = Coop::TickMs();
             const uint64_t entryQpc = ReadRawQPC();
             const uint64_t qpcFreq  = static_cast<uint64_t>(g_qpcFreq.QuadPart);
             const uint64_t tickLen  = (qpcFreq * static_cast<uint64_t>(targetMs)) / 1000ULL;
@@ -475,11 +478,15 @@ namespace Timing {
             InputFix::Poll();
             TestHarness::OnGameTick();
             CoopProbe::OnLoopEnd(pGame);   // co-op probe (background test only): why the engine did not tick
+            // Co-op: the end of this pass, then what the pacer should do (coop.h Pace) - always Normal without co-op
+            Coop::OnLoopPass(pGame);
+            const Coop::Pace coopPace = Coop::PacerHint();
 
             double mainWorkUs = 0.0;
             if (g_prevTickExitQpc != 0 && entryQpc > g_prevTickExitQpc) {
                 mainWorkUs = static_cast<double>(entryQpc - g_prevTickExitQpc) * 1000000.0 / static_cast<double>(qpcFreq);
-                if (mainWorkUs < 200000.0) {
+                // a pass whose tick the co-op gate held did only the drawing: no measure of a tick's work
+                if (mainWorkUs < 200000.0 && !Coop::TickSkippedThisPass()) {
                     g_avgMainWorkUs = (g_avgMainWorkUs <= 0.0)
                         ? mainWorkUs
                         : (g_avgMainWorkUs * 0.8 + mainWorkUs * 0.2);
@@ -531,6 +538,28 @@ namespace Timing {
             const uint64_t periodQpc = FramePeriodQpc();
             const bool vsyncPaced = cfg.vsync && DDM::IsActive(); // Present blocks until the refresh
             bool ranExtra = false;
+
+            if (coopPace != Coop::Pace::Normal) {
+                // Co-op only. RetrySoon: the gate held this pass's tick (frames of every player not there yet) - the loop
+                // passes again one refresh after the previous frame, or when the held tick's time comes if that is
+                // sooner (the frame is drawn, the tick tried again); the ideal schedule stays where the held tick was
+                // due. CatchUp: the others' frames are more than a tick ahead - the next pass at once, no frames between
+                // ticks; the schedule goes on from now.
+                if (coopPace == Coop::Pace::RetrySoon) {
+                    const uint64_t nowHold = ReadRawQPC();
+                    uint64_t until = g_lastFrameStartQpc + periodQpc;
+                    if (nextStartQpc > nowHold && nextStartQpc < until) until = nextStartQpc;
+                    if (nowHold < until) WaitUntilQpc(until);
+                }
+                const uint64_t nowCoop = ReadRawQPC();
+                if (coopPace == Coop::Pace::CatchUp) g_tickIdealStartQpc = nowCoop;
+                g_extraActive = false;
+                g_prevTickExitQpc = nowCoop;
+                g_lastFrameStartQpc = nowCoop;
+                AudioFix::OnGameTick();
+                Diag::OnTickWorkBegin();
+                return;
+            }
 
             if (targetMs == 0x28 && g_extraFramesOk && pEngine &&
                 (cfg.smoothCameraScroll || cfg.smoothCursor) &&
@@ -660,6 +689,7 @@ namespace Timing {
             Watchdog::Beat();
             InputFix::Poll();
             TestHarness::OnGameTick();
+            Coop::OnLoopPass(pGame);        // co-op: a pass without a tick (the pacer's hint has no use here)
             DDM::HD::OnGameTick();
             auto* pEngine = pGame ? *reinterpret_cast<uint8_t**>(reinterpret_cast<uintptr_t>(pGame) + 0x18) : nullptr;
             ViewZoom::OnGameTick(pEngine);

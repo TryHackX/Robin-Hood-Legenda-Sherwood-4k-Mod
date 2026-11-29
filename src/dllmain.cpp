@@ -21,6 +21,7 @@
 #include "input_fix.h"
 #include "test_harness.h"
 #include "coop_probe.h"
+#include "coop/coop.h"
 #include "key_dialog.h"
 #include "save_thumbs.h"
 #include "settings_menu.h"
@@ -263,6 +264,7 @@ namespace {
             ExitProcess(0); // hooked: ends the process directly
         }
         AudioFix::Initialize();
+        Coop::LateInit();           // co-op (SHERWOODFIX_COOP builds, [Coop] Enabled=1): hooks in other DLLs; no network
         g_origEntryPoint();
     }
 
@@ -341,6 +343,10 @@ namespace {
             Logger::Warn("Settings file overridden by SHERWOODFIX_INI: %s", iniPath.c_str());
         }
 
+        // Co-op (src\coop\coop.h): [Coop] of the settings, decided once here - before WinMain. A build without the CMake
+        // option SHERWOODFIX_COOP has no co-op code at all.
+        Coop::EarlyInit();
+
         // Phase 2.3: Enforce Per-Monitor V2 High-DPI awareness before any window creation (sharp 1440p/4K)
         WindowManager::EnforceHighDPIAwareness();
 
@@ -387,7 +393,8 @@ namespace {
         CpuOptimizer::Initialize();
         MemoryOpt::Initialize();
         InputFix::Initialize();
-        CoopProbe::Install();       // co-op research probe: background test mode only (SHERWOODFIX_TEST=1)
+        Coop::Install();            // co-op hooks: only with [Coop] Enabled=1 (docs\COOP_PLAN.md section 3.8)
+        CoopProbe::Install();       // co-op research probe: background test mode only (SHERWOODFIX_TEST=1), not with co-op on
         g_vehHandle = AddVectoredExceptionHandler(1, CrashVectoredHandler);
         if (g_vehHandle) {
             Logger::Info("CrashVectoredHandler registered.");

@@ -5,13 +5,11 @@
 #include "pattern.h"
 #include "test_harness.h"
 #include "watchdog.h"
+#include "coop/coop.h"
 #include <MinHook.h>
 #include <cstdio>
 #include <cstring>
 #include <algorithm>
-
-// test_harness.cpp (laboratory, docs\COOP_PLAN.md §6.1): the declaration belongs in test_harness.h (WP-INT)
-namespace TestHarness { const char* LabName(); }
 
 namespace WindowManager {
     namespace {
@@ -79,8 +77,10 @@ namespace WindowManager {
                     }
                     break;
                 case WM_ACTIVATEAPP:
-                    if (TestHarness::Enabled() && wParam == FALSE) {
-                        return 0; // background test: the game must keep running without the foreground
+                    // background test, and co-op when its module says so (coop.h; always false without co-op): the
+                    // game must keep running without the foreground
+                    if ((TestHarness::Enabled() || Coop::KeepRunningInBackground()) && wParam == FALSE) {
+                        return 0;
                     }
                     g_isAppActive = (wParam != FALSE);
                     if (g_isAppActive) {

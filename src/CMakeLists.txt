@@ -15,6 +15,13 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 # redistributable Windows refuses the DLL and the game does not start at all).
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
+# Co-op (lockstep, docs\COOP_PLAN.md D2 and section 3.8): its code goes into the DLL only with this option - off by
+# default and in every public release, then src\coop\coop.h is a set of inline stubs and no co-op code is built.
+# Built with it, co-op still runs only with [Coop] Enabled=1. The laboratory builds in tools\out\coop\build (ON) and
+# tools\out\coop\build_off (OFF). Files of the code lane that are not in the DLL yet: coop_net.* (WP-21b),
+# coop_lockstep.* (WP-21a).
+option(SHERWOODFIX_COOP "Build the co-op (lockstep) code into winmm.dll" OFF)
+
 include(FetchContent)
 
 # Fetch MinHook for x86 API & memory function hooking
@@ -84,6 +91,16 @@ target_compile_definitions(winmm PRIVATE
     _CRT_SECURE_NO_WARNINGS
     SHERWOODFIX_VERSION="${PROJECT_VERSION}"
 )
+
+if(SHERWOODFIX_COOP)
+    target_sources(winmm PRIVATE
+        coop/coop.cpp
+        coop/coop_tick.cpp
+    )
+    target_compile_definitions(winmm PRIVATE SHERWOODFIX_COOP=1)
+else()
+    target_compile_definitions(winmm PRIVATE SHERWOODFIX_COOP=0)
+endif()
 
 set_target_properties(winmm PROPERTIES
     OUTPUT_NAME "winmm"

@@ -333,6 +333,9 @@ namespace {
         path.erase(path.find_last_of("\\/") + 1);
         return path;
     }
+    // the folder that holds hd\: the game's, in test mode the one SHERWOODFIX_HDROOT names (ddm_hd.h HdBaseFolder);
+    // the test's own files (tools\out\harness) stay under GameDir()
+    std::string HdRoot() { return DDM::HD::HdBaseFolder(); }
 
     uint64_t Fnv1a64(const uint8_t* p, size_t n, uint64_t h) {
         for (size_t i = 0; i < n; ++i) {
@@ -438,14 +441,14 @@ namespace {
     std::shared_ptr<Picture> LoadFrom(const std::string& folder, uint64_t key) {
         char name[64];
         std::snprintf(name, sizeof(name), "%016llx", static_cast<unsigned long long>(key));
-        const std::string base = GameDir() + "hd\\menu\\" + folder + "\\" + name;
+        const std::string base = HdRoot() + "hd\\menu\\" + folder + "\\" + name;
         if (auto p = ReadMhd(base + ".mhd")) return p;
         FILE* f = nullptr;
         if (fopen_s(&f, (base + ".alias").c_str(), "rb") == 0 && f) {
             char text[17]{};
             const size_t n = std::fread(text, 1, 16, f);
             std::fclose(f);
-            if (n == 16) return ReadMhd(GameDir() + "hd\\menu\\" + folder + "\\" + text + ".mhd");
+            if (n == 16) return ReadMhd(HdRoot() + "hd\\menu\\" + folder + "\\" + text + ".mhd");
         }
         return nullptr;
     }

@@ -1,0 +1,365 @@
+#include "coop.h"
+
+#if SHERWOODFIX_COOP
+#include "coop_tick.h"
+#include "../config.h"
+#include "../logger.h"
+#include "../test_harness.h"
+
+#include <windows.h>
+#include <MinHook.h>
+#include <atomic>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <iterator>
+
+// See coop.h. WP-00 (docs\COOP_PLAN.md §8.2): the facade, the contexts, [Coop], the order of installation, the
+// facade's points (owned by the modules that come later) and the "co ..." dispatcher. Nothing here is made before
+// DllMain (plain arrays and atomics only - no object with a constructor or destructor at file scope).
+namespace Coop {
+namespace {
+    constexpr uintptr_t kAddrEngine = 0x006C0FA8;     // RHEngine*
+    constexpr uintptr_t kAddrGame   = 0x006C0B3C;     // RHGame*
+
+    Settings g_cfg{};
+    bool  g_enabled = false;
+    bool  g_early = false;
+    DWORD g_mainThread = 0;
+    std::atomic<int>   g_ctx{ static_cast<int>(Ctx::Live) };
+    std::atomic<int>   g_ctxPlayer{ -1 };
+    std::atomic<void*> g_liveTranslator{ nullptr };
+    std::atomic<int>   g_hooks{ 0 };
+
+    // the facade's points: one owner each
+    void     (*g_ptScreenToWorld)(float*) = nullptr;
+    uint32_t (*g_ptSwing)(uint32_t) = nullptr;
+    void     (*g_ptDialog)(void*, bool) = nullptr;
+    bool     (*g_ptBackground)() = nullptr;
+    void     (*g_ptOverlay)(uint8_t*, long, bool, int, int) = nullptr;
+    const char* g_ownScreenToWorld = nullptr;
+    const char* g_ownSwing = nullptr;
+    const char* g_ownDialog = nullptr;
+    const char* g_ownBackground = nullptr;
+    const char* g_ownOverlay = nullptr;
+
+    // "co ..." verbs of the modules: appended on the game's thread (Install), read by the harness's thread
+    struct CommandReg { const char* owner; CommandFn fn; };
+    CommandReg g_commands[16];
+    std::atomic<int> g_commandCount{ 0 };
+
+    const char* CtxName(Ctx c) {
+        switch (c) {
+            case Ctx::Live:     return "Live";
+            case Ctx::Command:  return "Command";
+            case Ctx::Tick:     return "Tick";
+            case Ctx::Load:     return "Load";
+            case Ctx::PostInit: return "PostInit";
+        }
+        return "?";
+    }
+
+    void ReadText(const char* key, const char* def, char* out, size_t size, const char* ini) {
+        GetPrivateProfileStringA("Coop", key, def, out, static_cast<DWORD>(size), ini);
+    }
+
+    // a test-mode variable: true (and its value) if set and not empty
+    bool Env(const char* name, char* out, size_t size) {
+        const DWORD n = GetEnvironmentVariableA(name, out, static_cast<DWORD>(size));
+        return n > 0 && n < size;
+    }
+
+    void LoadSettings() {
+        Settings& c = g_cfg;
+        const char* ini = SherwoodConfig::Get().iniPath.c_str();
+        // appendix C of the plan
+        const int fromIni = static_cast<int>(GetPrivateProfileIntA("Coop", "Enabled", -1, ini));
+        c.enabled = fromIni == 1;
+        std::snprintf(c.enabledBy, sizeof(c.enabledBy), "%s", fromIni < 0 ? "default" : "ini");
+        char role[16]{};
+        ReadText("Role", "host", role, sizeof(role), ini);
+        c.host = _stricmp(role, "join") != 0;
+        ReadText("Address", "", c.address, sizeof(c.address), ini);
+        c.port = static_cast<int>(GetPrivateProfileIntA("Coop", "Port", 28100, ini));
+        ReadText("Bind", "", c.bind, sizeof(c.bind), ini);
+        ReadText("Password", "", c.password, sizeof(c.password), ini);
+        c.maxPlayers = static_cast<int>(GetPrivateProfileIntA("Coop", "MaxPlayers", 2, ini));
+        ReadText("Name", "", c.name, sizeof(c.name), ini);
+        c.inputDelay = static_cast<int>(GetPrivateProfileIntA("Coop", "InputDelay", 3, ini));
+        c.autoResync = GetPrivateProfileIntA("Coop", "AutoResync", 1, ini) != 0;
+        ReadText("SaveRoot", "Data\\Savegame_coop", c.saveRoot, sizeof(c.saveRoot), ini);
+        c.backgroundRun = GetPrivateProfileIntA("Coop", "BackgroundRun", 1, ini) != 0;
+        c.allowElevated = GetPrivateProfileIntA("Coop", "AllowElevated", 0, ini) != 0;
+        c.tickMs = 0;
+
+        // test mode (SHERWOODFIX_TEST=1): the laboratory switches an instance without editing its INI
+        if (TestHarness::Enabled()) {
+            char v[MAX_PATH]{};
+            if (Env("SHERWOODFIX_COOP", v, sizeof(v))) {
+                c.enabled = v[0] == '1';
+                std::snprintf(c.enabledBy, sizeof(c.enabledBy), "env");
+            }
+            if (Env("SHERWOODFIX_COOP_ADDR", v, sizeof(v))) std::snprintf(c.address, sizeof(c.address), "%s", v);
+            if (Env("SHERWOODFIX_COOP_PORT", v, sizeof(v))) c.port = std::atoi(v);
+            if (Env("SHERWOODFIX_SAVEROOT", v, sizeof(v))) std::snprintf(c.saveRoot, sizeof(c.saveRoot), "%s", v);
+            if (Env("SHERWOODFIX_TICKMS", v, sizeof(v))) {
+                const int ms = std::atoi(v);
+                if (ms >= 1 && ms <= 1000) c.tickMs = static_cast<unsigned>(ms);
+                else Logger::Warn("Coop: SHERWOODFIX_TICKMS=%s ignored (1..1000 ms).", v);
+            }
+        }
+        if (c.port <= 0 || c.port > 65535) c.port = 28100;
+        if (c.maxPlayers < 2) c.maxPlayers = 2;
+        if (c.maxPlayers > 4) c.maxPlayers = 4;
+        if (c.inputDelay < 1) c.inputDelay = 1;
+        if (c.inputDelay > 16) c.inputDelay = 16;
+    }
+
+    template <class F> bool Claim(F& slot, const char*& slotOwner, F fn, const char* owner, const char* what) {
+        if (!fn) return false;
+        if (slot && slot != fn) {
+            Logger::Error("Coop: the point %s belongs to %s - %s may not take it (one owner, docs\\COOP_PLAN.md section 3.8).",
+                          what, slotOwner ? slotOwner : "?", owner ? owner : "?");
+            return false;
+        }
+        slot = fn;
+        slotOwner = owner;
+        Logger::Info("Coop: the point %s -> %s.", what, owner ? owner : "?");
+        return true;
+    }
+
+    void Hex(const uint8_t* p, size_t n, char* out, size_t size) {
+        size_t pos = 0;
+        out[0] = 0;
+        for (size_t i = 0; i < n && pos + 4 < size; ++i) pos += std::snprintf(out + pos, size - pos, i ? " %02X" : "%02X", p[i]);
+    }
+
+    // "co stat": the facade's state and the view in one line (camera and zoom as floats)
+    void Stat(char* out, size_t size) {
+        uintptr_t engine = 0, game = 0, e68 = 0;
+        ReadMem(kAddrEngine, &engine, sizeof(engine));
+        ReadMem(kAddrGame, &game, sizeof(game));
+        float cam[2]{}, view[2]{}, map[2]{}, zoom = 0.0f;
+        uint32_t tick = 0;
+        int state = -1;
+        if (engine) {
+            ReadMem(engine + 0x4738, cam, sizeof(cam));
+            ReadMem(engine + 0x4728, view, sizeof(view));
+            ReadMem(engine + 0x4730, map, sizeof(map));
+            ReadMem(engine + 0x475C, &zoom, sizeof(zoom));
+            ReadMem(engine + 0x4A94, &tick, sizeof(tick));
+            ReadMem(engine + 0x68, &e68, sizeof(e68));
+        }
+        if (game) ReadMem(game + 0x3550, &state, sizeof(state));
+        const uintptr_t tr = reinterpret_cast<uintptr_t>(*reinterpret_cast<void* const volatile*>(kAddrTranslator));
+        char pipe[320] = "pipeline=off";
+        if (g_enabled) Tick::Describe(pipe, sizeof(pipe));
+        std::snprintf(out, size,
+                      "ok coop=build enabled=%d by=%s role=%s ctx=%s player=%d engine=%d tick=%u cam=%.3f,%.3f zoom=%.4f "
+                      "viewport=%.0fx%.0f map=%.0fx%.0f state=%d tr=%08X e68=%08X live=%08X hooks=%d tickMs=%u %s",
+                      g_enabled ? 1 : 0, g_cfg.enabledBy, g_cfg.host ? "host" : "join", CtxName(Context()), ContextPlayer(),
+                      engine ? 1 : 0, tick, cam[0], cam[1], zoom, view[0], view[1], map[0], map[1], state,
+                      static_cast<unsigned>(tr), static_cast<unsigned>(e68),
+                      static_cast<unsigned>(reinterpret_cast<uintptr_t>(LiveTranslator())), g_hooks.load(), TickMs(), pipe);
+    }
+}
+
+// ---- part 1 ----------------------------------------------------------------------------------------------------
+bool Enabled() { return g_enabled; }
+
+void EarlyInit() {
+    if (g_early) return;
+    g_early = true;
+    g_mainThread = GetCurrentThreadId();     // DllMain of a DLL Game.exe imports: the game's own thread
+    LoadSettings();
+    g_enabled = g_cfg.enabled;
+    if (!g_enabled) {
+        Logger::Info("Coop: this build has the co-op code (SHERWOODFIX_COOP=ON) - co-op OFF ([Coop] Enabled=0, %s): "
+                     "no co-op hook, the game as without it.", g_cfg.enabledBy);
+        return;
+    }
+    Logger::Warn("Coop: co-op ON ([Coop] Enabled=1, %s) - role %s, port %d%s%s, input delay %d ticks, up to %d players, "
+                 "save folder %s, password %s; the network starts on command only.",
+                 g_cfg.enabledBy, g_cfg.host ? "host" : "join", g_cfg.port, g_cfg.address[0] ? ", host address " : "",
+                 g_cfg.address, g_cfg.inputDelay, g_cfg.maxPlayers, g_cfg.saveRoot, g_cfg.password[0] ? "set" : "none");
+    if (g_cfg.tickMs) {
+        Logger::Warn("Coop: TEST MODE: the engine's tick every %u ms (SHERWOODFIX_TICKMS) instead of 40 ms.", g_cfg.tickMs);
+    }
+}
+
+void Install() {
+    if (!g_enabled) return;          // co-op off: no co-op hook at all
+    // The order of installation (§3.8). First the tick pipeline and the pulse (coop_tick): every module's work at
+    // the tick and in the message pump hangs on those two hooks. Then, as the packages bring them, each module's
+    // Install(): det, hash (WP-10b) - cmd, test (WP-10a) - view (WP-11b) - cam (WP-11c) - trap (WP-11a) - barrier
+    // (WP-12) - sync, saveroot (WP-13) - lockstep, session (WP-21a/b) - valid (WP-21c) - lock (WP-32) - modal (WP-40)
+    // - flow (WP-41) - camp (WP-60) - ui (WP-50). A module registers its stages, pulse functions, the facade's points
+    // it owns and its "co" verbs from there.
+    if (!Tick::Install()) {
+        g_enabled = false;
+        Logger::Error("Coop: the tick pipeline could not be installed - co-op OFF for this run (the game as without it).");
+        return;
+    }
+    Logger::Info("Coop: installed - %d hooks.", g_hooks.load());
+}
+
+void LateInit() {
+    if (!g_enabled) return;
+    Logger::Info("Coop: Game.exe starts - no listening socket and no connection until the session is opened on command.");
+}
+
+Ctx Context() { return static_cast<Ctx>(g_ctx.load(std::memory_order_relaxed)); }
+int ContextPlayer() { return g_ctxPlayer.load(std::memory_order_relaxed); }
+
+void* LiveTranslator() {
+    if (void* live = g_liveTranslator.load(std::memory_order_acquire)) return live;
+    return *reinterpret_cast<void* const volatile*>(kAddrTranslator);
+}
+
+bool ModInputMappingActive() { return !g_enabled || Context() == Ctx::Live; }
+Pace PacerHint() { return g_enabled ? Tick::Hint() : Pace::Normal; }
+bool TickSkippedThisPass() { return g_enabled && Tick::SkippedLastPass(); }
+unsigned TickMs() { return (g_enabled && g_cfg.tickMs) ? g_cfg.tickMs : 40u; }
+
+void OnLoopPass(void* pGame) {
+    if (g_enabled) Tick::OnLoopPass(pGame);
+}
+
+bool KeepRunningInBackground() { return g_enabled && g_ptBackground && g_ptBackground(); }
+
+void OnScreenToWorld(float* out) {
+    if (g_enabled && g_ptScreenToWorld) g_ptScreenToWorld(out);
+}
+
+uint32_t OnSwingRecognised(uint32_t result) { return (g_enabled && g_ptSwing) ? g_ptSwing(result) : result; }
+
+void OnDialog(void* dlg, bool entering) {
+    if (g_enabled && g_ptDialog) g_ptDialog(dlg, entering);
+}
+
+void DrawOverlay(uint8_t* dst, long pitch, bool dst8888, int w, int h) {
+    if (g_enabled && g_ptOverlay) g_ptOverlay(dst, pitch, dst8888, w, h);
+}
+
+void Command(const char* args, char* out, size_t outSize) {
+    char verb[32]{};
+    int used = 0;
+    if (std::sscanf(args, "%31s%n", verb, &used) < 1) verb[0] = 0;
+    const char* rest = args + used;
+    while (*rest == ' ' || *rest == '\t') ++rest;
+    if (!verb[0] || !std::strcmp(verb, "help")) {
+        std::snprintf(out, outSize, "ok co stat | co stall MS | co catchup PASSES%s (co-op %s)",
+                      g_commandCount.load() ? " | the modules' verbs" : "", g_enabled ? "on" : "off");
+        return;
+    }
+    if (!std::strcmp(verb, "stat")) {
+        Stat(out, outSize);
+        return;
+    }
+    if (Tick::Command(verb, rest, out, outSize)) return;
+    const int n = g_commandCount.load(std::memory_order_acquire);
+    for (int i = 0; i < n; ++i) {
+        if (g_commands[i].fn(verb, rest, out, outSize)) return;
+    }
+    std::snprintf(out, outSize, "err unknown: co %s (co help)%s", verb, g_enabled ? "" : " - co-op is off");
+}
+
+// ---- part 2 ----------------------------------------------------------------------------------------------------
+const Settings& Config() { return g_cfg; }
+bool OnMainThread() { return g_mainThread != 0 && GetCurrentThreadId() == g_mainThread; }
+
+ContextScope::ContextScope(Ctx c, int player)
+    : prevCtx_(g_ctx.load(std::memory_order_relaxed)), prevPlayer_(g_ctxPlayer.load(std::memory_order_relaxed)) {
+    g_ctx.store(static_cast<int>(c), std::memory_order_relaxed);
+    g_ctxPlayer.store(c == Ctx::Command ? player : -1, std::memory_order_relaxed);
+}
+
+ContextScope::~ContextScope() {
+    g_ctx.store(prevCtx_, std::memory_order_relaxed);
+    g_ctxPlayer.store(prevPlayer_, std::memory_order_relaxed);
+}
+
+void SetLiveTranslator(void* live) { g_liveTranslator.store(live, std::memory_order_release); }
+
+bool HookGame(uintptr_t addr, const uint8_t* prolog, size_t n, void* detour, void** original, const char* name, const char* owner) {
+    const auto* at = reinterpret_cast<const uint8_t*>(addr);
+    if (!prolog || n == 0) {
+        Logger::Warn("Coop: hook %s @ 0x%08X (%s) NOT installed - no prologue to check against.", name, static_cast<unsigned>(addr), owner);
+        return false;
+    }
+    if (std::memcmp(at, prolog, n) != 0) {
+        char have[64], want[64];
+        Hex(at, n < 16 ? n : 16, have, sizeof(have));
+        Hex(prolog, n < 16 ? n : 16, want, sizeof(want));
+        Logger::Warn("Coop: hook %s @ 0x%08X (%s) NOT installed - the bytes there are %s, expected %s.", name,
+                     static_cast<unsigned>(addr), owner, have, want);
+        return false;
+    }
+    const MH_STATUS created = MH_CreateHook(reinterpret_cast<LPVOID>(addr), detour, original);
+    const MH_STATUS enabled = created == MH_OK ? MH_EnableHook(reinterpret_cast<LPVOID>(addr)) : created;
+    if (enabled != MH_OK) {
+        if (created == MH_OK) MH_RemoveHook(reinterpret_cast<LPVOID>(addr));
+        Logger::Warn("Coop: hook %s @ 0x%08X (%s) NOT installed - MinHook: %s.", name, static_cast<unsigned>(addr), owner,
+                     MH_StatusToString(enabled));
+        return false;
+    }
+    g_hooks.fetch_add(1, std::memory_order_relaxed);
+    Logger::Info("Coop: hook %s @ 0x%08X (%s) installed.", name, static_cast<unsigned>(addr), owner);
+    return true;
+}
+
+bool PatchGameImport(uintptr_t slot, void* replacement, void** original, const char* name, const char* owner) {
+    auto** p = reinterpret_cast<void**>(slot);
+    DWORD old = 0;
+    if (!*p || !VirtualProtect(p, sizeof(void*), PAGE_READWRITE, &old)) {
+        Logger::Warn("Coop: import %s @ 0x%08X (%s) NOT replaced.", name, static_cast<unsigned>(slot), owner);
+        return false;
+    }
+    if (original) *original = *p;
+    *p = replacement;
+    VirtualProtect(p, sizeof(void*), old, &old);
+    g_hooks.fetch_add(1, std::memory_order_relaxed);
+    Logger::Info("Coop: hook %s (import slot 0x%08X, %s) installed.", name, static_cast<unsigned>(slot), owner);
+    return true;
+}
+
+void UnhookGame(uintptr_t addr, const char* name) {
+    MH_DisableHook(reinterpret_cast<LPVOID>(addr));
+    if (MH_RemoveHook(reinterpret_cast<LPVOID>(addr)) == MH_OK) g_hooks.fetch_sub(1, std::memory_order_relaxed);
+    Logger::Warn("Coop: hook %s @ 0x%08X taken out again.", name, static_cast<unsigned>(addr));
+}
+
+int HooksInstalled() { return g_hooks.load(); }
+
+bool ClaimScreenToWorld(void (*fn)(float*), const char* owner) {
+    return Claim(g_ptScreenToWorld, g_ownScreenToWorld, fn, owner, "OnScreenToWorld");
+}
+bool ClaimSwingRecognised(uint32_t (*fn)(uint32_t), const char* owner) {
+    return Claim(g_ptSwing, g_ownSwing, fn, owner, "OnSwingRecognised");
+}
+bool ClaimDialog(void (*fn)(void*, bool), const char* owner) {
+    return Claim(g_ptDialog, g_ownDialog, fn, owner, "OnDialog");
+}
+bool ClaimBackgroundRun(bool (*fn)(), const char* owner) {
+    return Claim(g_ptBackground, g_ownBackground, fn, owner, "KeepRunningInBackground");
+}
+bool ClaimOverlay(void (*fn)(uint8_t*, long, bool, int, int), const char* owner) {
+    return Claim(g_ptOverlay, g_ownOverlay, fn, owner, "DrawOverlay");
+}
+
+bool AddCommands(const char* owner, CommandFn fn) {
+    const int n = g_commandCount.load(std::memory_order_relaxed);
+    if (!fn || n >= static_cast<int>(std::size(g_commands))) return false;
+    g_commands[n] = CommandReg{ owner, fn };
+    g_commandCount.store(n + 1, std::memory_order_release);
+    Logger::Info("Coop: \"co\" verbs of %s.", owner ? owner : "?");
+    return true;
+}
+
+bool ReadMem(uintptr_t addr, void* out, size_t n) {
+    SIZE_T done = 0;
+    return addr && ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<LPCVOID>(addr), out, n, &done) && done == n;
+}
+
+} // namespace Coop
+#endif

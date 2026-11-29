@@ -78,6 +78,10 @@ namespace DDM::HD {
     bool LevelPicturesNow(LevelPictures& out);
     // the game's folder (where Game.exe lies), with a trailing backslash
     std::string GameFolder();
+    // The folder that holds hd\ (trailing backslash) - every reader of HD pictures takes them from here: the game's
+    // folder, or in test mode the one SHERWOODFIX_HDROOT names (a laboratory mirror reads the project's hd\, read
+    // only; docs\COOP_PLAN.md section 6.1 item 4). What the test writes (tools\out\harness) stays under GameFolder().
+    std::string HdBaseFolder();
     // hd\work\ (trailing backslash) if that folder and tools\hd exist - the machine the HD pictures are made on; ""
     // for every player. The collectors of pictures without an HD version (fonts, menu parts, menu frames, sprite frames) write
     // only there and never create it (audit 2026-11-22: two of them created it in every player's game folder).

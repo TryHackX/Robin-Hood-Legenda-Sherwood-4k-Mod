@@ -31,13 +31,8 @@ namespace {
     std::atomic<bool> g_dumping{ false };
     unsigned g_drawn = 0, g_strips = 0, g_hdStrips = 0;
 
-    std::string GameDir() {
-        char exe[MAX_PATH]{};
-        GetModuleFileNameA(nullptr, exe, MAX_PATH);
-        std::string path(exe);
-        path.erase(path.find_last_of("\\/") + 1);
-        return path;
-    }
+    // the folder that holds hd\: the game's, in test mode the one SHERWOODFIX_HDROOT names (ddm_hd.h HdBaseFolder)
+    std::string HdRoot() { return DDM::HD::HdBaseFolder(); }
 
     uint64_t Fnv(const Buf& b, uint64_t h) {
         for (int y = 0; y < b.h; ++y) {
@@ -61,7 +56,7 @@ namespace {
         if (it != g_hd.end()) return it->second.get();
         char name[64];
         std::snprintf(name, sizeof(name), "%016llx.hdfont", static_cast<unsigned long long>(key));
-        const std::string path = GameDir() + "hd\\fonts\\" + name;
+        const std::string path = HdRoot() + "hd\\fonts\\" + name;
         std::unique_ptr<HdStrip> s;
         HANDLE f = CreateFileA(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (f != INVALID_HANDLE_VALUE) {

@@ -2,6 +2,7 @@
 #include "config.h"
 #include "logger.h"
 #include "save_thumbs.h"
+#include "test_harness.h"
 
 #include <MinHook.h>
 #include <algorithm>
@@ -13,10 +14,6 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
-
-// Laboratory (docs\COOP_PLAN.md §6.1, WP-01a): the declarations belong in test_harness.h / diag.h (WP-INT).
-namespace TestHarness { const char* LabName(); }
-namespace Diag { void LabFileStats(unsigned& opens, unsigned& outside); }
 
 namespace Diag {
 namespace {

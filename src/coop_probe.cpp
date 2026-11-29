@@ -2,6 +2,7 @@
 #include "logger.h"
 #include "test_harness.h"
 #include "timing.h"
+#include "coop/coop.h"
 
 #include <MinHook.h>
 #include <windows.h>
@@ -1106,7 +1107,7 @@ uint32_t OnSwingRecognised(uint32_t result) {
 }
 
 void Install() {
-    if (!TestHarness::Enabled()) return;   // the player's game never gets these hooks
+    if (!TestHarness::Enabled() || Coop::Enabled()) return;   // the player's game never gets these hooks; with co-op on they are its modules'
     char exe[MAX_PATH]{};
     GetModuleFileNameA(nullptr, exe, MAX_PATH);
     g_dir = exe;

@@ -1,0 +1,180 @@
+lockstep_test (WP-20) 2026-11-29 22:21:35  seed 20261129
+INPUT <= 8928 B (<= 64 events of <= 128 B, <= 32 hashes), kMaxDelay 15, frame window [next tick, closed + kMaxDelay]; virtual world L2-L7, coop_net on 127.0.0.1 L8
+
+L0  units: wire format, every check of OnInput, local API, window and parking
+    ok   ParseInput: 2 hashes, 1 control record, 3 events (one of 128 B) - 178 B parsed back
+    ok   ParseInput refuses 13 malformed payloads, each with the expected error
+    ok   INPUT fits a transport frame (8928 <= 32767 B), stamp offset 6 after the window header, type 0x20 in the application range
+    ok   HASH_RING: written and parsed back; a cut payload and a too small buffer refused
+    ok   host core: epoch 5, players {0,1,2}, D 3
+    ok   host core: 36 frames, each accepted / ignored / refused as expected (Sequence, FutureEpoch, NotMember, FromSelf, WrongSource, ClosedAt x3, HashOrder x3, CtlNotHost, Malformed, TooFar)
+    ok   refused frames changed nothing: player 1 has frames 0..6, player 2 0..18 (7, 19)
+    ok   window before the first attempt: epoch 5, frames 0..18 (D 3 implicit frames + kMaxDelay 15) - got 5, 0..18
+    ok   client core: 6 frames as expected (CtlKind, CtlValue x2, WrongSource; session command and relayed frame accepted)
+    ok   no epoch: frames ignored, gate NoEpoch, Complete refused
+    ok   BeginEpoch refuses: no players, no host, local not a member, player 4, D 16, an epoch not newer than the last
+    ok   AddEvent: 0 and 129 B refused, 64 events then Full; session command / SET_DELAY only on the host; core kind refused as a session command; SET_DELAY 16 refused (75/75)
+    ok   first attempt of tick 0 (D 3): one frame 3, closedAt 0, 64 events, the session command and one SET_DELAY 6 (the later request), no hash; tick 0 runs at once (implicit frames)
+    ok   tick 0 has no items (implicit frames); a second Attempt() before Complete() repeats Run; Complete() twice refused
+    ok   hash of tick 0 kept; next tick 1; D still 3 (the change rides in frame 3)
+    ok   fresh core parks the window at epoch 0x7FFF: INPUT of epochs 0..0x7FFE dropped silently by the transport (6/6)
+    ok   in epoch 5: frames 0..18 Ok, 19 TooFar, epoch 4 Stale, epoch 6 Future; after EndEpoch parked: epochs 4..1000 Stale
+    ok   D 0: both wait for the other's frame 0 (masks 0x2 / 0x1), run after one exchange
+  => PASS  (18 checks, 0 failed, 0.0 s)
+
+L1  ordering: host's session commands first, players rotated from (T mod n)
+    ok   players {0,1}     D 0: 200 ticks, 1324 items - session commands of the host first, then players from (T mod n), each in the order added
+    ok   players {0,1}     D 1: 200 ticks, 1344 items - session commands of the host first, then players from (T mod n), each in the order added
+    ok   players {0,1}     D 3: 200 ticks, 1318 items - session commands of the host first, then players from (T mod n), each in the order added
+    ok   players {0,1}     D 7: 200 ticks, 1290 items - session commands of the host first, then players from (T mod n), each in the order added
+    ok   players {0,1,2}   D 0: 200 ticks, 2922 items - session commands of the host first, then players from (T mod n), each in the order added
+    ok   players {0,1,2}   D 1: 200 ticks, 2931 items - session commands of the host first, then players from (T mod n), each in the order added
+    ok   players {0,1,2}   D 3: 200 ticks, 2925 items - session commands of the host first, then players from (T mod n), each in the order added
+    ok   players {0,1,2}   D 7: 200 ticks, 2775 items - session commands of the host first, then players from (T mod n), each in the order added
+    ok   players {0,1,2,3} D 0: 200 ticks, 4900 items - session commands of the host first, then players from (T mod n), each in the order added
+    ok   players {0,1,2,3} D 1: 200 ticks, 5220 items - session commands of the host first, then players from (T mod n), each in the order added
+    ok   players {0,1,2,3} D 3: 200 ticks, 5076 items - session commands of the host first, then players from (T mod n), each in the order added
+    ok   players {0,1,2,3} D 7: 200 ticks, 4772 items - session commands of the host first, then players from (T mod n), each in the order added
+    ok   players {0,2,3}   D 0: 200 ticks, 2967 items - session commands of the host first, then players from (T mod n), each in the order added
+    ok   players {0,2,3}   D 1: 200 ticks, 2802 items - session commands of the host first, then players from (T mod n), each in the order added
+    ok   players {0,2,3}   D 3: 200 ticks, 2748 items - session commands of the host first, then players from (T mod n), each in the order added
+    ok   players {0,2,3}   D 7: 200 ticks, 2853 items - session commands of the host first, then players from (T mod n), each in the order added
+    ok   players {0,3}     D 0: 200 ticks, 1308 items - session commands of the host first, then players from (T mod n), each in the order added
+    ok   players {0,3}     D 1: 200 ticks, 1300 items - session commands of the host first, then players from (T mod n), each in the order added
+    ok   players {0,3}     D 3: 200 ticks, 1374 items - session commands of the host first, then players from (T mod n), each in the order added
+    ok   players {0,3}     D 7: 200 ticks, 1290 items - session commands of the host first, then players from (T mod n), each in the order added
+    ok   players {0}       D 0: 200 ticks, 356 items - session commands of the host first, then players from (T mod n), each in the order added
+    ok   players {0}       D 1: 200 ticks, 367 items - session commands of the host first, then players from (T mod n), each in the order added
+    ok   players {0}       D 3: 200 ticks, 375 items - session commands of the host first, then players from (T mod n), each in the order added
+    ok   players {0}       D 7: 200 ticks, 358 items - session commands of the host first, then players from (T mod n), each in the order added
+    ok   rotation with a gap in the numbers {0,2,3}: tick 0 -> 0,2,3; tick 1 -> 2,3,0; tick 5 -> 3,0,2
+    ok   cost: 0.48 us per tick per player (4 x AddEvent, 2 x Attempt, 3 x OnInput, Items, Complete; frames of 4 x 53 B; 20000 ticks, 1279808 items delivered)
+  => PASS  (26 checks, 0 failed, 0.1 s)
+
+L2  simulation, 2/3/4 players, random commands, lag and jitter: equal state every tick
+    ok   2 players, LAN 5+-2 ms, D 3: the host reached tick 3000 (virtual 126.3 s)
+    ok   2 players, LAN 5+-2 ms, D 3: 1 epoch(s), 3000 (tick, player) states equal to the reference, 0 different (0), H0 equal, in-band hashes 5998 compared / 0 different, window errors 0, refused 0
+    ok   2 players, LAN 5+-2 ms, D 3: 120 contested grabs of one slot in one tick - each won by the first player of the rotation (wins 60/60/0/0), same on all
+    .    ticks 3000 in 126.3 s virtual (23.7/s); blocked attempts 0, ticks that waited 0 (0.0%), longest wait 0 ms; items 11876; frames 6001 out / 6000 in; furthest frame seen 4 ahead of the window start (span 18)
+    ok   2 players, net 40+-15 ms, D 3: the host reached tick 3000 (virtual 126.3 s)
+    ok   2 players, net 40+-15 ms, D 3: 1 epoch(s), 2999 (tick, player) states equal to the reference, 0 different (0), H0 equal, in-band hashes 5994 compared / 0 different, window errors 0, refused 0
+    ok   2 players, net 40+-15 ms, D 3: 120 contested grabs of one slot in one tick - each won by the first player of the rotation (wins 60/60/0/0), same on all
+    .    ticks 3000 in 126.3 s virtual (23.7/s); blocked attempts 41, ticks that waited 32 (0.5%), longest wait 13 ms; items 11846; frames 5999 out / 5996 in; furthest frame seen 4 ahead of the window start (span 18)
+    ok   2 players, bad 80+-30 ms, D 3: the host reached tick 3000 (virtual 126.4 s)
+    ok   2 players, bad 80+-30 ms, D 3: 1 epoch(s), 2999 (tick, player) states equal to the reference, 0 different (0), H0 equal, in-band hashes 5992 compared / 0 different, window errors 0, refused 0
+    ok   2 players, bad 80+-30 ms, D 3: 120 contested grabs of one slot in one tick - each won by the first player of the rotation (wins 60/60/0/0), same on all
+    .    ticks 3000 in 126.4 s virtual (23.7/s); blocked attempts 67, ticks that waited 38 (0.6%), longest wait 22 ms; items 12045; frames 5999 out / 5994 in; furthest frame seen 3 ahead of the window start (span 18)
+    ok   2 players, bad 80+-30 ms, D 6: the host reached tick 3000 (virtual 126.2 s)
+    ok   2 players, bad 80+-30 ms, D 6: 1 epoch(s), 2999 (tick, player) states equal to the reference, 0 different (0), H0 equal, in-band hashes 5993 compared / 0 different, window errors 0, refused 0
+    ok   2 players, bad 80+-30 ms, D 6: 120 contested grabs of one slot in one tick - each won by the first player of the rotation (wins 60/60/0/0), same on all
+    .    ticks 3000 in 126.2 s virtual (23.8/s); blocked attempts 5, ticks that waited 4 (0.1%), longest wait 6 ms; items 11872; frames 5999 out / 5995 in; furthest frame seen 8 ahead of the window start (span 21)
+    ok   3 players, LAN 5+-2 ms, D 3: the host reached tick 3000 (virtual 126.2 s)
+    ok   3 players, LAN 5+-2 ms, D 3: 1 epoch(s), 5998 (tick, player) states equal to the reference, 0 different (0), H0 equal, in-band hashes 17991 compared / 0 different, window errors 0, refused 0
+    ok   3 players, LAN 5+-2 ms, D 3: 120 contested grabs of one slot in one tick - each won by the first player of the rotation (wins 40/40/40/0), same on all
+    .    ticks 3000 in 126.2 s virtual (23.8/s); blocked attempts 0, ticks that waited 0 (0.0%), longest wait 0 ms; items 26353; frames 9000 out / 17998 in; furthest frame seen 5 ahead of the window start (span 18)
+    ok   3 players, net 40+-15 ms, D 3: the host reached tick 3000 (virtual 126.4 s)
+    ok   3 players, net 40+-15 ms, D 3: 1 epoch(s), 5996 (tick, player) states equal to the reference, 0 different (0), H0 equal, in-band hashes 17978 compared / 0 different, window errors 0, refused 0
+    ok   3 players, net 40+-15 ms, D 3: 120 contested grabs of one slot in one tick - each won by the first player of the rotation (wins 40/40/40/0), same on all
+    .    ticks 3000 in 126.4 s virtual (23.7/s); blocked attempts 80, ticks that waited 54 (0.6%), longest wait 12 ms; items 26559; frames 8996 out / 17984 in; furthest frame seen 4 ahead of the window start (span 18)
+    ok   3 players, bad 80+-30 ms, D 3: the host reached tick 3000 (virtual 166.9 s)
+    ok   3 players, bad 80+-30 ms, D 3: 1 epoch(s), 5994 (tick, player) states equal to the reference, 0 different (0), H0 equal, in-band hashes 17973 compared / 0 different, window errors 0, refused 0
+    ok   3 players, bad 80+-30 ms, D 3: 120 contested grabs of one slot in one tick - each won by the first player of the rotation (wins 40/40/40/0), same on all
+    .    ticks 3000 in 166.9 s virtual (18.0/s); blocked attempts 30499, ticks that waited 4195 (46.6%), longest wait 155 ms; items 34975; frames 8996 out / 17979 in; furthest frame seen 4 ahead of the window start (span 18)
+    ok   3 players, bad 80+-30 ms, D 6: the host reached tick 3000 (virtual 126.4 s)
+    ok   3 players, bad 80+-30 ms, D 6: 1 epoch(s), 5998 (tick, player) states equal to the reference, 0 different (0), H0 equal, in-band hashes 17974 compared / 0 different, window errors 0, refused 0
+    ok   3 players, bad 80+-30 ms, D 6: 120 contested grabs of one slot in one tick - each won by the first player of the rotation (wins 40/40/40/0), same on all
+    .    ticks 3000 in 126.4 s virtual (23.7/s); blocked attempts 32, ticks that waited 19 (0.2%), longest wait 21 ms; items 26907; frames 8999 out / 17980 in; furthest frame seen 8 ahead of the window start (span 21)
+    ok   4 players, LAN 5+-2 ms, D 3: the host reached tick 3000 (virtual 126.2 s)
+    ok   4 players, LAN 5+-2 ms, D 3: 1 epoch(s), 8997 (tick, player) states equal to the reference, 0 different (0), H0 equal, in-band hashes 35971 compared / 0 different, window errors 0, refused 0
+    ok   4 players, LAN 5+-2 ms, D 3: 120 contested grabs of one slot in one tick - each won by the first player of the rotation (wins 30/30/30/30), same on all
+    .    ticks 3000 in 126.2 s virtual (23.8/s); blocked attempts 0, ticks that waited 0 (0.0%), longest wait 0 ms; items 47417; frames 11997 out / 35983 in; furthest frame seen 5 ahead of the window start (span 18)
+    ok   4 players, net 40+-15 ms, D 3: the host reached tick 3000 (virtual 126.4 s)
+    ok   4 players, net 40+-15 ms, D 3: 1 epoch(s), 8994 (tick, player) states equal to the reference, 0 different (0), H0 equal, in-band hashes 35948 compared / 0 different, window errors 0, refused 0
+    ok   4 players, net 40+-15 ms, D 3: 120 contested grabs of one slot in one tick - each won by the first player of the rotation (wins 30/30/30/30), same on all
+    .    ticks 3000 in 126.4 s virtual (23.7/s); blocked attempts 155, ticks that waited 115 (1.0%), longest wait 15 ms; items 46857; frames 11994 out / 35960 in; furthest frame seen 4 ahead of the window start (span 18)
+    ok   4 players, bad 80+-30 ms, D 3: the host reached tick 3000 (virtual 174.2 s)
+    ok   4 players, bad 80+-30 ms, D 3: 1 epoch(s), 8994 (tick, player) states equal to the reference, 0 different (0), H0 equal, in-band hashes 35949 compared / 0 different, window errors 0, refused 0
+    ok   4 players, bad 80+-30 ms, D 3: 120 contested grabs of one slot in one tick - each won by the first player of the rotation (wins 30/30/30/30), same on all
+    .    ticks 3000 in 174.2 s virtual (17.2/s); blocked attempts 47935, ticks that waited 7016 (58.5%), longest wait 121 ms; items 65851; frames 11995 out / 35961 in; furthest frame seen 4 ahead of the window start (span 18)
+    ok   4 players, bad 80+-30 ms, D 6: the host reached tick 3000 (virtual 126.3 s)
+    ok   4 players, bad 80+-30 ms, D 6: 1 epoch(s), 8988 (tick, player) states equal to the reference, 0 different (0), H0 equal, in-band hashes 35919 compared / 0 different, window errors 0, refused 0
+    ok   4 players, bad 80+-30 ms, D 6: 120 contested grabs of one slot in one tick - each won by the first player of the rotation (wins 30/30/30/30), same on all
+    .    ticks 3000 in 126.3 s virtual (23.7/s); blocked attempts 92, ticks that waited 52 (0.4%), longest wait 16 ms; items 47912; frames 11990 out / 35931 in; furthest frame seen 8 ahead of the window start (span 21)
+  => PASS  (36 checks, 0 failed, 0.5 s)
+
+L3  gate under a stalled player; L4 catch-up after the stall
+    ok   frozen player 2 (4 s, D 5): no other player ever ran a tick whose frame player 2 had not closed (0 violations)
+    ok   the others stopped at most D+1 = 6 ticks ahead of player 2 (max gap 5; host stopped at tick 304, player 2 had closed frames 0..303)
+    ok   the host's gate names the missing player (mask 0x4) and its silence 3885 ms
+    ok   player 0: Stall (players 0x4, tick 304, 1000 ms), StallTimeout (3003 ms), StallEnd (3808 ms) - reported, nothing decided
+    ok   player 1: Stall (players 0x4, tick 304, 1003 ms), StallTimeout (3003 ms), StallEnd (3781 ms) - reported, nothing decided
+    ok   catch-up: player 2 thawed 4 ticks behind the host, back within 1 tick after 3 ticks in 0.9 ms (3 of them on CatchUp, no waiting between)
+    ok   stall + catch-up run: 1 epoch(s), 1802 (tick, player) states equal to the reference, 0 different (0), H0 equal, in-band hashes 5401 compared / 0 different, window errors 0, refused 0
+    ok   control without catch-up (same seed): in 200 ticks after the return player 2 is 4.19 ticks behind the host on average, with catch-up 2.00 - without it the slack of D stays used up; the host waited on 4 ticks (17 ms) there, with catch-up 0 (0 ms)
+    ok   control run: 1 epoch(s), 1988 (tick, player) states equal to the reference, 0 different (0), H0 equal, in-band hashes 5966 compared / 0 different, window errors 0, refused 0
+    ok   network stall of 2 s towards player 1 (D 3): the others stopped (gap 4 <= D+1), player 1 back within 1 tick 2.7 ms after the stall (2 CatchUp ticks)
+    ok   network stall run: 1 epoch(s), 1798 (tick, player) states equal to the reference, 0 different (0), H0 equal, in-band hashes 5385 compared / 0 different, window errors 0, refused 0
+  => PASS  (11 checks, 0 failed, 0.0 s)
+
+L5  change of D at an agreed tick
+    ok   DelayChanged on all 3 players at the same ticks: 3->6 at 203, 6->1 at 506, 1->0 at 801, 0->15 at 1100, 15->3 at 1515 (each within old D + 1 ticks of the request)
+    ok   5694 tagged commands (one per player per tick): each ran exactly at the tick the D schedule gives (closing rule replayed); latency in ticks:count 0:894 1:873 2:3 3:1725 4:6 5:6 6:915 7:3 8:3 9:3 10:3 11:3 12:3 13:3 14:3 15:1248
+    ok   D 0 -> 15 sent 18 empty gap frames per player; D 15 -> 3 put 13 hashes into one frame (every tick still carried)
+    ok   furthest frame seen 16 ahead of the window start (bound 2 x kMaxDelay + 1 = 31), no window error
+    ok   D changes 3 -> 6 -> 1 -> 0 -> 15 -> 3: 1 epoch(s), 3798 (tick, player) states equal to the reference, 0 different (0), H0 equal, in-band hashes 11389 compared / 0 different, window errors 0, refused 0
+  => PASS  (5 checks, 0 failed, 0.0 s)
+
+L6  injected hash difference detected at the right tick
+    ok   player 0: Divergence at tick 777 against players 0x4 (want 0x4); FirstDivergence() = 777
+    ok   player 1: Divergence at tick 777 against players 0x4 (want 0x4); FirstDivergence() = 777
+    ok   player 2: Divergence at tick 777 against players 0xB (want 0xB); FirstDivergence() = 777
+    ok   player 3: Divergence at tick 777 against players 0x4 (want 0x4); FirstDivergence() = 777
+    ok   HASH_RING of player 2 (from tick 677) compared with the host's own hashes: first different tick 777 (101 ticks known on both sides)
+    ok   the host saw it 61 ms after player 2 ran tick 777 (D 3, lag 20+-8 ms per hop)
+    ok   epoch 2, divergence injected by player 1 at tick 309, 3 ticks into D 6 -> 1 (frames with up to 6 hashes): every other player reports exactly tick 309
+    ok   states: the injected player differs from its tick on, all the others stay equal (4493 comparisons, 0 differences); after the host's resync (epoch 3) all equal again
+    ok   epoch 3: 400 ticks, no divergence
+  => PASS  (9 checks, 0 failed, 0.0 s)
+
+L7  disconnect and rejoin at an epoch; a connected player left out
+    ok   player 3 lost at host tick 400: the host's core reported StallTimeout (players 0x8, 2500 ms), the session began epoch 2 without him 2625 ms after the loss
+    ok   player 3 outside the epoch, window parked
+    ok   player 3 back: epoch 3 with all four (SYNC carried the host's state), player 3 at tick 301
+    ok   player 1 frozen but connected: after StallTimeout the session began epoch 4 with {0,2,3} and sent him PARK
+    ok   player 1 thawed: old frames, then PARK, then 195 relayed frames of epoch 4 dropped silently by the parked window, no error
+    ok   player 1 taken back: epoch 5 with all four
+    ok   frames of ended epochs in flight: 198 dropped at Poll, 7 at the host's receipt (silently), 5 lost with the broken link
+    .    epochs (players, host ticks): 1: 0xF 402 ticks; 2: 0x7 300 ticks; 3: 0xF 304 ticks; 4: 0xD 67 ticks; 5: 0xF 300 ticks
+    ok   5 epochs (leave, rejoin, exclusion, return): 5 epoch(s), 3723 (tick, player) states equal to the reference, 0 different (0), H0 equal, in-band hashes 14154 compared / 0 different, window errors 0, refused 0
+    ok   control without PARK: the left-out player sees 77 frames of the new epoch as 'Future' - over coop_net that ends its connection; hence the rule: every connected player gets SYNC or PARK before frames of a new epoch
+  => PASS  (9 checks, 0 failed, 0.0 s)
+
+L8  integration over coop_net on 127.0.0.1
+    ok   transport rule for T_INPUT from coop_proto_lockstep.h accepted: windowed, stamp at 6, relayed, 16..8928 B
+    ok   host listening on 127.0.0.1:52484
+    ok   three clients joined (client1, client2, client3 became players 2, 3, 1) in 267 ms
+    ok   the script ran to its end in 28.0 s (phase 8)
+    ok   client 2 frozen for 1.5 s at D 7: no tick ran without its frame, the others stopped at most 7 ticks ahead (D+1 = 8)
+    ok   host: Stall (players 0x4, 500 ms), StallTimeout (1200 ms), StallEnd (1468 ms) for the frozen client
+    ok   client 2 thawed 6 ticks behind the host, back within 1 tick 7.5 ms later: 5 ticks run, 5 of them on CatchUp (no waiting between)
+    ok   D changes in epoch 1 at the same ticks on all four: ->7 at 204, ->2 at 431, ->5 at 576
+    ok   killed link to player 3: PeerLost -> epoch 3 with {0,1,2}, PeerRestored -> epoch 4 with all four, back 293 ms after the kill
+    .    epoch 1: players 0xF, 799 common ticks
+    .    epoch 2: players 0xF, 147 common ticks
+    .    epoch 3: players 0x7, 13 common ticks
+    .    epoch 4: players 0xF, 296 common ticks
+    ok   every tick of every epoch equal on all its players: 3752 comparisons, 0 different; in-band hashes 14858 compared, 0 different
+    ok   no frame refused by a core, no protocol error in the transport (frame window right on every client), no fatal error; 34 stale frames of ended epochs dropped silently
+    .    host: 1263 ticks in 28.0 s, epoch 1 800 ticks; ticks that waited 537, longest wait 1468 ms, CatchUp ticks 0; frames out 1264 / in 3729; send failures 0 (during the broken link)
+  => PASS  (11 checks, 0 failed, 28.2 s)
+
+summary (29.0 s):
+  L0   PASS  units: wire format, every check of OnInput, local API, window and parking
+  L1   PASS  ordering: host's session commands first, players rotated from (T mod n)
+  L2   PASS  simulation, 2/3/4 players, random commands, lag and jitter: equal state every tick
+  L3   PASS  gate under a stalled player; L4 catch-up after the stall
+  L5   PASS  change of D at an agreed tick
+  L6   PASS  injected hash difference detected at the right tick
+  L7   PASS  disconnect and rejoin at an epoch; a connected player left out
+  L8   PASS  integration over coop_net on 127.0.0.1
+RESULT: PASS

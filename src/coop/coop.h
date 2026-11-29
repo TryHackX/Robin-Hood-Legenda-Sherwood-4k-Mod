@@ -113,7 +113,7 @@ namespace Coop {
     // log line) when another module has it already.
     bool ClaimScreenToWorld(void (*fn)(float* out), const char* owner);                  // coop_cmd (WP-10a)
     bool ClaimSwingRecognised(uint32_t (*fn)(uint32_t result), const char* owner);       // coop_cmd (plan B only)
-    bool ClaimDialog(void (*fn)(void* dlg, bool entering), const char* owner);           // coop_modal (WP-40)
+    bool ClaimDialog(void (*fn)(void* dlg, bool entering), const char* owner);           // coop_cmd (WP-10a); observers: AddDialogObserver
     bool ClaimBackgroundRun(bool (*fn)(), const char* owner);                            // coop_modal (WP-40)
     bool ClaimOverlay(void (*fn)(uint8_t* dst, long pitch, bool dst8888, int w, int h), const char* owner);  // coop_ui (WP-50)
 

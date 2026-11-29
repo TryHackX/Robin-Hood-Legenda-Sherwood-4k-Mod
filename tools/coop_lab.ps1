@@ -61,6 +61,19 @@
 #                                            AFTER the instances must end each of them within 5 s (exit code 5)
 #   -UserFiles -Out file [-Against file]     SHA-256 of the player's DATA\Savegame, DATA\Configuration, Campaign.bck,
 #                                            SherwoodFix.ini / .log and winmm.dll (read only) -> file; -Against: compare
+#
+# Co-op module (WP-10a, docs\coop\WP-10a.md): with -Coop 1 the probe is not installed, so
+#   -Run ... -Coop 1                         arms "co rec <s>" / "co play <s> <tag>" (coop_test) instead of the probe;
+#        [-Camera local]                     the replay keeps its own camera (default: the recording's, per tick);
+#                                            files coop_<s>_cmds.txt (+ coop_<s>_rec_exec.txt) and coop_<s>_<tag>_exec.txt;
+#                                            -RecFrom copies the first two; the scenario's camto / wclick / hclick / hero
+#                                            use "co cam" / "co wclick" / "co hero" (strokes keep the harness's mouse)
+#   -Verdict -Coop 1 -Session s -Names A[,B] -Tags rec,play
+#                                            the two execution logs line by line over the ticks both played: X lines (the
+#                                            commands executed) decide PASS / FAIL, R (results) and N (trials) reported
+# Entering the mission (Enter-FromMenu): after the load the tick counter has to STAND (the pause menu) before
+# "Kontynuuj" is clicked, and to grow after it (WP-00 section 8 item 1: once in ~15 entries the first tick fell
+# between two reads and the instance stayed in the menu).
 # Drive a running instance:  tools\hctl.ps1 -Root coopmirror\A -Cmd "stat"
 param(
     [switch]$MakeFixture, [switch]$Setup, [switch]$ResetSaves, [switch]$Deploy, [switch]$Start, [switch]$Stop,
@@ -76,6 +89,10 @@ param(
     [ValidateSet('0', '1')][string]$Coop = '', [string]$CoopAddr = '', [int]$CoopPort = 0, [string]$SaveRoot = '', [int]$TickMs = 0
 )
 $dumpEveryGiven = $PSBoundParameters.ContainsKey('DumpEvery')
+# -Coop 1: the instances run with co-op on - the probe is not installed (WP-00), -Run records and replays through the
+# co-op module ("co rec|play", coop_test of WP-10a), the scenario's world clicks, camera moves and hero keys use
+# "co wclick", "co cam", "co hero", and -Verdict compares the execution logs
+$script:CoopMode = ($Coop -eq '1')
 
 $ErrorActionPreference = 'Stop'
 $project    = Split-Path -Parent $PSScriptRoot
@@ -559,16 +576,35 @@ function Enter-FromMenu([string]$name) {
     foreach ($i in 1..80) { Start-Sleep -Milliseconds 500; $st = Send-Lab $name 'stat' 5000; if ($st -match 'engine=1 map=[1-9]') { $ok = $true; break } }
     if (-not $ok) { return "the mission did not load ($st)" }
     Start-Sleep -Seconds 2
-    # a Continue point opens with the pause menu: "Kontynuuj" is 236 px right of and 14 px below the centre
-    # (the engine's tick counter stands while that menu is up). One click, then up to 15 s for the first tick: in the
-    # player's HD settings the first frames after a load take long, and a second click would land in the world.
-    $t1 = Get-Tick $name; Start-Sleep -Milliseconds 1500; $t2 = Get-Tick $name
-    if ($t2 -gt $t1) { return '' }
+    # A Continue point opens with the pause menu: "Kontynuuj" is 236 px right of and 14 px below the centre (the
+    # engine's tick counter stands while that menu is up). WP-10a, the race of WP-00 section 8 item 1: the first tick
+    # after the load can fall between two reads, so a growing counter alone does not tell that the game runs - the
+    # menu opens right after it. Now: wait until the counter STANDS (two reads 0.8 s apart equal: the menu is up),
+    # then click "Kontynuuj" and check that the counter grows by more than a tick or two; a counter that keeps
+    # growing for 12 s (a load without the pause menu) counts as running - no click, it would land in the world.
+    $t1 = Get-Tick $name; $stand = $false; $grows = 0
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    while ($sw.Elapsed.TotalSeconds -lt 12) {
+        Start-Sleep -Milliseconds 800
+        $t2 = Get-Tick $name
+        if ($t2 -ge 0 -and $t2 -eq $t1) { $stand = $true; break }
+        if ($t2 -gt $t1) { $grows += ($t2 - $t1) }
+        $t1 = $t2
+    }
+    if (-not $stand) {
+        if ($grows -ge 50) { return '' }
+        return "the engine's tick neither stands in the pause menu nor runs after the load (tick $t1)"
+    }
     foreach ($attempt in 1..2) {
         $mv = Send-Lab $name ("moveto {0} {1}" -f ([int]($w / 2) + 236), ([int]($h / 2) + 14))
         if ($mv -notmatch '^ok') { Start-Sleep -Seconds 2; continue }
         [void](Send-Lab $name 'click')
-        foreach ($i in 1..30) { Start-Sleep -Milliseconds 500; $t2 = Get-Tick $name; if ($t2 -gt $t1) { return '' } }
+        foreach ($i in 1..30) {
+            Start-Sleep -Milliseconds 500
+            $t2 = Get-Tick $name
+            if ($t2 -gt $t1 + 2) { return '' }
+        }
+        $t1 = Get-Tick $name
     }
     return "the engine does not tick after 'Kontynuuj' (tick $t2)"
 }
@@ -777,7 +813,11 @@ function Invoke-Tempo {
 #   wstroke WX WY DX DY   a sword stroke: button down at the world point, the pointer moved by DX,DY world pixels, up
 #   hstroke OX OY DX DY   the same, starting at an offset from the first selected hero
 #   note TEXT             a line in the run's report with the tick, the view and the selected hero's position
-#   anything else         a command of the test harness as it is (key 0x39, hold 0x2A, release 0x2A, coop camera X Y ...)
+#   untilfight [S]        (-Coop 1) wait at most S s (60) until "co session" shows fight=1 (the selected hero fights)
+#   untilnofight [S]      (-Coop 1) the same until fight=0 (the fight is over)
+#   anything else         a command of the test harness as it is (key 0x39, hold 0x2A, release 0x2A, coop camera X Y,
+#                         co tickblock replay ...)
+# With -Coop 1: camto = "co cam", wclick / hclick = "co wclick" (no camera move), hero N = "co hero N" (WP-10a).
 $enginePtrAddr = 0x006C0FA8      # RHEngine* of the running level (src\test_harness.cpp)
 $keyTableAddr  = 0x006C0B54      # the keyboard object; its key codes (DIK, 16 bits each) start at +0x14C
 $arrowKeys = @{ left = '0xCB'; right = '0xCD'; up = '0xC8'; down = '0xD0' }
@@ -850,6 +890,21 @@ function Test-InView($v, [int]$sx, [int]$sy, [switch]$Loose) {
     return ($sx -ge 0.08 * $v.W -and $sx -le 0.78 * $v.W -and $sy -ge 0.12 * $v.H -and $sy -le 0.70 * $v.H)
 }
 function Move-CameraTo([string]$name, [double]$wx, [double]$wy) {
+    if ($script:CoopMode) {
+        # co-op module (WP-10a): "co cam X Y" puts the camera (the frame's top left corner) there at the next tick -
+        # the point 0.43 / 0.41 into the frame, as below; the DLL keeps the camera inside the map
+        $v = Get-View $name
+        if (-not $v) { return 'no view ("stat" shows no level)' }
+        $cx = $wx - 0.43 * $v.W / $v.Zoom; $cy = $wy - 0.41 * $v.H / $v.Zoom
+        $a = Send-Lab $name ('co cam {0} {1}' -f (Format-Num $cx 1), (Format-Num $cy 1))
+        if ($a -notmatch '^ok') { return "co cam: $a" }
+        Start-Sleep -Milliseconds 250
+        $v = Get-View $name
+        if (-not $v) { return 'no view after co cam' }
+        $s = Convert-WorldToScreen $v $wx $wy
+        if (Test-InView $v $s[0] $s[1] -Loose) { return '' }
+        return "after co cam the point $wx,$wy is at $($s[0]),$($s[1]) of the frame (the map's edge?)"
+    }
     $speed = 0.75       # world pixels per millisecond of a held arrow key - corrected by what each step did
     $stuck = 0
     for ($i = 0; $i -lt 20; $i++) {
@@ -894,6 +949,12 @@ function Invoke-WorldPointer([string]$name, [double]$wx, [double]$wy) {
     return ''
 }
 function Invoke-WorldClick([string]$name, [double]$wx, [double]$wy, [string]$button) {
+    if ($script:CoopMode) {
+        # co-op module (WP-10a): the click goes into the translator at the world point - no camera move, no cursor
+        $a = Send-Lab $name ('co wclick {0} {1}{2}' -f (Format-Num $wx 1), (Format-Num $wy 1), $(if ($button -match '^[Rr]') { ' R' } else { '' }))
+        if ($a -notmatch '^ok') { return "co wclick: $a" }
+        return ''
+    }
     $err = Invoke-WorldPointer $name $wx $wy
     if ($err) { return $err }
     $ck = Send-Lab $name $(if ($button -match '^[Rr]') { 'click R' } else { 'click' })
@@ -911,9 +972,15 @@ function Invoke-WorldStroke([string]$name, [double]$wx, [double]$wy, [double]$dx
     }
     return ''
 }
-# The tick a scenario counts in: the probe session's (rec, play) or engine ticks since the scenario began (none).
+# The tick a scenario counts in: the session's (rec, play) or engine ticks since the scenario began (none). The session
+# is the probe's ("coop stat") or, with -Coop 1, the co-op module's ("co session", coop_test of WP-10a).
 function Get-RunTick([string]$name, [string]$mode, [int]$tick0) {
     if ($mode -eq 'none') { $t = Get-Tick $name; if ($t -lt 0) { return -1 }; return ($t - $tick0) }
+    if ($script:CoopMode) {
+        $st = Send-Lab $name 'co session' 5000
+        if ($st -match '^ok session=(rec|play) .*? tick=(\d+)') { return [int]$matches[2] }
+        return -1
+    }
     $st = Send-Lab $name 'coop stat' 5000
     if ($st -match '^mode=[34] name=\S* tick=(\d+)') { return [int]$matches[1] }
     return -1
@@ -944,6 +1011,11 @@ function Invoke-Scenario([string]$name, [string]$file, [string]$mode, $report) {
         try {
             if ($verb -eq 'at') { $err = Wait-RunTick $name $mode $tick0 ([int]$p[1]) }
             elseif ($verb -eq 'wait') { Start-Sleep -Milliseconds ([int]$p[1]) }
+            elseif ($verb -eq 'hero' -and $script:CoopMode) {
+                # co-op module (WP-10a): hero N selected as his key does, through the translator; the answer has his position
+                $a = Send-Lab $name "co hero $([int]$p[1])"
+                if ($a -notmatch '^ok') { $err = $a } else { Start-Sleep -Milliseconds 300; $info = "$a; selected: $(Get-SelectedCount $name)" }
+            }
             elseif ($verb -eq 'hero' -or $verb -eq 'heroes' -or $verb -eq 'nohero') {
                 if (-not $keys) { $keys = Get-HeroKeys $name; $report.Add(('  {0} hero keys: {1}; all {2}; none {3}{4}' -f $name, (($keys.Hero | ForEach-Object { '0x{0:X2}' -f $_ }) -join ' '), ('0x{0:X2}' -f $keys.All), ('0x{0:X2}' -f $keys.None), $(if ($keys.FromGame) { '' } else { ' (defaults: the key table was not readable)' }))) }
                 $dik = if ($verb -eq 'hero') { $keys.Hero[[int]$p[1] - 1] } elseif ($verb -eq 'heroes') { $keys.All } else { $keys.None }
@@ -973,6 +1045,18 @@ function Invoke-Scenario([string]$name, [string]$file, [string]$mode, $report) {
             elseif ($verb -eq 'note') {
                 $v = Get-View $name; $pos = Get-SelectedHeroPos $name
                 $info = 'view {0}x{1} cam {2},{3} zoom {4}; selected {5}{6}' -f $v.W, $v.H, $v.CamX, $v.CamY, (Format-Num $v.Zoom 2), (Get-SelectedCount $name), $(if ($pos) { '; first at ' + (Format-Num $pos[0]) + ',' + (Format-Num $pos[1]) } else { '' })
+            }
+            elseif ($verb -eq 'untilnofight' -or $verb -eq 'untilfight') {
+                # co-op module: wait (at most N s) until "co session" shows that the selected hero fights / does not
+                $limitS = if ($p.Count -gt 1) { [int]$p[1] } else { 60 }
+                $want = if ($verb -eq 'untilfight') { ' fight=1' } else { ' fight=0' }
+                $swf = [Diagnostics.Stopwatch]::StartNew(); $reached = $false
+                while ($swf.Elapsed.TotalSeconds -lt $limitS) {
+                    $st = Send-Lab $name 'co session' 5000
+                    if ($st -match $want) { $reached = $true; break }
+                    Start-Sleep -Milliseconds 120
+                }
+                if (-not $reached) { $err = "no '$($want.Trim())' within $limitS s" } else { $info = "'$($want.Trim())' after $(Format-Num $swf.Elapsed.TotalSeconds) s" }
             }
             else {
                 $a = Send-Lab $name $line
@@ -1010,23 +1094,26 @@ function Invoke-RunCore([string[]]$testNames, [string[]]$busyNames, [string]$mod
     $started = @()
     try {
         foreach ($n in $all) { if (-not $NoReset) { $report.Add((Reset-Saves $n $Fixture)) } }
+        # the recording's files: the probe's events and hashes, or (-Coop 1) the co-op module's commands and its
+        # execution log (coop_test, WP-10a)
+        $recLeaves = if ($script:CoopMode) { @("coop_${Session}_cmds.txt", "coop_${Session}_rec_exec.txt") } else { @("coop_${Session}_events.txt", "coop_${Session}_rec_hash.txt") }
         foreach ($n in $testNames) {
             if ($mode -eq 'none') { continue }
             $hd = Assert-Inside (Get-HarnessDir $n)
             New-Item -ItemType Directory -Force $hd | Out-Null
             # an earlier run's files under this name would be compared if this run never started
-            $old = @('hash', 'dump', 'rand', 'orders', 'run' | ForEach-Object { Join-Path $hd "coop_${Session}_${label}_$_.txt" })
-            if ($mode -eq 'rec') { $old += (Join-Path $hd "coop_${Session}_events.txt") }
+            $old = @('hash', 'dump', 'rand', 'orders', 'run', 'exec' | ForEach-Object { Join-Path $hd "coop_${Session}_${label}_$_.txt" })
+            if ($mode -eq 'rec') { $old += (Join-Path $hd $recLeaves[0]) }
             Remove-Listed $old
             if ($mode -eq 'play' -and $recFrom -and $recFrom -ne $n) {
-                foreach ($leaf in @("coop_${Session}_events.txt", "coop_${Session}_rec_hash.txt")) {
+                foreach ($leaf in $recLeaves) {
                     $srcFile = Join-Path (Get-HarnessDir $recFrom) $leaf
                     if (-not (Test-Path -LiteralPath $srcFile)) { throw "no recording '$Session' in instance $recFrom ($srcFile)" }
                     Copy-Item -LiteralPath $srcFile -Destination (Assert-Inside (Join-Path $hd $leaf)) -Force
                 }
-                $report.Add("$n replays the recording made in ${recFrom}: its events and hashes were copied to $hd")
+                $report.Add("$n replays the recording made in ${recFrom}: $($recLeaves -join ', ') copied to $hd")
             }
-            if ($mode -eq 'play' -and -not (Test-Path -LiteralPath (Join-Path $hd "coop_${Session}_events.txt"))) { throw "no recording '$Session' in instance $n ($hd) - record first, or name the recording's instance with -RecFrom" }
+            if ($mode -eq 'play' -and -not (Test-Path -LiteralPath (Join-Path $hd $recLeaves[0]))) { throw "no recording '$Session' in instance $n ($hd) - record first, or name the recording's instance with -RecFrom" }
         }
         # the busy instances first: their mission runs while the instances under test start, load and play
         foreach ($n in $busyNames) {
@@ -1046,7 +1133,15 @@ function Invoke-RunCore([string[]]$testNames, [string[]]$busyNames, [string]$mod
         foreach ($n in $testNames) {
             $s = $state[$n]
             $err = Wait-MainMenu $n
-            if (-not $err -and $mode -ne 'none') {
+            if (-not $err -and $mode -ne 'none' -and $script:CoopMode) {
+                # -Coop 1: the probe is not installed (WP-00); the co-op module records and replays (coop_test, WP-10a).
+                # Armed in the main menu: the session's tick 0 is the first tick of the loaded level. -Camera local: the
+                # replay keeps this instance's camera instead of the recording's
+                $arm = if ($mode -eq 'rec') { Send-Lab $n "co rec $Session" } else { Send-Lab $n ("co play $Session $label" + $(if ($Camera -eq 'local') { ' cam=local' } else { '' })) }
+                $report.Add("$n $arm")
+                if ($arm -notmatch '^ok armed') { $err = "the co-op module did not arm: $arm" }
+            }
+            elseif (-not $err -and $mode -ne 'none') {
                 # armed in the main menu: the session's tick 0 is the first engine tick of the loaded level
                 $report.Add("$n $(Send-Lab $n "coop isolate $Isolate"); $(Send-Lab $n "coop dumpevery $DumpEvery")")
                 if ($Camera -and $mode -eq 'play') { $report.Add("$n $(Send-Lab $n "coop camera $Camera")") }
@@ -1103,7 +1198,13 @@ function Invoke-RunCore([string[]]$testNames, [string[]]$busyNames, [string]$mod
         foreach ($n in $testNames) {
             $s = $state[$n]
             if (-not (Get-Process -Id $s.Pid -ErrorAction SilentlyContinue)) { continue }
-            if ($mode -ne 'none') {
+            if ($mode -ne 'none' -and $script:CoopMode) {
+                $s.CoopStat = Send-Lab $n 'co session' 5000
+                $report.Add("$n end: $($s.CoopStat)")
+                $report.Add("$n $(Send-Lab $n 'co tr' 5000)")
+                $report.Add("$n $(Send-Lab $n 'co stop' 8000)")
+            }
+            elseif ($mode -ne 'none') {
                 $s.CoopStat = Send-Lab $n 'coop stat' 5000
                 $report.Add("$n end: $($s.CoopStat)")
                 $report.Add("$n $(Send-Lab $n 'coop stop' 8000)")
@@ -1130,7 +1231,7 @@ function Invoke-RunCore([string[]]$testNames, [string[]]$busyNames, [string]$mod
                 $hits = @($log | Where-Object { $_ -match $pattern })
                 if ($hits.Count -gt 0) { $state[$n].Fail += "log: $($hits.Count) x '$pattern' (first: $($hits[0]))" }
             }
-            foreach ($l in @($log | Where-Object { $_ -match 'COOP PROBE: (record|replay) session' })) { $report.Add("  $n| $l") }
+            foreach ($l in @($log | Where-Object { $_ -match 'COOP PROBE: (record|replay) session|Coop: test - (record|replay) session|Coop: test - replay: |Coop: cmd - (RHGame|swing|tick \d+)' } | Select-Object -First 60)) { $report.Add("  $n| $l") }
             Copy-Item -LiteralPath (Join-Path (Get-MirrorDir $n) 'SherwoodFix.log') -Destination (Join-Path $labOut "run_${stamp}_$n.log") -Force -ErrorAction SilentlyContinue
         }
     } catch {
@@ -1198,6 +1299,61 @@ function Get-Verdict([string]$nameA, [string]$nameB, [string]$session, [string]$
     }
     return @{ Verdict = $verdict; Text = $text }
 }
+# The co-op module's execution logs (coop_<s>_<tag>_exec.txt, coop_test of WP-10a) of two runs: X lines = the commands
+# as executed (tick, player, number, the event, the view, the world point, the CmdEvent's hash), R lines = what each did
+# (ScreenToWorld answers, swing results, the listeners' events, the selection after it, the cursor mode), N lines =
+# trials (Tick block, dialogs in a phase). Compared over the ticks both runs played ("# end ticks=N"). The verdict is
+# on the X lines (the replay executed exactly the recorded commands at the same ticks); R and N are reported.
+function Read-ExecLog([string]$file) {
+    $log = @{ X = New-Object System.Collections.Generic.List[object]; R = New-Object System.Collections.Generic.List[object]; N = New-Object System.Collections.Generic.List[object]; End = -1; Last = -1 }
+    foreach ($l in [IO.File]::ReadAllLines($file)) {
+        if ($l -match '^# end ticks=(\d+)') { $log.End = [int]$matches[1]; continue }
+        if ($l -match '^([XRN]) (\d+) ') {
+            $t = [int]$matches[2]
+            $log[$matches[1]].Add([pscustomobject]@{ Tick = $t; Line = $l })
+            if ($t -gt $log.Last) { $log.Last = $t }
+        }
+    }
+    return $log
+}
+function Get-CoopVerdict([string]$nameA, [string]$nameB, [string]$session, [string]$tagA, [string]$tagB) {
+    $fa = Join-Path (Get-HarnessDir $nameA) "coop_${session}_${tagA}_exec.txt"
+    $fb = Join-Path (Get-HarnessDir $nameB) "coop_${session}_${tagB}_exec.txt"
+    foreach ($f in @($fa, $fb)) { if (-not (Test-Path -LiteralPath $f)) { throw "no execution log $f" } }
+    $a = Read-ExecLog $fa; $b = Read-ExecLog $fb
+    $endA = if ($a.End -ge 0) { $a.End } else { $a.Last + 1 }
+    $endB = if ($b.End -ge 0) { $b.End } else { $b.Last + 1 }
+    $limit = [Math]::Min($endA, $endB)
+    $text = New-Object System.Collections.Generic.List[string]
+    $text.Add("A: $fa ($endA ticks, $($a.X.Count) X / $($a.R.Count) R / $($a.N.Count) N lines)")
+    $text.Add("B: $fb ($endB ticks, $($b.X.Count) X / $($b.R.Count) R / $($b.N.Count) N lines)")
+    $text.Add("compared: the lines of ticks 0..$($limit - 1)")
+    $result = @{}
+    foreach ($kind in @('X', 'R', 'N')) {
+        $la = @($a[$kind] | Where-Object { $_.Tick -lt $limit } | ForEach-Object { $_.Line })
+        $lb = @($b[$kind] | Where-Object { $_.Tick -lt $limit } | ForEach-Object { $_.Line })
+        $first = -1
+        for ($i = 0; $i -lt [Math]::Max($la.Count, $lb.Count); $i++) {
+            $x = if ($i -lt $la.Count) { $la[$i] } else { '(none)' }; $y = if ($i -lt $lb.Count) { $lb[$i] } else { '(none)' }
+            if ($x -ne $y) { $first = $i; break }
+        }
+        $result[$kind] = @{ A = $la.Count; B = $lb.Count; First = $first }
+        if ($first -lt 0) { $text.Add(("{0} lines: {1} = {2} - EQUAL" -f $kind, $la.Count, $lb.Count)) }
+        else {
+            $text.Add(("{0} lines: {1} / {2} - the first difference at line {3}:" -f $kind, $la.Count, $lb.Count, $first))
+            $text.Add("  A: $(if ($first -lt $la.Count) { $la[$first] } else { '(none)' })")
+            $text.Add("  B: $(if ($first -lt $lb.Count) { $lb[$first] } else { '(none)' })")
+        }
+    }
+    $sw = @($a.R | Where-Object { $_.Tick -lt $limit -and $_.Line -match ' sw=\d' } | ForEach-Object { if ($_.Line -match ' sw=(\S+)') { "tick $($_.Tick): $($matches[1])" } })
+    $text.Add("swing recognitions in A's R lines: $($sw.Count)$(if ($sw.Count) { ' - ' + ($sw -join '; ') })")
+    $verdict = if ($result.X.A -eq 0) { 'FAIL (no executed command to compare)' }
+               elseif ($result.X.First -ge 0) { "FAIL X line $($result.X.First)" }
+               elseif ($result.R.First -ge 0) { "PASS (the commands executed equal: $($result.X.A) X lines; the results differ from R line $($result.R.First))" }
+               else { "PASS ($($result.X.A) X lines and $($result.R.A) R lines equal)" }
+    return @{ Verdict = $verdict; Text = $text }
+}
+
 function Invoke-Verdict {
     if (-not $Session) { throw '-Verdict needs -Session <name>' }
     $names = @(Get-NameList)
@@ -1205,6 +1361,19 @@ function Invoke-Verdict {
     $nameA = $names[0]; $nameB = if ($names.Count -gt 1) { $names[1] } else { $names[0] }
     $tagA = $tags[0];   $tagB = if ($tags.Count -gt 1) { $tags[1] } else { $tags[0] }
     if ($nameA -eq $nameB -and $tagA -eq $tagB) { throw '-Verdict: one instance and one tag - nothing to compare (two -Names or two -Tags)' }
+    if ($script:CoopMode) {
+        $v = Get-CoopVerdict $nameA $nameB $Session $tagA $tagB
+        New-Item -ItemType Directory -Force $labOut | Out-Null
+        $file = Join-Path $labOut ("verdict_{0}_{1}_{2}{3}-{4}{5}_exec.txt" -f (Get-Date -Format 'yyyyMMdd_HHmmss'), $Session, $nameA, $tagA, $nameB, $tagB)
+        $head = "coop_lab verdict (co-op module, execution logs): session '$Session', $nameA/$tagA against $nameB/$tagB"
+        Set-Content -LiteralPath $file -Value (@($head) + @($v.Text) + @("VERDICT: $($v.Verdict)")) -Encoding utf8
+        Write-Output $head
+        foreach ($l in $v.Text) { Write-Output $l }
+        Write-Output "  ($file)"
+        Write-Output $v.Verdict
+        if ($v.Verdict -like 'FAIL*') { $script:exitCode = 1 }
+        return
+    }
     $v = Get-Verdict $nameA $nameB $Session $tagA $tagB $MinTicks
     New-Item -ItemType Directory -Force $labOut | Out-Null
     $file = Join-Path $labOut ("verdict_{0}_{1}_{2}{3}-{4}{5}.txt" -f (Get-Date -Format 'yyyyMMdd_HHmmss'), $Session, $nameA, $tagA, $nameB, $tagB)

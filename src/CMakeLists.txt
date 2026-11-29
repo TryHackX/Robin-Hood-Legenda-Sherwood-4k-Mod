@@ -96,6 +96,8 @@ if(SHERWOODFIX_COOP)
     target_sources(winmm PRIVATE
         coop/coop.cpp
         coop/coop_tick.cpp
+        coop/coop_cmd.cpp
+        coop/coop_test.cpp
     )
     target_compile_definitions(winmm PRIVATE SHERWOODFIX_COOP=1)
 else()

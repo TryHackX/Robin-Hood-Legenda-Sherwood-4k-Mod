@@ -1,0 +1,599 @@
+#include "coop_test.h"
+
+#if SHERWOODFIX_COOP
+#include "coop_cmd.h"
+#include "coop_tick.h"
+#include "coop_proto_lockstep.h"
+#include "../logger.h"
+
+#include <windows.h>
+#include <share.h>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <initializer_list>
+
+// See coop_test.h. The session (record / replay) lives here; coop_cmd tells it what happens through its Observer.
+// Threads: the "co" verbs run on the harness's reader thread, everything else on the game's thread; the session's
+// files and arrays are guarded by one SRW lock (a plain value - nothing made before DllMain).
+namespace Coop::Test {
+namespace {
+using namespace CmdProto;
+using Cmd::Item;
+using Cmd::ExecInfo;
+
+constexpr uintptr_t kAddrEnginePtr = 0x006C0FA8;
+constexpr uintptr_t kCrtTlsSlot    = 0x006BFAA0;   // TLS index of the CRT's per-thread data (_getptd 0x00645933)
+constexpr uint32_t  kSeed          = 0x5EED1234;   // the session's rand() state at its tick 0 (as the probe)
+
+SRWLOCK g_lock = SRWLOCK_INIT;
+struct Lock {
+    Lock() { AcquireSRWLockExclusive(&g_lock); }
+    ~Lock() { ReleaseSRWLockExclusive(&g_lock); }
+    Lock(const Lock&) = delete;
+    Lock& operator=(const Lock&) = delete;
+};
+
+enum Mode : int { M_OFF = 0, M_ARM_REC, M_ARM_PLAY, M_REC, M_PLAY };
+volatile int g_mode = M_OFF;
+char     g_name[32] = {};
+char     g_tag[32] = {};
+bool     g_camRec = true;
+char     g_dir[MAX_PATH] = {};               // <game dir>\tools\out\harness\ (the harness's folder)
+uint32_t g_tick0 = 0;                        // the level tick of the session's tick 0
+volatile uint32_t g_ticks = 0;               // session ticks run
+FILE*    g_cmds = nullptr;                   // recording: the commands
+FILE*    g_exec = nullptr;                   // the execution log
+float    g_lastCam[3] = {};
+bool     g_lastCamValid = false;
+uint32_t g_written = 0;                      // X lines written
+
+// replay
+Item*    g_play = nullptr;
+int      g_playCount = 0, g_playNext = 0;
+struct View { uint32_t tick; float cam[2]; float zoom; };
+View*    g_track = nullptr;
+int      g_trackCount = 0, g_trackNext = 0;
+char*    g_refText = nullptr;                // the recording's execution log, its X and R lines
+const char** g_refX = nullptr;
+const char** g_refR = nullptr;
+int      g_refXCount = 0, g_refRCount = 0, g_cmpX = 0, g_cmpR = 0, g_misX = 0, g_misR = 0;
+int      g_firstMisX = -1, g_firstMisR = -1;
+uint32_t g_playSkipped = 0;
+
+// requests of the verbs, applied on the game's thread
+struct Request { int kind; float x, y; uint32_t a; bool right; };
+enum : int { R_WCLICK = 1, R_HERO = 2 };
+Request  g_req[16];
+int      g_reqCount = 0;
+volatile bool g_camReq = false;
+float    g_camReqXY[2] = {};
+volatile bool g_wander = false;
+uint32_t g_wanderSeed = 1;
+uint32_t g_wanderPass = 0;
+volatile uint32_t g_requestsDone = 0, g_requestsFailed = 0;
+
+uint8_t* Engine() { return *reinterpret_cast<uint8_t* const volatile*>(kAddrEnginePtr); }
+
+bool ValidName(const char* s) {
+    if (!s[0]) return false;
+    for (const char* p = s; *p; ++p) {
+        if (!((*p >= 'A' && *p <= 'Z') || (*p >= 'a' && *p <= 'z') || (*p >= '0' && *p <= '9') || *p == '-')) return false;
+    }
+    return std::strlen(s) <= 24;
+}
+
+FILE* OpenOut(const char* leaf, const char* mode) {
+    char path[MAX_PATH];
+    std::snprintf(path, sizeof(path), "%s%s", g_dir, leaf);
+    return _fsopen(path, mode, _SH_DENYNO);
+}
+
+// the CRT's rand() state of the calling thread ([_getptd() + 0x14]); null before its first rand / srand
+uint32_t* Holdrand() {
+    const DWORD err = GetLastError();
+    auto* ptd = static_cast<uint8_t*>(TlsGetValue(*reinterpret_cast<const DWORD*>(kCrtTlsSlot)));
+    SetLastError(err);
+    return ptd ? reinterpret_cast<uint32_t*>(ptd + 0x14) : nullptr;
+}
+
+void Hex(const uint8_t* p, size_t n, char* out) {
+    static const char kHex[] = "0123456789ABCDEF";
+    for (size_t i = 0; i < n; ++i) { out[2 * i] = kHex[p[i] >> 4]; out[2 * i + 1] = kHex[p[i] & 15]; }
+    out[2 * n] = 0;
+}
+bool Unhex(const char* s, uint8_t* out, size_t n) {
+    auto nib = [](char c) -> int {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        return -1;
+    };
+    for (size_t i = 0; i < n; ++i) {
+        const int hi = nib(s[2 * i]), lo = nib(s[2 * i + 1]);
+        if (hi < 0 || lo < 0) return false;
+        out[i] = static_cast<uint8_t>(hi * 16 + lo);
+    }
+    return true;
+}
+
+void FreeReplay() {
+    delete[] g_play;   g_play = nullptr;   g_playCount = g_playNext = 0;
+    delete[] g_track;  g_track = nullptr;  g_trackCount = g_trackNext = 0;
+    delete[] g_refX;   g_refX = nullptr;
+    delete[] g_refR;   g_refR = nullptr;
+    delete[] g_refText; g_refText = nullptr;
+    g_refXCount = g_refRCount = 0;
+}
+
+// the session's end - its files closed (the lock is held)
+void EndSession(const char* why) {
+    if (g_mode == M_REC || g_mode == M_PLAY) {
+        const bool play = g_mode == M_PLAY;
+        if (g_exec) {
+            std::fprintf(g_exec, "# end ticks=%u why=%s x=%u", g_ticks, why, g_written);
+            if (play) std::fprintf(g_exec, " compared=%d/%d misX=%d firstMisX=%d comparedR=%d misR=%d firstMisR=%d playSkipped=%u",
+                                   g_cmpX, g_refXCount, g_misX, g_firstMisX, g_cmpR, g_misR, g_firstMisR, g_playSkipped);
+            std::fputc('\n', g_exec);
+        }
+        if (g_cmds) std::fprintf(g_cmds, "# end ticks=%u why=%s\n", g_ticks, why);
+        Logger::Warn("Coop: test - %s session '%s'%s%s ended after %u ticks (%s): %u commands executed%s.", play ? "replay" : "record",
+                     g_name, play ? " tag " : "", play ? g_tag : "", g_ticks, why, g_written,
+                     play ? (g_misX == 0 && g_cmpX > 0 ? ", the execution log equal to the recording's so far" : ", the execution log DIFFERS from the recording's") : "");
+    }
+    if (g_cmds) { std::fclose(g_cmds); g_cmds = nullptr; }
+    if (g_exec) { std::fclose(g_exec); g_exec = nullptr; }
+    if (g_mode == M_PLAY) {
+        Cmd::SetFeed(nullptr);
+        Cmd::SetLiveInputDropped(false);
+    }
+    g_mode = M_OFF;
+    FreeReplay();
+}
+
+// ---- the replay's input -------------------------------------------------------------------------------------------
+bool LoadRecording() {
+    char leaf[96];
+    std::snprintf(leaf, sizeof(leaf), "coop_%s_cmds.txt", g_name);
+    FILE* f = OpenOut(leaf, "r");
+    if (!f) { Logger::Warn("Coop: test - no recording %s%s.", g_dir, leaf); return false; }
+    // two passes: count, then fill
+    static char line[1024];
+    int nc = 0, nv = 0;
+    while (std::fgets(line, sizeof(line), f)) {
+        if (line[0] == 'C' || line[0] == 'S') ++nc;
+        else if (line[0] == 'V') ++nv;
+    }
+    g_play = new Item[nc > 0 ? nc : 1];
+    g_track = new View[nv > 0 ? nv : 1];
+    std::rewind(f);
+    int bad = 0;
+    while (std::fgets(line, sizeof(line), f)) {
+        unsigned frame = 0, closed = 0, player = 0, seq = 0;
+        if (line[0] == 'C') {
+            char hex[128] = {};
+            if (std::sscanf(line, "C %u %u %u %u %120s", &frame, &closed, &player, &seq, hex) != 5 || std::strlen(hex) != 2 * kCmdEventSize) { ++bad; continue; }
+            uint8_t raw[kCmdEventSize];
+            Item it{};
+            if (!Unhex(hex, raw, kCmdEventSize)) { ++bad; continue; }
+            const DecodeResult d = Decode(raw, kCmdEventSize, it.ev);      // the receiver's check, as from the network
+            if (d != D_OK) { ++bad; Logger::Warn("Coop: test - recording line refused (%s): %.80s", DecodeText(d), line); continue; }
+            it.frame = frame; it.closedAt = closed; it.player = static_cast<uint8_t>(player); it.seq = seq; it.ctl = 0;
+            g_play[g_playCount++] = it;
+        } else if (line[0] == 'S') {
+            unsigned kind = 0;
+            if (std::sscanf(line, "S %u %u %u %u %u", &frame, &closed, &player, &seq, &kind) != 5 || !LockProto::IsSessionKind(static_cast<uint8_t>(kind))) { ++bad; continue; }
+            Item it{};
+            it.frame = frame; it.closedAt = closed; it.player = static_cast<uint8_t>(player); it.seq = seq;
+            it.ctl = static_cast<uint8_t>(kind);
+            g_play[g_playCount++] = it;
+        } else if (line[0] == 'V') {
+            unsigned t = 0, cx = 0, cy = 0, z = 0;
+            if (std::sscanf(line, "V %u %X %X %X", &t, &cx, &cy, &z) != 4) { ++bad; continue; }
+            View& v = g_track[g_trackCount++];
+            v.tick = t; v.cam[0] = BitsFloat(cx); v.cam[1] = BitsFloat(cy); v.zoom = BitsFloat(z);
+        }
+    }
+    std::fclose(f);
+    // the recording's execution log (to compare with as the replay goes)
+    std::snprintf(leaf, sizeof(leaf), "coop_%s_rec_exec.txt", g_name);
+    if (FILE* r = OpenOut(leaf, "rb")) {
+        std::fseek(r, 0, SEEK_END);
+        const long size = std::ftell(r);
+        std::fseek(r, 0, SEEK_SET);
+        if (size > 0 && size < 64L * 1024 * 1024) {
+            g_refText = new char[static_cast<size_t>(size) + 1];
+            const size_t got = std::fread(g_refText, 1, static_cast<size_t>(size), r);
+            g_refText[got] = 0;
+            int nx = 0, nr = 0;
+            for (char* p = g_refText; *p; ) {
+                char* e = std::strchr(p, '\n');
+                if (p[0] == 'X') ++nx; else if (p[0] == 'R') ++nr;
+                if (!e) break;
+                p = e + 1;
+            }
+            g_refX = new const char*[nx > 0 ? nx : 1];
+            g_refR = new const char*[nr > 0 ? nr : 1];
+            for (char* p = g_refText; *p; ) {
+                char* e = std::strchr(p, '\n');
+                if (e) { *e = 0; if (e > p && e[-1] == '\r') e[-1] = 0; }
+                if (p[0] == 'X') g_refX[g_refXCount++] = p; else if (p[0] == 'R') g_refR[g_refRCount++] = p;
+                if (!e) break;
+                p = e + 1;
+            }
+        }
+        std::fclose(r);
+    }
+    Logger::Info("Coop: test - recording '%s': %d commands, %d camera points, %d lines refused; its execution log: %d X / %d R lines.",
+                 g_name, g_playCount, g_trackCount, bad, g_refXCount, g_refRCount);
+    return true;
+}
+
+int Feed(uint32_t tick, Item* out, int max) {
+    Lock lock;
+    if (g_mode != M_PLAY || !g_play) return 0;
+    const uint32_t rel = tick - g_tick0;
+    int n = 0;
+    while (g_playNext < g_playCount && g_play[g_playNext].frame < rel) { ++g_playSkipped; ++g_playNext; }
+    while (g_playNext < g_playCount && g_play[g_playNext].frame == rel && n < max) {
+        out[n] = g_play[g_playNext++];
+        out[n].frame = tick;
+        out[n].closedAt = g_tick0 + out[n].closedAt;
+        ++n;
+    }
+    return n;
+}
+
+// ---- the observer of coop_cmd ------------------------------------------------------------------------------------
+void StartSession(bool play, uint32_t T, uint8_t* E) {
+    char leaf[96];
+    g_tick0 = T;
+    g_ticks = 0;
+    g_written = 0;
+    g_lastCamValid = false;
+    g_cmpX = g_cmpR = g_misX = g_misR = 0;
+    g_firstMisX = g_firstMisR = -1;
+    g_playSkipped = 0;
+    Cmd::ResetQueue(play ? "a replay starts" : "a recording starts");
+    if (play) {
+        if (!LoadRecording()) { g_mode = M_OFF; FreeReplay(); return; }
+        std::snprintf(leaf, sizeof(leaf), "coop_%s_%s_exec.txt", g_name, g_tag);
+        g_exec = OpenOut(leaf, "w");
+        g_playNext = g_trackNext = 0;
+        Cmd::SetFeed(&Feed);
+        Cmd::SetLiveInputDropped(true);
+    } else {
+        std::snprintf(leaf, sizeof(leaf), "coop_%s_cmds.txt", g_name);
+        g_cmds = OpenOut(leaf, "w");
+        std::snprintf(leaf, sizeof(leaf), "coop_%s_rec_exec.txt", g_name);
+        g_exec = OpenOut(leaf, "w");
+        Cmd::SetFeed(nullptr);
+        Cmd::SetLiveInputDropped(false);
+    }
+    // the test's start condition: the same rand() state at tick 0 in the recording and every replay (the probe did the
+    // same; the session's seed of WP-10b takes this over)
+    if (uint32_t* hr = Holdrand()) *hr = kSeed;
+    uint32_t engineTick = 0;
+    std::memcpy(&engineTick, E + 0x4A94, 4);
+    float cam[2], zoom;
+    std::memcpy(cam, E + 0x4738, 8);
+    std::memcpy(&zoom, E + 0x475C, 4);
+    const char* kind = play ? "play" : "rec";
+    for (FILE* f : { g_cmds, g_exec }) {
+        if (!f) continue;
+        std::fprintf(f, "# coop_test %s '%s'%s%s: level tick %u = session tick 0, engine tick %u, D=%d, seed=%08X, camera %.3f,%.3f zoom %.4f%s\n",
+                     kind, g_name, play ? " tag " : "", play ? g_tag : "", T, engineTick, Cmd::Delay(), kSeed, cam[0], cam[1], zoom,
+                     play ? (g_camRec ? ", cam=rec" : ", cam=local") : "");
+    }
+    g_mode = play ? M_PLAY : M_REC;
+    Logger::Warn("Coop: test - %s session '%s'%s%s started at level tick %u (engine tick %u, D=%d)%s.", play ? "replay" : "record", g_name,
+                 play ? " tag " : "", play ? g_tag : "", T, engineTick, Cmd::Delay(),
+                 play ? (g_camRec ? " - the camera follows the recording" : " - the camera stays this instance's") : "");
+}
+
+void OnPhaseStart(uint32_t T, uint8_t* E) {
+    Lock lock;
+    if (g_mode == M_ARM_REC) StartSession(false, T, E);
+    else if (g_mode == M_ARM_PLAY) StartSession(true, T, E);
+    if (g_camReq) {
+        g_camReq = false;
+        if (!Cmd::SetCamera(g_camReqXY[0], g_camReqXY[1])) ++g_requestsFailed;
+    }
+    const uint32_t rel = T - g_tick0;
+    if (g_mode == M_PLAY && g_camRec && !g_wander && g_track) {
+        // the recorded player's camera at this tick (the session camera block is WP-11c's)
+        while (g_trackNext + 1 < g_trackCount && g_track[g_trackNext + 1].tick <= rel) ++g_trackNext;
+        if (g_trackNext < g_trackCount && g_track[g_trackNext].tick <= rel) {
+            std::memcpy(E + 0x4738, g_track[g_trackNext].cam, 8);
+        }
+    }
+    if (g_mode == M_REC && g_cmds) {
+        float v[3];
+        std::memcpy(v, E + 0x4738, 8);
+        std::memcpy(v + 2, E + 0x475C, 4);
+        if (!g_lastCamValid || std::memcmp(v, g_lastCam, sizeof(v)) != 0) {
+            std::memcpy(g_lastCam, v, sizeof(v));
+            g_lastCamValid = true;
+            std::fprintf(g_cmds, "V %u %08X %08X %08X  # camera %.3f,%.3f zoom %.4f\n", rel, FloatBits(v[0]), FloatBits(v[1]),
+                         FloatBits(v[2]), v[0], v[1], v[2]);
+        }
+    }
+}
+
+void OnFrameClosed(const Item* items, int n, uint32_t frame) {
+    Lock lock;
+    if (g_mode != M_REC || !g_cmds) return;
+    for (int k = 0; k < n; ++k) {
+        const Item& it = items[k];
+        const uint32_t f = frame - g_tick0, c = it.closedAt - g_tick0;
+        if (it.ctl) {
+            std::fprintf(g_cmds, "S %u %u %u %u %u  # session command 0x%02X\n", f, c, it.player, it.seq, it.ctl, it.ctl);
+            continue;
+        }
+        uint8_t raw[kCmdEventSize];
+        Encode(it.ev, raw);
+        char hex[2 * kCmdEventSize + 1];
+        Hex(raw, kCmdEventSize, hex);
+        std::fprintf(g_cmds, "C %u %u %u %u %s  # c=%u code=%u p=%X a=%u ptr=%.1f,%.1f w=%.1f,%.1f\n", f, c, it.player, it.seq, hex, it.ev.cat,
+                     it.ev.code, it.ev.param, it.ev.arg, it.ev.pointer[0], it.ev.pointer[1], it.ev.world[0], it.ev.world[1]);
+    }
+}
+
+void WriteCompared(char kind, const char* line) {
+    if (!g_exec) return;
+    std::fprintf(g_exec, "%s\n", line);
+    if (g_mode != M_PLAY) return;
+    if (kind == 'X') {
+        const bool same = g_cmpX < g_refXCount && std::strcmp(g_refX[g_cmpX], line) == 0;
+        if (!same) { ++g_misX; if (g_firstMisX < 0) { g_firstMisX = g_cmpX; Logger::Warn("Coop: test - replay: execution line X %d differs | rec: %s | play: %s", g_cmpX, g_cmpX < g_refXCount ? g_refX[g_cmpX] : "(none)", line); } }
+        ++g_cmpX;
+    } else if (kind == 'R') {
+        const bool same = g_cmpR < g_refRCount && std::strcmp(g_refR[g_cmpR], line) == 0;
+        if (!same) { ++g_misR; if (g_firstMisR < 0) { g_firstMisR = g_cmpR; Logger::Warn("Coop: test - replay: result line R %d differs | rec: %s | play: %s", g_cmpR, g_cmpR < g_refRCount ? g_refR[g_cmpR] : "(none)", line); } }
+        ++g_cmpR;
+    }
+}
+
+void OnExecuted(const ExecInfo& x) {
+    Lock lock;
+    if ((g_mode != M_REC && g_mode != M_PLAY) || !g_exec) return;
+    const uint32_t rel = x.tick - g_tick0;
+    const CmdEvent& e = x.ev;
+    char line[640];
+    std::snprintf(line, sizeof(line), "X %u %u %u k=%u c=%u code=%u p=%X a=%u f=%X ptr=%.2f,%.2f cam=%.2f,%.2f z=%.4f vp=%.0fx%.0f w=%.2f,%.2f sel=%u/%08X h=%08X",
+                  rel, x.player, x.seq, e.kind, e.cat, e.code, e.param, e.arg, e.flags, e.pointer[0], e.pointer[1], e.camera[0], e.camera[1],
+                  e.zoom, e.viewport[0], e.viewport[1], e.world[0], e.world[1], e.nSel, e.selHash, EventHash(e));
+    WriteCompared('X', line);
+    int pos = std::snprintf(line, sizeof(line), "R %u %u done=%d", rel, x.seq, x.done ? 1 : 0);
+    if (!x.done) pos += std::snprintf(line + pos, sizeof(line) - pos, " skip=%s", x.skip ? x.skip : "?");
+    pos += std::snprintf(line + pos, sizeof(line) - pos, " s2w=%d sw=", x.s2w);
+    for (int i = 0; i < x.nSwing && i < 8; ++i) pos += std::snprintf(line + pos, sizeof(line) - pos, "%s%u", i ? "," : "", x.swing[i]);
+    if (x.nSwing == 0) pos += std::snprintf(line + pos, sizeof(line) - pos, "-");
+    pos += std::snprintf(line + pos, sizeof(line) - pos, " ev=%d/%d/%08X rt=%d sel=", x.engineEvents, x.gameEvents, x.listenerHash, x.routed);
+    for (int i = 0; i < x.nSel && i < 8; ++i) pos += std::snprintf(line + pos, sizeof(line) - pos, "%s%u", i ? "," : "", x.sel[i]);
+    if (x.nSel == 0) pos += std::snprintf(line + pos, sizeof(line) - pos, "-");
+    std::snprintf(line + pos, sizeof(line) - pos, " mode=%u sw17=%u cam=%s", x.mode, x.sw17, x.camKept ? "kept" : "back");
+    WriteCompared('R', line);
+    ++g_written;
+}
+
+void OnTickDone(uint32_t T, uint8_t*) {
+    Lock lock;
+    if (g_mode != M_REC && g_mode != M_PLAY) return;
+    g_ticks = T - g_tick0 + 1;
+    if ((g_ticks % 25) == 0) {
+        if (g_exec) std::fflush(g_exec);
+        if (g_cmds) std::fflush(g_cmds);
+    }
+}
+
+void OnLevelEnd() {
+    Lock lock;
+    if (g_mode == M_REC || g_mode == M_PLAY) EndSession("the level ended");
+    else if (g_mode == M_ARM_REC || g_mode == M_ARM_PLAY) { /* stays armed for the next level */ }
+}
+
+void OnNote(uint32_t tick, const char* text) {
+    Lock lock;
+    if ((g_mode != M_REC && g_mode != M_PLAY) || !g_exec) return;
+    std::fprintf(g_exec, "N %u %s\n", tick - g_tick0, text);
+}
+
+const Cmd::Observer kObserver = { &OnFrameClosed, &OnPhaseStart, &OnExecuted, &OnTickDone, &OnLevelEnd, &OnNote };
+
+// ---- the loop pass (game thread, Live, between passes): the verbs' requests become input --------------------------
+uint32_t NextRandom() {
+    g_wanderSeed = g_wanderSeed * 1103515245u + 12345u;
+    return (g_wanderSeed >> 8) & 0xFFFFFF;
+}
+
+void OnPass(void*) {
+    Request req[16];
+    int n = 0;
+    {
+        Lock lock;
+        n = g_reqCount;
+        std::memcpy(req, g_req, sizeof(Request) * static_cast<size_t>(n));
+        g_reqCount = 0;
+    }
+    uint8_t* E = Engine();
+    for (int i = 0; i < n; ++i) {
+        const Request& r = req[i];
+        bool ok = false;
+        if (E && Cmd::LevelActive()) {
+            if (r.kind == R_WCLICK) {
+                // the pointer from ScreenToWorld reversed: (world - camera) * zoom (0x004DEE70), then held and released
+                float cam[2], zoom;
+                std::memcpy(cam, E + 0x4738, 8);
+                std::memcpy(&zoom, E + 0x475C, 4);
+                const float pos[2] = { (r.x - cam[0]) * zoom, (r.y - cam[1]) * zoom };
+                const float world[2] = { r.x, r.y };
+                ok = Cmd::InjectLive(1, 1, 0, 0, pos, world) &&
+                     Cmd::InjectLive(1, 3, r.right ? 0x80u : 0x40u, 0, pos, world) &&
+                     Cmd::InjectLive(1, 3, r.right ? 0x02u : 0x01u, 0, pos, world);
+            } else if (r.kind == R_HERO) {
+                ok = r.a != 0 && Cmd::InjectLive(2, 14, 0, r.a, nullptr, nullptr);
+            }
+        }
+        if (ok) ++g_requestsDone; else ++g_requestsFailed;
+    }
+    if (g_wander && E && Cmd::LevelActive() && (++g_wanderPass % 3) == 0) {
+        float cam[2], view[2], zoom;
+        std::memcpy(cam, E + 0x4738, 8);
+        std::memcpy(view, E + 0x4728, 8);
+        std::memcpy(&zoom, E + 0x475C, 4);
+        const float dx = static_cast<float>(static_cast<int>(NextRandom() % 49) - 24);
+        const float dy = static_cast<float>(static_cast<int>(NextRandom() % 49) - 24);
+        Cmd::SetCamera(cam[0] + dx, cam[1] + dy);
+        const float pos[2] = { static_cast<float>(NextRandom() % static_cast<uint32_t>(view[0] > 1 ? view[0] : 1)),
+                               static_cast<float>(NextRandom() % static_cast<uint32_t>(view[1] > 1 ? view[1] * 0.75f : 1)) };
+        Cmd::InjectLive(1, 1, 0, 0, pos, nullptr);
+    }
+}
+
+bool AddRequest(const Request& r) {
+    Lock lock;
+    if (g_reqCount >= 16) return false;
+    g_req[g_reqCount++] = r;
+    return true;
+}
+
+// the party, read from the harness's thread (guarded reads)
+uint32_t ReadHero(int index) {
+    uint32_t e = 0, b = 0, end = 0, h = 0;
+    if (!ReadMem(kAddrEnginePtr, &e, 4) || !e || !ReadMem(e + 0x493C, &b, 4) || !ReadMem(e + 0x4940, &end, 4)) return 0;
+    if (!b || end < b || index < 0 || static_cast<uint32_t>(index) >= (end - b) / 4) return 0;
+    return ReadMem(b + 4 * static_cast<uint32_t>(index), &h, 4) ? h : 0;
+}
+
+// ---- the verbs (harness thread) ----------------------------------------------------------------------------------
+bool Verbs(const char* verb, const char* args, char* out, size_t size) {
+    if (!std::strcmp(verb, "testhelp")) {
+        std::snprintf(out, size, "ok co rec NAME | co play NAME [TAG] [cam=rec|local] | co stop | co session | co wclick X Y [R] | "
+                                 "co cam X Y | co hero N | co wander on|off [SEED] | co tr | co tickblock replay|skip");
+        return true;
+    }
+    if (!std::strcmp(verb, "rec") || !std::strcmp(verb, "play")) {
+        char name[64] = {}, a2[64] = {}, a3[64] = {};
+        std::sscanf(args, "%63s %63s %63s", name, a2, a3);
+        const bool play = verb[0] == 'p';
+        char tag[64] = {};
+        bool camRec = true;
+        for (const char* a : { a2, a3 }) {
+            if (!a[0]) continue;
+            if (!std::strcmp(a, "cam=rec")) camRec = true;
+            else if (!std::strcmp(a, "cam=local")) camRec = false;
+            else if (!tag[0]) std::snprintf(tag, sizeof(tag), "%s", a);
+        }
+        if (!tag[0]) std::snprintf(tag, sizeof(tag), "play");
+        if (!ValidName(name) || (play && (!ValidName(tag) || !std::strcmp(tag, "rec")))) {
+            std::snprintf(out, size, "err usage: co rec NAME | co play NAME [TAG] [cam=rec|local] (letters, digits, '-'; TAG not 'rec')");
+            return true;
+        }
+        Lock lock;
+        EndSession("a new session was armed");
+        std::snprintf(g_name, sizeof(g_name), "%s", name);
+        std::snprintf(g_tag, sizeof(g_tag), "%s", play ? tag : "rec");
+        g_camRec = camRec;
+        g_mode = play ? M_ARM_PLAY : M_ARM_REC;
+        std::snprintf(out, size, "ok armed %s '%s'%s%s - starts at the next tick of a level (D=%d)", play ? "play" : "rec", name,
+                      play ? " tag " : "", play ? tag : "", Cmd::Delay());
+        return true;
+    }
+    if (!std::strcmp(verb, "stop")) {
+        Lock lock;
+        const uint32_t ticks = g_ticks, x = g_written;
+        const int mis = g_misX, misR = g_misR, cmp = g_cmpX;
+        const bool play = g_mode == M_PLAY;
+        EndSession("co stop");
+        if (play) std::snprintf(out, size, "ok stopped after %u ticks: %u commands executed, compared %d, misX=%d misR=%d", ticks, x, cmp, mis, misR);
+        else std::snprintf(out, size, "ok stopped after %u ticks: %u commands executed", ticks, x);
+        return true;
+    }
+    if (!std::strcmp(verb, "session")) {
+        float cam[2] = {}, zoom = 0.0f;
+        uint32_t e = 0;
+        if (ReadMem(kAddrEnginePtr, &e, 4) && e) { ReadMem(e + 0x4738, cam, 8); ReadMem(e + 0x475C, &zoom, 4); }
+        const char* modes[] = { "off", "armed-rec", "armed-play", "rec", "play" };
+        char cmd[1100];
+        Cmd::Describe(cmd, sizeof(cmd));
+        const int m = g_mode;
+        std::snprintf(out, size, "ok session=%s name=%s tag=%s tick=%u cam=%.3f,%.3f zoom=%.4f x=%u misX=%d/%d misR=%d play=%d/%d skipped=%u "
+                                 "camRec=%d wander=%d req=%u/%u %s",
+                      modes[m >= 0 && m <= 4 ? m : 0], g_name[0] ? g_name : "-", g_tag[0] ? g_tag : "-", g_ticks, cam[0], cam[1], zoom, g_written,
+                      g_misX, g_cmpX, g_misR, g_playNext, g_playCount, g_playSkipped, g_camRec ? 1 : 0, g_wander ? 1 : 0, g_requestsDone,
+                      g_requestsFailed, cmd);
+        return true;
+    }
+    if (!std::strcmp(verb, "tr")) {
+        Cmd::DescribeTranslators(out, size);
+        return true;
+    }
+    if (!std::strcmp(verb, "tickblock")) {
+        if (!std::strcmp(args, "replay")) Cmd::SetTickBlockReplay(true);
+        else if (!std::strcmp(args, "skip")) Cmd::SetTickBlockReplay(false);
+        else { std::snprintf(out, size, "err usage: co tickblock replay|skip"); return true; }
+        std::snprintf(out, size, "ok the Tick block 0x004C7633 is %s for the players", Cmd::TickBlockReplay() ? "replayed" : "skipped");
+        return true;
+    }
+    if (!std::strcmp(verb, "wclick")) {
+        float x = 0, y = 0;
+        char b[8] = {};
+        const int n = std::sscanf(args, "%f %f %7s", &x, &y, b);
+        if (n < 2 || !SaneFloat(x) || !SaneFloat(y)) { std::snprintf(out, size, "err usage: co wclick X Y [R]"); return true; }
+        Request r{};
+        r.kind = R_WCLICK; r.x = x; r.y = y; r.right = n > 2 && (b[0] == 'R' || b[0] == 'r');
+        if (!AddRequest(r)) { std::snprintf(out, size, "err too many requests waiting"); return true; }
+        std::snprintf(out, size, "ok %s click at the world point %.1f,%.1f at the end of this loop pass (executed D=%d ticks later)",
+                      r.right ? "right" : "left", x, y, Cmd::Delay());
+        return true;
+    }
+    if (!std::strcmp(verb, "cam")) {
+        float x = 0, y = 0;
+        if (std::sscanf(args, "%f %f", &x, &y) != 2 || !SaneFloat(x) || !SaneFloat(y)) { std::snprintf(out, size, "err usage: co cam X Y"); return true; }
+        g_camReqXY[0] = x;
+        g_camReqXY[1] = y;
+        g_camReq = true;
+        std::snprintf(out, size, "ok the camera to %.1f,%.1f (inside the map) at the next tick", x, y);
+        return true;
+    }
+    if (!std::strcmp(verb, "hero")) {
+        int n = 0;
+        if (std::sscanf(args, "%d", &n) != 1 || n < 1 || n > 16) { std::snprintf(out, size, "err usage: co hero N (1..)"); return true; }
+        const uint32_t h = ReadHero(n - 1);
+        if (!h) { std::snprintf(out, size, "err no hero %d in the party", n); return true; }
+        float xy[2] = {};
+        const bool pos = Cmd::HeroPosition(h, xy);
+        Request r{};
+        r.kind = R_HERO; r.a = h;
+        if (!AddRequest(r)) { std::snprintf(out, size, "err too many requests waiting"); return true; }
+        std::snprintf(out, size, "ok hero %d id=%u pos=%s%.2f,%.2f (selected D=%d ticks after this loop pass)", n, Cmd::ElementId(h), pos ? "" : "?",
+                      xy[0], xy[1], Cmd::Delay());
+        return true;
+    }
+    if (!std::strcmp(verb, "wander")) {
+        char a[16] = {};
+        unsigned seed = 0;
+        const int n = std::sscanf(args, "%15s %u", a, &seed);
+        if (n < 1 || (std::strcmp(a, "on") && std::strcmp(a, "off"))) { std::snprintf(out, size, "err usage: co wander on|off [SEED]"); return true; }
+        if (n > 1) g_wanderSeed = seed ? seed : 1;
+        g_wander = a[1] == 'n';
+        std::snprintf(out, size, "ok wander %s (seed %u)", g_wander ? "on" : "off", g_wanderSeed);
+        return true;
+    }
+    return false;
+}
+} // namespace
+
+bool Install() {
+    char exe[MAX_PATH] = {};
+    GetModuleFileNameA(nullptr, exe, MAX_PATH);
+    if (char* slash = std::strrchr(exe, '\\')) slash[1] = 0;
+    std::snprintf(g_dir, sizeof(g_dir), "%stools\\out\\harness\\", exe);
+    Cmd::SetObserver(&kObserver);
+    Tick::AddPass(500, "test: co wclick / co hero / co wander", &OnPass);
+    return AddCommands("coop_test", &Verbs);
+}
+
+} // namespace Coop::Test
+#endif

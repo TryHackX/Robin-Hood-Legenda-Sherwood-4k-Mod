@@ -1,0 +1,46 @@
+# n1_fight.scn - N1 of docs\COOP_PLAN.md A1.1 on fixture F1 (Lincoln, Robin on the right tower of the castle):
+# selection, a walk, a fight, sword gestures (six strokes; the first two are N1's "two gestures"). Made for the co-op
+# module (WP-10a, docs\coop\WP-10a.md): run it with -Coop 1 - "hero" is "co hero", "camto" is "co cam", "wclick" /
+# "hclick" go straight into the translator ("co wclick"); the strokes are drawn with the harness's mouse (down, three
+# moves, up) while Robin fights. Robin stands near the map's right edge: a stroke must start inside the frame.
+#   tools\coop_lab.ps1 -Run -Names A -Fixture F1 -Scenario n1_fight -Mode rec -Session n1 -Ticks 3000 -Coop 1
+# The guard: element 93, alone at about 2871,717 below the tower (F1 at tick 0); the pair of guards further left
+# (2541,750 / 2586,777) beat Robin in a trial of 2026-11-29.
+at 15
+note start
+hero 1
+camto 2747 471
+note camera on Robin
+hclick -45 8
+wait 2500
+note walk 1 (along the tower top)
+hclick 45 -8
+wait 2500
+note walk 2 (back)
+camto 2871 717
+wclick 2871 717
+untilfight 30
+note the fight started
+wait 1500
+hstroke -150 -20 300 0
+wait 1200
+note gesture 1 (a line to the right through Robin)
+hstroke 0 -120 0 240
+wait 1200
+note gesture 2 (a line down through Robin)
+hstroke 30 -10 -280 0
+wait 1200
+note gesture 3 (left - from the map's right edge)
+hstroke 0 120 0 -240
+wait 1200
+note gesture 4 (up)
+hstroke -150 -20 300 0
+wait 1200
+note gesture 5 (right)
+hstroke 0 -120 0 240
+wait 1200
+note gesture 6 (down)
+untilnofight 90
+note the fight is over
+at 2900
+note end of the scenario

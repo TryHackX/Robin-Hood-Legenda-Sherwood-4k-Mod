@@ -2171,4 +2171,5 @@ pokazuje `by=ini|env|default`. `[Coop]` czyta `coop.cpp` raz, w `DllMain`; hasł
 | 2026-11-29 | WP-20 ✔ `c573e83` | L0–L8 PASS (`tools\cooptest\lockstep\results\lockstep_test_2026-11-29.txt`; `--quick --seed 777` — PASS) |
 | 2026-11-29 | plan, wersja 2.2 | wyniki fal 1–2 (WP-02, WP-01b, WP-30b, WP-00, WP-20) wprowadzone |
 | — | M0 | zamknięty poza G1a — czeka na plik x87 partnera |
-| — | dalej | WP-10a w torze gry; WP-30c w torze bez gry obok niego (fala 3, §8.4) |
+| 2026-11-30 | WP-10a ✔ | N1 (F1, D = 3, 151 poleceń, 5 gestów na tłumaczu gracza) przez moduł co-op: dziennik wykonania (linie X) równy w trzech powtórkach; linie R (wyniki) rozchodzą się od polecenia 130 w p2/p3 — świat bez zapory RNG (WP-10b); A0.1 PASS na obu budowach; drugi tłumacz działa; kod 39 = Caps Lock, krew (wygląd; jeden przełącznik dla świata); blok `0x004C7633` pominięty, odtwarzanie proponowane w WP-31a (`docs\coop\WP-10a.md`) |
+| — | dalej | WP-10b w torze gry (kryterium A1.1 z równymi liniami R); WP-30c odłożony (oszczędność limitu, potrzebny dopiero w M6) |

@@ -2,6 +2,7 @@
 
 #if SHERWOODFIX_COOP
 #include "coop_tick.h"
+#include "coop_cmd.h"
 #include "../config.h"
 #include "../logger.h"
 #include "../test_harness.h"
@@ -200,6 +201,7 @@ void Install() {
         Logger::Error("Coop: the tick pipeline could not be installed - co-op OFF for this run (the game as without it).");
         return;
     }
+    Cmd::Install();                  // WP-10a (WP-INT): the command core and its test verbs (coop_cmd, coop_test)
     Logger::Info("Coop: installed - %d hooks.", g_hooks.load());
 }
 

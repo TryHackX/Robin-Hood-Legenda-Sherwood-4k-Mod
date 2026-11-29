@@ -1,0 +1,119 @@
+#pragma once
+#include "coop.h"
+
+#if SHERWOODFIX_COOP
+#include "coop_proto_cmd.h"
+
+// The command core (docs\COOP_PLAN.md §3.2, §3.3, §3.8; WP-10a; notes docs\coop\WP-10a.md).
+//
+// A player's input becomes a COMMAND at the entry of the game's input translator (0x005460C0) and is executed in
+// the tick, D ticks later, by the original translator code on a translator object of that player, with both
+// listeners (the engine 0x004DC2C0 and RHGame 0x00512580) - the same way on every machine. Until the lockstep
+// (WP-21a) the commands come from a LOCAL queue: the local player's frame of tick T+D is closed at tick T and run at
+// tick T+D (a replay feeds recorded commands instead).
+//
+// Hooks (all through Coop::HookGame, prologues read from the file with tools\fninfo.py; owner coop_cmd):
+//   0x005460C0  translator HandleEvent  thiscall(tr, Event*), ret 4  - capture, classes, routing of the logic's events
+//   0x004DC2C0  engine listener         thiscall(E+0x60, Event*), ret 4 - observed (commands' listener events)
+//   0x00512580  RHGame listener         thiscall(pGame, Event*), ret 4  - observed
+//   0x0050B640  RHGame constructor      thiscall(pGame, a, b, c), ret 0xC - after it: the translator objects made
+//   0x0050A020  RHGame destructor       thiscall(pGame), ret            - before it: the objects released
+//   0x004DEE70  ScreenToWorld           thiscall(E, Vec2*), ret 4  - only where nobody else hooks it (width < 2048);
+//                                       in the HD mode the facade's point Coop::OnScreenToWorld (view_zoom.cpp)
+//   0x00547600  swing recognition       thiscall(tr, Vec2*, Vec2*), ret 8 - the same rule (ui_scale.cpp in HD)
+// Facade points: OnScreenToWorld, OnSwingRecognised (HD mode), OnDialog (every configuration).
+// Tick stages: 400 kCommands (the frame of T+D closed, the commands of T run, then the WORLD translator goes into
+// [0x006C0C4C] / E+0x68 for the tick) and 990 (after every other "after" part: the live translator back).
+namespace Coop::Cmd {
+    bool Install();     // from Coop::Install() (the WP-INT line in coop.cpp); installs coop_test too
+
+    // ---- the classes of an event at the translator's entry (§3.3) ------------------------------------------------
+    enum class Class : uint8_t {
+        Local,          // live translator at once, nothing in the frame (camera keys, zoom, HUD look, pause menu ...)
+        Simulation,     // into the frame, executed in the tick on the player's translator
+        Session,        // host only: 11 -> SAVE_POINT, 12 executed at once (a load), 41 / 42 / 44 into his frame
+        Block,          // dropped: 21 (400 ms tick), 36 / 37 (developer console); at a client 11, 12, 41, 42, 44
+        Internal,       // made only inside the game (28-34, 46 ...): at the top level they come from a load or
+                        // PostInitialize (no context of their own before WP-13) - passed through as the game does
+        Unknown,        // on no list: dropped with a log line
+    };
+    Class Classify(uint32_t cat, uint32_t code, bool host);
+    const char* ClassName(Class c);
+
+    // ---- a command in the queue / in a recording ----------------------------------------------------------------
+    constexpr int kMaxPlayers = 4;
+    struct Item {
+        uint32_t frame;            // the level tick that runs it
+        uint32_t closedAt;         // the level tick at whose start its frame was closed (frame - D)
+        uint8_t  player;
+        uint8_t  ctl;              // 0: a command (ev); else a session command of the host (coop_proto_lockstep.h
+                                   // C_SAVE_POINT ...), run before every player's commands of the frame
+        uint32_t seq;              // the player's number of the command (in the order taken)
+        CmdProto::CmdEvent ev;
+    };
+    // what one executed command did (for the execution log; filled by the hooks while it runs)
+    struct ExecInfo {
+        uint32_t tick;             // level tick
+        uint8_t  player;
+        uint32_t seq;
+        CmdProto::CmdEvent ev;
+        bool     done;             // false: not executed, `skip` says why
+        const char* skip;
+        int      s2w;              // ScreenToWorld calls answered with the command's world point
+        int      nSwing;           // swing recognitions (0x00547600) and their results
+        uint32_t swing[8];
+        int      engineEvents, gameEvents;     // events that reached the engine's / RHGame's listener
+        uint32_t listenerHash;     // FNV-1a over (listener, category, code) of those events in order
+        int      routed;           // the logic's events routed to another translator object meanwhile
+        int      nSel;             // the selection after it (element ids, first 8)
+        uint32_t sel[8];
+        uint16_t mode;             // the player's translator: cursor mode +0xA2 after it
+        uint8_t  sw17;             // and the switch +0x17 (category 0 code 39)
+        bool     camKept;          // the command moved the camera and the change stayed (the local player's centring)
+        float    camAfter[2];
+    };
+    struct Observer {
+        void (*frameClosed)(const Item* items, int n, uint32_t frame);   // the local player's frame closed (n may be 0)
+        void (*phaseStart)(uint32_t tick, uint8_t* engine);              // tick `tick`: before its frame is closed
+        void (*executed)(const ExecInfo& x);                             // after each command (also not executed ones)
+        void (*tickDone)(uint32_t tick, uint8_t* engine);                // after the tick (end of its "after" parts)
+        void (*levelEnd)();                                              // the RHGame destructor
+        void (*note)(uint32_t tick, const char* line);                   // trials: lines for the execution log
+    };
+    void SetObserver(const Observer* obs);      // coop_test only (one observer)
+
+    // ---- a replay: the commands come from a recording, live simulation input is not executed -----------------------
+    using FeedFn = int (*)(uint32_t tick, Item* out, int max);          // the commands of level tick `tick`
+    void SetFeed(FeedFn fn);                    // nullptr = the live queue
+    void SetLiveInputDropped(bool on);          // live SIMULATION / SESSION input: the live translator only, no frame
+    void ResetQueue(const char* why);           // the open frame and every queued frame dropped (a session starts)
+
+    // ---- state ---------------------------------------------------------------------------------------------------
+    bool  LevelActive();                        // the translator objects exist (a level runs)
+    uint32_t LevelTick();                       // the next tick of this level (counted by the command stage)
+    int   Delay();                              // D
+    int   LocalPlayer();                        // 0 (the host) until the session layer (WP-21b)
+    uint8_t* LiveObject();
+    uint8_t* WorldObject();
+    uint8_t* PlayerObject(int p);
+    bool  Fighting();                           // the selected hero fights (0x004E1890) - at the last command stage
+    void  Describe(char* out, size_t size);     // counters for "co session"
+    void  DescribeTranslators(char* out, size_t size);   // "co tr"
+
+    // ---- test helpers (coop_test; game thread, Live context, outside any translator call) -------------------------
+    // An event at the translator's entry as if it came from the input; `world` (optional) is used as the world point
+    // instead of the sender's ScreenToWorld (co wclick: a world point exactly). Returns false when it cannot be sent.
+    bool InjectLive(uint32_t cat, uint32_t code, uint32_t param, uint32_t arg, const float* pos, const float* world);
+    int   TeamSize();
+    uint32_t TeamHero(int index);               // the hero (pointer) at E+0x493C[index], 0 = none
+    uint32_t ElementId(uint32_t element);
+    bool  HeroPosition(uint32_t hero, float* xy);   // [hero+0x50]+0x24
+    bool  SetCamera(float x, float y);          // 0x004DB7F0 with the point inside the map; game thread
+    void  SetTickBlockReplay(bool on);          // trial: the Tick block 0x004C7633 replayed per player after the tick
+    bool  TickBlockReplay();
+
+    // ---- for later modules: the dialog loop opened inside a phase (§3.3; det / cam / view put their part aside) ----
+    using DialogFn = void (*)(bool entering, Ctx phase);
+    bool AddDialogObserver(DialogFn fn);
+}
+#endif

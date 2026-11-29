@@ -1,0 +1,1245 @@
+#include "coop_cmd.h"
+
+#if SHERWOODFIX_COOP
+#include "coop_tick.h"
+#include "coop_test.h"
+#include "coop_proto_lockstep.h"
+#include "../logger.h"
+
+#include <windows.h>
+#include <intrin.h>
+#include <cstdarg>
+#include <cstdio>
+#include <cstring>
+#include <initializer_list>
+#include <new>
+
+#pragma intrinsic(_ReturnAddress, _AddressOfReturnAddress)
+
+// See coop_cmd.h. WP-10a (docs\COOP_PLAN.md §8.2): capture at the translator's entry, the event classes, the
+// translator objects of the players and of the world and their life cycle, the routing of the logic's events, the
+// execution in the tick with the delay D inside the command context, the dialog loop's context (OnDialog).
+// Nothing here is made before DllMain: plain arrays and plain values only (docs\COOP_PLAN.md §9 item 10).
+//
+// Coop::LiveTranslator() (pause of the test harness, RefreshHud) answers the live object for the whole level -
+// SetLiveTranslator(live) from the objects' making to their release - whatever the pair holds at the moment.
+namespace Coop::Cmd {
+const char* ContextName();
+namespace {
+using namespace CmdProto;
+
+// ---- Game.exe (GOG). Prologues read from the file with tools\fninfo.py, 2026-11-29 ---------------------------------
+constexpr uintptr_t kAddrEnginePtr      = 0x006C0FA8;   // RHEngine*
+constexpr uintptr_t kAddrTranslatorFn   = 0x005460C0;   // HandleEvent, thiscall(tr, Event*), ret 4
+constexpr uintptr_t kAddrTranslatorEnd  = 0x00546F50;   // the end of its code (its jump tables follow)
+constexpr uintptr_t kAddrEngineListener = 0x004DC2C0;   // thiscall(E+0x60, Event*), ret 4
+constexpr uintptr_t kAddrGameListener   = 0x00512580;   // thiscall(pGame, Event*), ret 4
+constexpr uintptr_t kAddrGameCtor       = 0x0050B640;   // RHGame::RHGame, thiscall(pGame, a, b, c), ret 0xC
+constexpr uintptr_t kAddrGameDtor       = 0x0050A020;   // RHGame::~RHGame, thiscall(pGame), ret
+constexpr uintptr_t kAddrScreenToWorld  = 0x004DEE70;   // thiscall(E, Vec2* out), ret 4: [[E+0x68]+0x84] / zoom + camera
+constexpr uintptr_t kAddrSwing          = 0x00547600;   // thiscall(tr, Vec2* fighterOnScreen, Vec2* dir), ret 8 -> 0..10
+constexpr uintptr_t kAddrNew            = 0x006428B5;   // operator new, cdecl(size)
+constexpr uintptr_t kAddrTrCtor         = 0x00545BD0;   // translator constructor, thiscall(this), ret
+constexpr uintptr_t kAddrTrDelete       = 0x00545ED0;   // translator deleting destructor, thiscall(this, flags), ret 4
+constexpr uintptr_t kAddrAddListener    = 0x00547080;   // thiscall(tr, listener), ret 4
+constexpr uintptr_t kAddrEvent0         = 0x005490A0;   // category 0: thiscall(ev, code, param), ret 8
+constexpr uintptr_t kAddrEvent1         = 0x005491A0;   // category 1: thiscall(ev, subtype, Vec2*, flags), ret 0xC
+constexpr uintptr_t kAddrEvent2         = 0x005492A0;   // category 2: thiscall(ev, code, arg, param), ret 0xC
+constexpr uintptr_t kAddrFighting       = 0x004E1890;   // "a selected hero fights", thiscall(E), ret -> al
+constexpr uintptr_t kAddrFightEnd       = 0x004DE170;   // the Tick block 0x004C7633's call, thiscall(E, a, b, c), ret 0xC
+constexpr uintptr_t kAddrSetCamera      = 0x004DB7F0;   // thiscall(E, Vec2*), ret 4 (floor of both)
+constexpr uintptr_t kRetPostInitialize  = 0x00510079;   // after `call 0x00404570` in RHGame::Run (PostInitialize)
+
+const uint8_t kPrologTranslator[] = { 0x6A, 0xFF, 0x68, 0xD8, 0x7F, 0x66, 0x00, 0x64, 0xA1, 0x00, 0x00, 0x00, 0x00 };
+const uint8_t kPrologEngineL[]    = { 0x64, 0xA1, 0x00, 0x00, 0x00, 0x00, 0x6A, 0xFF, 0x68, 0x63, 0xE4, 0x65, 0x00 };
+const uint8_t kPrologGameL[]      = { 0x64, 0xA1, 0x00, 0x00, 0x00, 0x00, 0x6A, 0xFF, 0x68, 0x78, 0x27, 0x66, 0x00 };
+const uint8_t kPrologGameCtor[]   = { 0x6A, 0xFF, 0x68, 0xAB, 0x22, 0x66, 0x00, 0x64, 0xA1, 0x00, 0x00, 0x00, 0x00 };
+const uint8_t kPrologGameDtor[]   = { 0x6A, 0xFF, 0x68, 0x3B, 0x18, 0x66, 0x00, 0x64, 0xA1, 0x00, 0x00, 0x00, 0x00 };
+const uint8_t kPrologToWorld[]    = { 0xD9, 0x05, 0x9C, 0x74, 0x67, 0x00, 0xD8, 0xB1, 0x5C, 0x47, 0x00, 0x00 };
+const uint8_t kPrologSwing[]      = { 0x6A, 0xFF, 0x68, 0xEA, 0x80, 0x66, 0x00, 0x64, 0xA1, 0x00, 0x00, 0x00, 0x00 };
+
+// RHEngine (E) and translator (tr) fields
+constexpr int E_Translator = 0x68, E_InputOn = 0x6C, E_Viewport = 0x4728, E_Map = 0x4730, E_Camera = 0x4738,
+              E_Zoom = 0x475C, E_TeamBegin = 0x493C, E_TeamEnd = 0x4940, E_SelHead = 0x49FC, E_SelCount = 0x4A00;
+constexpr int TR_ListenBegin = 0x08, TR_ListenEnd = 0x0C, TR_Switch17 = 0x17, TR_Held = 0x1F, TR_PointerLock = 0x23,
+              TR_Pointer = 0x84, TR_PointerPrev = 0x8C, TR_Mode = 0xA2;
+constexpr int kTranslatorSize = 0xAC;
+
+using PFN_Translator = uint32_t(__fastcall*)(uint8_t* tr, void* edx, uint8_t* ev);
+using PFN_Listener   = uint32_t(__fastcall*)(uint8_t* self, void* edx, uint8_t* ev);
+using PFN_GameCtor   = void*(__fastcall*)(uint8_t* self, void* edx, uint32_t a, uint32_t b, uint32_t c);
+using PFN_GameDtor   = void(__fastcall*)(uint8_t* self, void* edx);
+using PFN_ToWorld    = void(__fastcall*)(uint8_t* e, void* edx, float* out);
+using PFN_Swing      = uint32_t(__fastcall*)(void* tr, void* edx, void* a, void* b);
+using PFN_New        = void*(__cdecl*)(uint32_t size);
+using PFN_TrCtor     = void*(__fastcall*)(void* self, void* edx);
+using PFN_TrDelete   = void*(__fastcall*)(void* self, void* edx, uint32_t flags);
+using PFN_AddL       = void(__fastcall*)(void* tr, void* edx, void* listener);
+using PFN_Ev0        = void*(__fastcall*)(void* ev, void* edx, uint32_t code, uint32_t param);
+using PFN_Ev1        = void*(__fastcall*)(void* ev, void* edx, uint32_t subtype, const float* pos, uint32_t flags);
+using PFN_Ev2        = void*(__fastcall*)(void* ev, void* edx, uint32_t code, uint32_t arg, uint32_t param);
+using PFN_Fighting   = uint8_t(__fastcall*)(void* e, void* edx);
+using PFN_FightEnd   = void(__fastcall*)(void* e, void* edx, uint32_t a, uint32_t b, uint32_t c);
+using PFN_SetCamera  = void(__fastcall*)(void* e, void* edx, const float* xy);
+
+template <class F> F GameFn(uintptr_t addr) { return reinterpret_cast<F>(addr); }
+
+PFN_Translator o_Translator = nullptr;
+PFN_Listener   o_EngineListener = nullptr;
+PFN_Listener   o_GameListener = nullptr;
+PFN_GameCtor   o_GameCtor = nullptr;
+PFN_GameDtor   o_GameDtor = nullptr;
+PFN_ToWorld    o_ToWorld = nullptr;
+PFN_Swing      o_Swing = nullptr;
+
+template <class T> T& At(uint8_t* p, int off) { return *reinterpret_cast<T*>(p + off); }
+uint32_t U32(const uint8_t* p, int off) { uint32_t v; std::memcpy(&v, p + off, 4); return v; }
+
+// ---- state (game thread unless noted) ---------------------------------------------------------------------------
+bool      g_installed = false;
+bool      g_host = true;
+int       g_delay = 3;
+uint8_t*  g_game = nullptr;            // the RHGame the objects were made for
+uint8_t*  g_live = nullptr;            // its live translator (the one RHGame::Run keeps in its frame)
+uint8_t*  g_world = nullptr;           // the world's translator: in the tick, at loading, in PostInitialize
+uint8_t*  g_player[kMaxPlayers] = {};  // a translator per player (only the local player 0 until WP-21b)
+int       g_nPlayers = 1;
+bool      g_ok = false;                // the objects of this level exist
+uint32_t  g_levelTick = 0;             // the next tick of the level (the command stage counts)
+bool      g_levelStarted = false;
+bool      g_worldIn = false;           // the world's translator is in [0x006C0C4C] / E+0x68 (between the stages)
+int       g_depth = 0;                 // calls of the translator hook on the stack (a dialog loop starts a new count)
+int       g_hideDepth = 0;             // inside a call with hidden listeners
+bool      g_dropLive = false;          // replay: live simulation input is not executed
+FeedFn    g_feed = nullptr;
+const Observer* g_obs = nullptr;
+bool      g_tickBlockReplay = false;
+bool      g_fightBefore = false;
+volatile bool g_fightLast = false;
+
+ExecInfo* g_exec = nullptr;            // the command being executed (the hooks write into it)
+bool      g_s2wArmed = false;          // ScreenToWorld answers the command's world point
+float     g_s2wWorld[2] = {};
+bool      g_injectWorld = false;       // InjectLive: the world point of the next capture
+float     g_injectXY[2] = {};
+
+// the queue: the local player's open frame and the closed frames by number
+constexpr int kFrameItems = 72;        // 64 events + 8 session commands (coop_proto_lockstep.h)
+constexpr int kRing = 32;              // > D + 2
+struct Frame { uint32_t number; bool used; int n; Item item[kFrameItems]; };
+Frame     g_open;
+Frame     g_ring[kRing];
+uint32_t  g_seq = 0;
+
+DialogFn  g_dialogObs[4] = {};
+int       g_dialogObsCount = 0;
+struct DialogFrame {
+    bool     phase;                    // the loop opened inside a simulation phase
+    Ctx      ctx;
+    uint8_t* pair;                     // the phase's translator in [0x006C0C4C] / E+0x68
+    int      depth;
+    bool     s2wArmed;
+    ExecInfo* exec;
+    alignas(8) unsigned char scope[sizeof(ContextScope)];
+};
+DialogFrame g_dialog[8];
+int       g_dialogDepth = 0;
+
+struct Counters {
+    uint32_t captured, merged, overflow, notSent, local, internal, block, unknown, argDrop, postInit, replayDrop,
+             sessionTaken, saves, loads, executed, skipped, routed, hidden, injected, dialogs, dialogsInPhase,
+             tickBlocks, swings, s2w, evEngine, evGame, liveSimAtListener, anomalies, made, freed;
+};
+Counters  g_n;
+uint32_t  g_noteBudget = 0;            // log lines of the kinds that can repeat
+
+void NoteLimited(uint32_t& counter, uint32_t first, const char* fmt, ...) {
+    ++counter;
+    if (counter > first) return;
+    char text[512];
+    va_list args;
+    va_start(args, fmt);
+    std::vsnprintf(text, sizeof(text), fmt, args);
+    va_end(args);
+    Logger::Info("Coop: cmd - %s%s", text, counter == first ? " (no more lines of this kind)" : "");
+}
+
+void ObsNote(uint32_t tick, const char* fmt, ...) {
+    if (!g_obs || !g_obs->note) return;
+    char text[512];
+    va_list args;
+    va_start(args, fmt);
+    std::vsnprintf(text, sizeof(text), fmt, args);
+    va_end(args);
+    g_obs->note(tick, text);
+}
+
+uint8_t* Engine() { return *reinterpret_cast<uint8_t* const volatile*>(kAddrEnginePtr); }
+uint8_t*& GlobalSlot() { return *reinterpret_cast<uint8_t**>(Coop::kAddrTranslator); }
+void SetPair(uint8_t* E, uint8_t* tr) {
+    GlobalSlot() = tr;
+    if (E) At<uint8_t*>(E, E_Translator) = tr;
+}
+bool IsOwn(const uint8_t* tr) {
+    if (!tr) return false;
+    if (tr == g_world) return true;
+    for (int p = 0; p < g_nPlayers; ++p) if (tr == g_player[p]) return true;
+    return false;
+}
+
+// [0x006C0C4C] and E+0x68 hold `tr` for the scope; both put back after (§3.3: always the pair)
+struct PairScope {
+    uint8_t* E; uint8_t* g; uint8_t* e68;
+    explicit PairScope(uint8_t* tr) : E(Engine()), g(GlobalSlot()), e68(E ? At<uint8_t*>(E, E_Translator) : nullptr) { SetPair(E, tr); }
+    ~PairScope() { GlobalSlot() = g; if (E) At<uint8_t*>(E, E_Translator) = e68; }
+    PairScope(const PairScope&) = delete;
+    PairScope& operator=(const PairScope&) = delete;
+};
+// the translator's listeners hidden for the scope: its broadcast loop reads the end [tr+0xC] after each listener
+// (docs\coop\WP-30a.md §1.4), so end = begin = nobody
+struct HideScope {
+    uint8_t* tr; uint8_t* end;
+    explicit HideScope(uint8_t* t) : tr(t), end(At<uint8_t*>(t, TR_ListenEnd)) { At<uint8_t*>(tr, TR_ListenEnd) = At<uint8_t*>(tr, TR_ListenBegin); ++g_hideDepth; }
+    ~HideScope() { At<uint8_t*>(tr, TR_ListenEnd) = end; --g_hideDepth; }
+    HideScope(const HideScope&) = delete;
+    HideScope& operator=(const HideScope&) = delete;
+};
+struct DepthScope {
+    DepthScope() { ++g_depth; }
+    ~DepthScope() { --g_depth; }
+    DepthScope(const DepthScope&) = delete;
+    DepthScope& operator=(const DepthScope&) = delete;
+};
+
+// ---- the party, the selection -----------------------------------------------------------------------------------
+int TeamCount(uint8_t* E) {
+    const auto* b = At<uint32_t*>(E, E_TeamBegin);
+    const auto* e = At<uint32_t*>(E, E_TeamEnd);
+    if (!b || e < b || e - b > 64) return 0;
+    return static_cast<int>(e - b);
+}
+int TeamIndexOf(uint8_t* E, uint32_t hero) {
+    const int n = TeamCount(E);
+    const auto* b = At<uint32_t*>(E, E_TeamBegin);
+    for (int i = 0; i < n; ++i) if (b[i] == hero) return i;
+    return -1;
+}
+uint32_t TeamById(uint8_t* E, uint32_t id) {
+    const int n = TeamCount(E);
+    const auto* b = At<uint32_t*>(E, E_TeamBegin);
+    for (int i = 0; i < n; ++i) if (b[i] && U32(reinterpret_cast<const uint8_t*>(b[i]), 0x0C) == id) return b[i];
+    return 0;
+}
+// the selected heroes' element ids in list order (the list E+0x49F8: sentinel node {next, prev, value})
+int ReadSelection(uint8_t* E, uint32_t* ids, int max, uint32_t* ptrs = nullptr) {
+    const uint32_t count = U32(E, E_SelCount);
+    uint8_t* head = At<uint8_t*>(E, E_SelHead);
+    if (!head || count > 64) return 0;
+    uint8_t* node = *reinterpret_cast<uint8_t**>(head);
+    int n = 0;
+    for (uint32_t i = 0; i < count && node && node != head && n < max; ++i) {
+        uint8_t* pc = *reinterpret_cast<uint8_t**>(node + 8);
+        if (ptrs) ptrs[n] = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(pc));
+        ids[n++] = pc ? U32(pc, 0x0C) : 0xFFFFFFFFu;
+        node = *reinterpret_cast<uint8_t**>(node);
+    }
+    return n;
+}
+bool IsSelected(uint8_t* E, uint32_t hero) {
+    uint32_t ids[16], ptrs[16];
+    const int n = ReadSelection(E, ids, 16, ptrs);
+    for (int i = 0; i < n; ++i) if (ptrs[i] == hero) return true;
+    return false;
+}
+// Who holds a hero (§3.2): the player whose selection has it. WP-10a has one player and no lock table yet, so the
+// engine's selection list is the local player's (per-player selection views: WP-31a; the lock table: WP-32).
+int HolderOf(uint8_t* E, uint32_t hero) { return IsSelected(E, hero) ? 0 : -1; }
+
+bool HeroArgCode(uint32_t code) {
+    switch (code) {
+        case 3: case 11: case 12: case 13: case 14: case 15: case 16: case 18: case 19: case 20: case 22: case 23:
+        case 26: case 27: case 30: case 32: case 33: case 40: return true;
+        default: return false;
+    }
+}
+bool ZeroArgCode(uint32_t code) { return code == 13 || code == 18 || code == 22 || code == 32 || code == 33; }
+
+bool Fighting(uint8_t* E) { return E && GameFn<PFN_Fighting>(kAddrFighting)(E, nullptr) != 0; }
+
+// PostInitialize of the level's script runs in RHGame::Run after a frame (docs\COOP_PLAN.md §2.1): until WP-13 gives
+// it its context, an event of the script reaches the hook at the top level, in Live - told by the return address of
+// that one call on the stack (any later call from Run overwrites that slot, so a stale copy cannot be met)
+bool FromPostInitialize() {
+    const auto* tib = reinterpret_cast<const NT_TIB*>(NtCurrentTeb());
+    const auto top = reinterpret_cast<uintptr_t>(tib->StackBase);
+    auto p = reinterpret_cast<uintptr_t>(_AddressOfReturnAddress());
+    for (int i = 0; i < 0x4000 && p + 4 <= top; ++i, p += 4) {
+        if (*reinterpret_cast<const uint32_t*>(p) == kRetPostInitialize) return true;
+    }
+    return false;
+}
+
+// ---- events -----------------------------------------------------------------------------------------------------
+// The game's event built from zero by its own constructors (§3.7 item 5): category 0 / 1 / 2
+bool BuildEvent(uint8_t* ev, uint32_t cat, uint32_t code, uint32_t param, uint32_t argPtr, const float* pos) {
+    std::memset(ev, 0, 0x20);
+    if (cat == 0) GameFn<PFN_Ev0>(kAddrEvent0)(ev, nullptr, code, param);
+    else if (cat == 1) {
+        const float zero[2] = { 0.0f, 0.0f };
+        GameFn<PFN_Ev1>(kAddrEvent1)(ev, nullptr, code, pos ? pos : zero, param);
+    } else if (cat == 2) GameFn<PFN_Ev2>(kAddrEvent2)(ev, nullptr, code, argPtr, param);
+    else return false;
+    return true;
+}
+
+// the translator `tr` handles the event with its listeners hidden: only its own state changes; `keepPointer`: its
+// pointer position +0x84 / +0x8C stays (a Reset writes the local [0x006C1300] there - §3.2)
+uint32_t CallHidden(uint8_t* tr, uint8_t* ev, bool keepPointer) {
+    uint8_t ptr[16];
+    if (keepPointer) { std::memcpy(ptr, tr + TR_Pointer, 8); std::memcpy(ptr + 8, tr + TR_PointerPrev, 8); }
+    uint32_t r;
+    {
+        PairScope pair(tr);
+        HideScope hide(tr);
+        r = o_Translator(tr, nullptr, ev);
+    }
+    if (keepPointer) { std::memcpy(tr + TR_Pointer, ptr, 8); std::memcpy(tr + TR_PointerPrev, ptr + 8, 8); }
+    ++g_n.hidden;
+    return r;
+}
+
+// the switch +0x17 (category 0 code 39) is one for the world (decision of WP-10a, plan §12 default 12): every
+// translator object and the live one take the value of `from`
+void SyncSwitch(const uint8_t* from) {
+    const uint8_t v = from[TR_Switch17];
+    if (g_live) g_live[TR_Switch17] = v;
+    if (g_world) g_world[TR_Switch17] = v;
+    for (int p = 0; p < g_nPlayers; ++p) if (g_player[p]) g_player[p][TR_Switch17] = v;
+}
+
+// ---- the queue --------------------------------------------------------------------------------------------------
+bool HeldOnly(uint32_t flags) { return flags != 0 && (flags & ~0xC0u) == 0; }   // left 0x40 / right 0x80 held
+
+void AddOpen(const CmdEvent& c, uint8_t ctl) {
+    Frame& f = g_open;
+    if (!ctl && c.cat == 1 && c.code == 1) {
+        // one pointer move per run: a move after a move (with only "held" repeats between) replaces it (§3.4)
+        for (int k = f.n - 1; k >= 0; --k) {
+            const Item& it = f.item[k];
+            if (it.ctl) continue;
+            if (it.ev.cat == 1 && it.ev.code == 1) {
+                f.item[k].ev = c;
+                ++g_n.merged;
+                return;
+            }
+            if (it.ev.cat == 1 && it.ev.code == 3 && HeldOnly(it.ev.param)) continue;
+            break;
+        }
+    }
+    if (!ctl && c.cat == 1 && c.code == 3 && HeldOnly(c.param)) {
+        // the same "held" state again in this run of moves: a repeat (the cursor sends it with every input record)
+        for (int k = f.n - 1; k >= 0; --k) {
+            const Item& it = f.item[k];
+            if (it.ctl) continue;
+            if (it.ev.cat == 1 && it.ev.code == 3 && it.ev.param == c.param) { ++g_n.merged; return; }
+            if (it.ev.cat == 1 && it.ev.code == 1) continue;
+            break;
+        }
+    }
+    int events = 0;
+    for (int k = 0; k < f.n; ++k) if (!f.item[k].ctl) ++events;
+    if ((!ctl && events >= LockProto::kMaxEvents) || f.n >= kFrameItems) {
+        // full: the oldest move or "held" repeat goes; without one the new command does (§3.4)
+        int drop = -1;
+        for (int k = 0; k < f.n && drop < 0; ++k) {
+            const Item& it = f.item[k];
+            if (!it.ctl && it.ev.cat == 1 && (it.ev.code == 1 || (it.ev.code == 3 && HeldOnly(it.ev.param)))) drop = k;
+        }
+        NoteLimited(g_n.overflow, 10, "the open frame is full (%d) - %s.", f.n, drop >= 0 ? "the oldest pointer move dropped" : "the new command dropped");
+        if (drop < 0) return;
+        for (int k = drop; k + 1 < f.n; ++k) f.item[k] = f.item[k + 1];
+        --f.n;
+    }
+    Item& it = f.item[f.n++];
+    std::memset(&it, 0, sizeof(it));
+    it.player = static_cast<uint8_t>(LocalPlayer());
+    it.ctl = ctl;
+    it.seq = g_seq++;
+    it.ev = c;
+    ++g_n.captured;
+}
+
+void CloseOpen(uint32_t T) {
+    const uint32_t F = T + static_cast<uint32_t>(g_delay);
+    Frame& fr = g_ring[F % kRing];
+    if (fr.used && fr.number != F && fr.n > 0) {
+        Logger::Error("Coop: cmd - frame %u still queued where frame %u goes - dropped (%d commands).", fr.number, F, fr.n);
+        ++g_n.anomalies;
+    }
+    if (fr.used && fr.number == F) {
+        // (D grew, or a session command came into a frame closed already) - append
+        for (int k = 0; k < g_open.n && fr.n < kFrameItems; ++k) fr.item[fr.n++] = g_open.item[k];
+    } else {
+        fr.number = F;
+        fr.used = true;
+        fr.n = 0;
+        for (int k = 0; k < g_open.n; ++k) fr.item[fr.n++] = g_open.item[k];
+    }
+    for (int k = 0; k < fr.n; ++k) { fr.item[k].frame = F; fr.item[k].closedAt = T; }
+    g_open.n = 0;
+    if (g_obs && g_obs->frameClosed) g_obs->frameClosed(fr.item, fr.n, F);
+}
+
+// a newer command of player p than `seq` still waits (in the open frame or a queued one)
+bool NewerWaiting(int p, uint32_t seq) {
+    for (int k = 0; k < g_open.n; ++k) if (g_open.item[k].player == p && g_open.item[k].seq > seq) return true;
+    for (const Frame& fr : g_ring) {
+        if (!fr.used) continue;
+        for (int k = 0; k < fr.n; ++k) if (fr.item[k].player == p && fr.item[k].seq > seq) return true;
+    }
+    return false;
+}
+
+// §3.3 step 5: after the local player's own command the live translator's cursor mode and mode fields follow his
+// translator, unless newer commands of his are on the way (the live one has seen those already)
+void AlignLive(const uint8_t* from) {
+    static const uint8_t kBytes[] = { 0x16, 0x20, 0x21 };
+    static const uint8_t kWords[] = { 0x26, 0xA2, 0xA4, 0xA6, 0xA8 };
+    for (uint8_t o : kBytes) g_live[o] = from[o];
+    for (uint8_t o : kWords) std::memcpy(g_live + o, from + o, 2);
+}
+
+// ---- execution --------------------------------------------------------------------------------------------------
+void Execute(const Item& it, uint8_t* E) {
+    ExecInfo x{};
+    x.tick = it.frame;
+    x.player = it.player;
+    x.seq = it.seq;
+    x.ev = it.ev;
+    uint8_t* obj = it.player < kMaxPlayers ? g_player[it.player] : nullptr;
+    alignas(8) uint8_t ev[0x20];
+    uint32_t argPtr = 0;
+    if (!obj) x.skip = "no translator for that player";
+    else if (it.ev.kind != K_TRANSLATOR) x.skip = "a reserved kind (not executed by this build)";
+    else if (it.ev.cat == 2 && it.ev.arg && !(argPtr = TeamById(E, it.ev.arg))) x.skip = "the hero is not in the party";
+    else if (!BuildEvent(ev, it.ev.cat, it.ev.code, it.ev.param, argPtr, it.ev.pointer)) x.skip = "category";
+    if (x.skip) {
+        ++g_n.skipped;
+        NoteLimited(g_n.anomalies, 20, "command %u of player %u (category %u code %u) not executed at tick %u: %s.", it.seq,
+                    it.player, it.ev.cat, it.ev.code, it.frame, x.skip);
+        if (g_obs && g_obs->executed) g_obs->executed(x);
+        return;
+    }
+    // LOCAL aside, the command's view in (§3.3 "Wykonanie zdarzenia gracza p", steps 1-2)
+    float cam[2], view[2], zoom;
+    std::memcpy(cam, E + E_Camera, 8);
+    std::memcpy(view, E + E_Viewport, 8);
+    std::memcpy(&zoom, E + E_Zoom, 4);
+    const uint8_t inputOn = E[E_InputOn];
+    std::memcpy(E + E_Camera, it.ev.camera, 8);
+    std::memcpy(E + E_Viewport, it.ev.viewport, 8);
+    std::memcpy(E + E_Zoom, &it.ev.zoom, 4);
+    E[E_InputOn] = 1;
+    g_s2wArmed = (it.ev.flags & F_HAS_WORLD) != 0;
+    std::memcpy(g_s2wWorld, it.ev.world, 8);
+    g_exec = &x;
+    {
+        ContextScope context(Ctx::Command, it.player);
+        PairScope pair(obj);
+        o_Translator(obj, nullptr, ev);
+    }
+    g_exec = nullptr;
+    g_s2wArmed = false;
+    // step 4: a remote player's command never moves the local camera; the local player's own command keeps a move
+    // it made (centring on a hero) when the live camera stood where it was when the command was taken
+    float now[2];
+    std::memcpy(now, E + E_Camera, 8);
+    const bool moved = std::memcmp(now, it.ev.camera, 8) != 0;
+    const bool liveWasThere = std::memcmp(cam, it.ev.camera, 8) == 0;
+    if (moved && it.player == LocalPlayer() && liveWasThere) x.camKept = true;
+    else std::memcpy(E + E_Camera, cam, 8);
+    std::memcpy(E + E_Viewport, view, 8);
+    std::memcpy(E + E_Zoom, &zoom, 4);
+    E[E_InputOn] = inputOn;
+    std::memcpy(x.camAfter, E + E_Camera, 8);
+    if (it.ev.cat == 0 && it.ev.code == 39) SyncSwitch(obj);     // one switch for the world
+    if (it.player == LocalPlayer() && !NewerWaiting(it.player, it.seq)) AlignLive(obj);
+    x.done = true;
+    x.nSel = ReadSelection(E, x.sel, 8);
+    std::memcpy(&x.mode, obj + TR_Mode, 2);
+    x.sw17 = obj[TR_Switch17];
+    ++g_n.executed;
+    if (g_obs && g_obs->executed) g_obs->executed(x);
+}
+
+// a session command of the host, before the players' commands of the frame (coop_proto_lockstep.h)
+void ExecuteSession(const Item& it, uint8_t* E) {
+    if (it.ctl == LockProto::C_SAVE_POINT) {
+        // WP-10a: the quick save the host asked for (category 0 code 11), at this tick, through the WORLD's
+        // translator (the save resets the translator in E+0x68 - a known object, D17). WP-13 makes SAVE_POINT the
+        // session's own save (coop_sync).
+        alignas(8) uint8_t ev[0x20];
+        BuildEvent(ev, 0, 11, 0, 0, nullptr);
+        // the save's Serialize resets the translator in E+0x68 (WP-30a §1.5), which writes the LOCAL pointer
+        // [0x006C1300] into its +0x84 / +0x8C - the world's own pointer stays (canonical, §3.2)
+        uint8_t ptr[16];
+        std::memcpy(ptr, g_world + TR_Pointer, 8);
+        std::memcpy(ptr + 8, g_world + TR_PointerPrev, 8);
+        {
+            ContextScope context(Ctx::Command, it.player);
+            PairScope pair(g_world);
+            o_Translator(g_world, nullptr, ev);
+        }
+        std::memcpy(g_world + TR_Pointer, ptr, 8);
+        std::memcpy(g_world + TR_PointerPrev, ptr + 8, 8);
+        ++g_n.saves;
+        Logger::Info("Coop: cmd - SAVE_POINT (the host's quick save) executed at tick %u through the world's translator.", it.frame);
+        ObsNote(it.frame, "S save-point player=%u seq=%u", it.player, it.seq);
+        return;
+    }
+    NoteLimited(g_n.anomalies, 20, "session command 0x%02X at tick %u: not executed by this build.", it.ctl, it.frame);
+}
+
+void RunFrame(uint32_t T, uint8_t* E) {
+    static Item items[kFrameItems];
+    int n = 0;
+    Frame& fr = g_ring[T % kRing];
+    if (fr.used && fr.number == T) {
+        // the live queue's frame of T (in a replay it holds nothing: live input is not taken then)
+        n = fr.n;
+        std::memcpy(items, fr.item, sizeof(Item) * static_cast<size_t>(n));
+        fr.used = false;
+        fr.n = 0;
+    }
+    if (g_feed) {
+        if (n) NoteLimited(g_n.anomalies, 5, "a replay runs, but the live queue's frame %u holds %d command(s) - dropped.", T, n);
+        n = g_feed(T, items, kFrameItems);
+        if (n < 0) n = 0;
+        if (n > kFrameItems) n = kFrameItems;
+    }
+    for (int k = 0; k < n; ++k) if (items[k].ctl) ExecuteSession(items[k], E);
+    // the players in the rotated order: the first is the (T mod n)-th (coop_proto_lockstep.h)
+    for (int r = 0; r < g_nPlayers; ++r) {
+        const int p = static_cast<int>((T + static_cast<uint32_t>(r)) % static_cast<uint32_t>(g_nPlayers));
+        for (int k = 0; k < n; ++k) if (!items[k].ctl && items[k].player == p) Execute(items[k], E);
+    }
+    for (int k = 0; k < n; ++k) {
+        if (!items[k].ctl && items[k].player >= g_nPlayers) Execute(items[k], E);   // skipped with its reason in the log
+    }
+}
+
+// the first command stage of a level: the six bytes the save file gives the live translator (+0x1A, +0x28, +0x2A,
+// +0xA2, +0x17, +0x23 - docs\coop\WP-30a.md §1.5) go to every translator object, so all start where the live one is
+void LevelStart(uint8_t* E) {
+    (void)E;
+    g_levelStarted = true;
+    for (uint8_t* o : { g_world, g_player[0], g_player[1], g_player[2], g_player[3] }) {
+        if (!o) continue;
+        o[0x1A] = g_live[0x1A];
+        o[0x28] = g_live[0x28];
+        std::memcpy(o + 0x2A, g_live + 0x2A, 2);
+        std::memcpy(o + 0xA2, g_live + 0xA2, 2);
+        o[0x17] = g_live[0x17];
+        o[0x23] = g_live[0x23];
+    }
+    Logger::Info("Coop: cmd - the level's first command stage: D=%d, %d player(s); the translator objects took the live one's "
+                 "saved bytes (+0x17=%u +0x23=%u +0xA2=%u).", g_delay, g_nPlayers, g_live[0x17], g_live[0x23],
+                 static_cast<unsigned>(*reinterpret_cast<uint16_t*>(g_live + 0xA2)));
+}
+
+// ---- tick stages ------------------------------------------------------------------------------------------------
+bool StageCommands(Tick::Info& t) {
+    if (!g_ok || !t.engine) return true;
+    if (!t.game || t.game != g_game) {
+        NoteLimited(g_n.anomalies, 5, "the command stage sees RHGame %p, the objects belong to %p - no commands.", t.game, g_game);
+        return true;
+    }
+    uint8_t* E = t.engine;
+    if (g_worldIn) {
+        Logger::Error("Coop: cmd - the world's translator was still in place at the command stage - the live one put back.");
+        SetPair(E, g_live);
+        g_worldIn = false;
+    }
+    const uint32_t T = g_levelTick;
+    if (!g_levelStarted) LevelStart(E);
+    if (g_obs && g_obs->phaseStart) g_obs->phaseStart(T, E);
+    CloseOpen(T);
+    RunFrame(T, E);
+    g_fightBefore = Fighting(E);            // the condition of the Tick block 0x004C7633 (trial, see StageTickEnd)
+    g_levelTick = T + 1;
+    // the tick runs with the world's translator (§3.2 TICK VIEW); the mod asks LiveTranslator() for the live one
+    SetPair(E, g_world);
+    g_worldIn = true;
+    return true;
+}
+
+void StageTickEnd(Tick::Info& t) {
+    if (!g_ok || !t.engine) return;
+    uint8_t* E = t.engine;
+    if (g_worldIn) {
+        SetPair(E, g_live);
+        g_worldIn = false;
+    }
+    const uint32_t T = g_levelTick - 1;
+    // The Tick block 0x004C7633 (docs\COOP_PLAN.md §3.2, §12 default 8): when the selected hero stopped fighting in
+    // the tick and the button is still held (+0x1F of the translator in E+0x68), the game calls 0x004DE170(E, 1, 1, 1)
+    // - the next release is swallowed. In the tick E+0x68 holds the world's translator, whose +0x1F is 0, so the block
+    // does not run; here it is seen per player, and with "co tickblock replay" run for him after the tick.
+    const bool after = Fighting(E);
+    g_fightLast = after;
+    if (g_fightBefore && !after) {
+        for (int p = 0; p < g_nPlayers; ++p) {
+            uint8_t* o = g_player[p];
+            if (!o || !o[TR_Held]) continue;
+            ++g_n.tickBlocks;
+            if (g_tickBlockReplay) {
+                PairScope pair(o);
+                GameFn<PFN_FightEnd>(kAddrFightEnd)(E, nullptr, 1, 1, 1);
+            }
+            Logger::Info("Coop: cmd - tick %u: the fight ended with player %d's button held - the Tick block 0x004C7633 %s.", T, p,
+                         g_tickBlockReplay ? "replayed for him (co tickblock replay)" : "skipped (the world's translator has +0x1F = 0)");
+            ObsNote(T, "B tickblock player=%d %s", p, g_tickBlockReplay ? "replayed" : "skipped");
+        }
+    }
+    if (g_obs && g_obs->tickDone) g_obs->tickDone(T, E);
+}
+
+// ---- the hooks --------------------------------------------------------------------------------------------------
+uint32_t Route(uint8_t* tr, uint8_t* ev) {
+    // An event the logic sent inside a phase (command, tick, load, PostInitialize; §3.2): to the translator object
+    // that must see it. `tr` is the phase's translator (the pair [0x006C0C4C] / E+0x68).
+    uint8_t* E = Engine();
+    const uint32_t cat = U32(ev, 4), code = U32(ev, 0x0C), arg = cat == 2 ? U32(ev, 0x10) : 0;
+    if (!IsOwn(tr)) NoteLimited(g_n.anomalies, 10, "a %s-phase event (category %u code %u) for translator %p, not one of the objects.",
+                                Context() == Ctx::Tick ? "tick" : "command", cat, code, tr);
+    uint8_t orig[0x18];
+    std::memcpy(orig, ev, sizeof(orig));
+    if (cat == 2 && arg != 0 && HeroArgCode(code) && E && TeamIndexOf(E, arg) >= 0) {
+        // about a hero of the party: in the view of the player who holds him, else of the world
+        const int p = HolderOf(E, arg);
+        uint8_t* h = (p >= 0 && p < g_nPlayers && g_player[p]) ? g_player[p] : g_world;
+        if (h && h != tr) {
+            ++g_n.routed;
+            if (g_exec) ++g_exec->routed;
+            PairScope pair(h);
+            return o_Translator(h, nullptr, ev);
+        }
+        return o_Translator(tr, nullptr, ev);
+    }
+    if (cat == 0 && (code == 28 || code == 29 || code == 46 || code == 39)) {
+        // once with the listeners, then every other translator object and the live one with them hidden: the pointer
+        // lock +0x23, the Reset (46) and the switch +0x17 (39, from a script #107) go together. A Reset writes the
+        // local pointer [0x006C1300] into +0x84 / +0x8C - an object's own pointer stays (§3.2: canonical)
+        uint8_t ptr[16];
+        const bool keep = code == 46 && IsOwn(tr);
+        if (keep) { std::memcpy(ptr, tr + TR_Pointer, 8); std::memcpy(ptr + 8, tr + TR_PointerPrev, 8); }
+        const uint32_t r = o_Translator(tr, nullptr, ev);
+        if (keep) { std::memcpy(tr + TR_Pointer, ptr, 8); std::memcpy(tr + TR_PointerPrev, ptr + 8, 8); }
+        for (uint8_t* o : { g_world, g_player[0], g_player[1], g_player[2], g_player[3], g_live }) {
+            if (!o || o == tr) continue;
+            if (o != g_live && !IsOwn(o)) continue;
+            uint8_t copy[0x20]{};
+            std::memcpy(copy, orig, sizeof(orig));
+            CallHidden(o, copy, code == 46 && o != g_live);
+        }
+        if (code == 39) SyncSwitch(tr);
+        if (g_exec) ++g_exec->routed;
+        ++g_n.routed;
+        return r;
+    }
+    if (cat == 2 && arg == 0 && ZeroArgCode(code)) {
+        // "everyone" from the logic (13, 18, 22, 32, 33 with argument 0): the other translator objects first, with
+        // the listeners hidden (their conditions still see the old selection), then this one with the listeners
+        for (uint8_t* o : { g_world, g_player[0], g_player[1], g_player[2], g_player[3] }) {
+            if (!o || o == tr || !IsOwn(o)) continue;
+            uint8_t copy[0x20]{};
+            std::memcpy(copy, orig, sizeof(orig));
+            CallHidden(o, copy, false);
+        }
+        ++g_n.routed;
+        if (g_exec) ++g_exec->routed;
+        return o_Translator(tr, nullptr, ev);
+    }
+    return o_Translator(tr, nullptr, ev);
+}
+
+uint32_t TakeSimulation(uint8_t* tr, uint8_t* ev, uint32_t cat, uint32_t code, uint32_t param, bool session) {
+    uint8_t* E = Engine();
+    if (!E) return o_Translator(tr, nullptr, ev);
+    if (!session && FromPostInitialize()) {
+        // the level script's PostInitialize (WP-13 makes it a phase): as the game does it
+        NoteLimited(g_n.postInit, 10, "an event from PostInitialize (category %u code %u) - passed through as the game does (WP-13).", cat, code);
+        return o_Translator(tr, nullptr, ev);
+    }
+    CmdEvent c{};
+    c.kind = K_TRANSLATOR;
+    c.cat = static_cast<uint8_t>(cat);
+    c.code = static_cast<uint16_t>(code);
+    c.param = param;
+    if (cat == 2) {
+        const uint32_t a = U32(ev, 0x10);
+        if (a) {
+            if (TeamIndexOf(E, a) < 0) {
+                NoteLimited(g_n.argDrop, 10, "category 2 code %u with an argument that is not a hero of the party (%08X) - not taken.", code, a);
+                return 0;
+            }
+            c.arg = U32(reinterpret_cast<const uint8_t*>(a), 0x0C);
+            c.flags |= F_ARG_ELEMENT;
+        }
+    }
+    if (cat == 1) std::memcpy(c.pointer, ev + 0x10, 8);
+    else std::memcpy(c.pointer, tr + TR_Pointer, 8);
+    std::memcpy(c.camera, E + E_Camera, 8);
+    std::memcpy(&c.zoom, E + E_Zoom, 4);
+    std::memcpy(c.viewport, E + E_Viewport, 8);
+    uint32_t ids[16];
+    const int nSel = ReadSelection(E, ids, 16);
+    c.nSel = static_cast<uint8_t>(U32(E, E_SelCount) > 255 ? 255 : U32(E, E_SelCount));
+    c.selHash = SelectionHash(ids, nSel);
+    bool send = true;
+    if (cat == 1) {
+        if (tr[TR_PointerLock] && (code == 1 || code == 3)) send = false;   // the translator drops them itself
+        if (!E[E_InputOn]) send = false;     // E+0x6C at the time it was taken is the sender's filter (§3.2)
+    }
+    // the live translator keeps its own state now (the swing's trail, the pointer, the modifiers) - nothing reaches
+    // the engine or RHGame. Category 2 does not go there: its translator code writes the simulation itself
+    // (0x0049D680, [pc+0x604] ...); the live one follows the player's translator after the command (AlignLive).
+    uint32_t r = 0;
+    if (cat != 2 && !session) r = CallHidden(tr, ev, false);
+    if (g_injectWorld) std::memcpy(c.world, g_injectXY, 8);
+    else GameFn<PFN_ToWorld>(kAddrScreenToWorld)(E, nullptr, c.world);    // through the mod's hooks (the smooth zoom)
+    c.flags |= F_HAS_WORLD;
+    const float* fl[] = { &c.pointer[0], &c.pointer[1], &c.camera[0], &c.camera[1], &c.zoom, &c.viewport[0], &c.viewport[1],
+                          &c.world[0], &c.world[1] };
+    for (const float* v : fl) {
+        if (!SaneFloat(*v)) {
+            NoteLimited(g_n.anomalies, 10, "category %u code %u: a value that is not finite - not taken.", cat, code);
+            return r;
+        }
+    }
+    if (g_dropLive) { ++g_n.replayDrop; return r; }
+    if (!send) { ++g_n.notSent; return r; }
+    AddOpen(c, 0);
+    return r;
+}
+
+uint32_t TakeSession(uint8_t* tr, uint8_t* ev, uint32_t cat, uint32_t code, uint32_t param) {
+    if (g_dropLive) { ++g_n.replayDrop; return 0; }
+    ++g_n.sessionTaken;
+    if (code == 11) {
+        // the quick save: a session command of the host at tick T+D (WP-13: the session's save)
+        for (int k = 0; k < g_open.n; ++k) if (g_open.item[k].ctl == LockProto::C_SAVE_POINT) return 0;
+        CmdEvent none{};
+        AddOpen(none, LockProto::C_SAVE_POINT);
+        Logger::Info("Coop: cmd - the quick save (category 0 code 11) becomes SAVE_POINT in the frame of tick %u.", g_levelTick + g_delay);
+        return 0;
+    }
+    if (code == 12) {
+        // the quick load: at once, locally; it ends the epoch with a load (-> SYNC, WP-22); here: the queue is dropped
+        ++g_n.loads;
+        const uint32_t r = o_Translator(tr, nullptr, ev);
+        ResetQueue("the quick load (category 0 code 12) ran at once");
+        return r;
+    }
+    return TakeSimulation(tr, ev, cat, code, param, true);     // 41, 42, 44: events of the host's frame
+}
+
+uint32_t TopLevel(uint8_t* tr, uint8_t* ev) {
+    const uint32_t cat = U32(ev, 4), param = U32(ev, 8), code = U32(ev, 0x0C);
+    if (tr != g_live) {
+        NoteLimited(g_n.anomalies, 10, "a top-level event (category %u code %u) for translator %p, not the live one %p - passed through.",
+                    cat, code, tr, g_live);
+        return o_Translator(tr, nullptr, ev);
+    }
+    switch (Classify(cat, code, g_host)) {
+        case Class::Local:
+            ++g_n.local;
+            return o_Translator(tr, nullptr, ev);
+        case Class::Internal: {
+            // a load (28 / 29 from the translator's Serialize, 46 from RHGame's) or PostInitialize at the top level -
+            // as the game does it; 28 / 29 / 46 also reach the translator objects (hidden): the pointer lock and the
+            // Reset go together
+            uint8_t orig[0x18];
+            std::memcpy(orig, ev, sizeof(orig));
+            NoteLimited(g_n.internal, 20, "category %u code %u at the top level (a load or PostInitialize) - passed through.", cat, code);
+            const uint32_t r = o_Translator(tr, nullptr, ev);
+            if (cat == 0 && (code == 28 || code == 29 || code == 46)) {
+                for (uint8_t* o : { g_world, g_player[0], g_player[1], g_player[2], g_player[3] }) {
+                    if (!o) continue;
+                    uint8_t copy[0x20]{};
+                    std::memcpy(copy, orig, sizeof(orig));
+                    CallHidden(o, copy, code == 46);
+                }
+            }
+            return r;
+        }
+        case Class::Block:
+            NoteLimited(g_n.block, 20, "category %u code %u blocked (%s).", cat, code,
+                        (code == 36 || code == 37) ? "the developer console" : (code == 21 ? "the 400 ms tick" : "not the host's"));
+            return 0;
+        case Class::Unknown:
+            NoteLimited(g_n.unknown, 20, "category %u code %u (parameter %X) on no list - dropped.", cat, code, param);
+            return 0;
+        case Class::Session:
+            return TakeSession(tr, ev, cat, code, param);
+        case Class::Simulation:
+            return TakeSimulation(tr, ev, cat, code, param, false);
+    }
+    return 0;
+}
+
+uint32_t __fastcall Hook_Translator(uint8_t* tr, void* edx, uint8_t* ev) {
+    if (!g_ok || !tr || !ev || !OnMainThread()) return o_Translator(tr, edx, ev);
+    const auto ret = reinterpret_cast<uintptr_t>(_ReturnAddress());
+    DepthScope depth;
+    // the translator's own follow-up events (it calls itself) and everything inside a hidden call: as they come
+    if ((ret >= kAddrTranslatorFn && ret < kAddrTranslatorEnd) || g_hideDepth > 0) return o_Translator(tr, edx, ev);
+    if (Context() == Ctx::Live) {
+        if (g_depth == 1) return TopLevel(tr, ev);
+        return o_Translator(tr, edx, ev);      // what a LOCAL event's listeners send while it runs
+    }
+    return Route(tr, ev);
+}
+
+void NoteListener(int which, const uint8_t* ev) {
+    const uint32_t cat = U32(ev, 4), code = U32(ev, 0x0C);
+    if (which == 0) ++g_n.evEngine; else ++g_n.evGame;
+    if (g_exec) {
+        if (which == 0) ++g_exec->engineEvents; else ++g_exec->gameEvents;
+        uint32_t h = g_exec->listenerHash ? g_exec->listenerHash : 2166136261u;
+        const uint32_t v[3] = { static_cast<uint32_t>(which), cat, code };
+        for (uint32_t w : v) for (int b = 0; b < 4; ++b) { h ^= (w >> (8 * b)) & 0xFFu; h *= 16777619u; }
+        g_exec->listenerHash = h;
+    } else if (Context() == Ctx::Live && g_hideDepth == 0 && Classify(cat, code, g_host) == Class::Simulation) {
+        // a simulation code at a listener in the live context: what a LOCAL or internal event sent (or a leak)
+        NoteLimited(g_n.liveSimAtListener, 10, "%s listener got category %u code %u in the live context.", which == 0 ? "the engine's" : "RHGame's", cat, code);
+    }
+}
+
+uint32_t __fastcall Hook_EngineListener(uint8_t* self, void* edx, uint8_t* ev) {
+    if (g_ok && ev && OnMainThread()) NoteListener(0, ev);
+    return o_EngineListener(self, edx, ev);
+}
+
+uint32_t __fastcall Hook_GameListener(uint8_t* self, void* edx, uint8_t* ev) {
+    if (g_ok && ev && OnMainThread()) NoteListener(1, ev);
+    return o_GameListener(self, edx, ev);
+}
+
+// ScreenToWorld (also called by the HD module's hook through the facade point): a command answers its world point
+void OnScreenToWorldPoint(float* out) {
+    if (!out || !g_s2wArmed || !OnMainThread() || Context() != Ctx::Command) return;
+    out[0] = g_s2wWorld[0];
+    out[1] = g_s2wWorld[1];
+    ++g_n.s2w;
+    if (g_exec) ++g_exec->s2w;
+}
+
+uint32_t OnSwingPoint(uint32_t result) {
+    if (!OnMainThread()) return result;
+    ++g_n.swings;
+    if (g_exec && g_exec->nSwing < 8) g_exec->swing[g_exec->nSwing] = result;
+    if (g_exec) ++g_exec->nSwing;
+    NoteLimited(g_noteBudget, 40, "swing recognised -> %u (%s, player %d).", result, ContextName(), ContextPlayer());
+    return result;
+}
+
+void __fastcall Hook_ToWorld(uint8_t* e, void* edx, float* out) {
+    o_ToWorld(e, edx, out);
+    OnScreenToWorldPoint(out);
+}
+
+uint32_t __fastcall Hook_Swing(void* tr, void* edx, void* a, void* b) {
+    return OnSwingPoint(o_Swing(tr, edx, a, b));
+}
+
+uint8_t* MakeTranslator(uint8_t* live) {
+    auto* obj = static_cast<uint8_t*>(GameFn<PFN_New>(kAddrNew)(kTranslatorSize));
+    if (!obj) return nullptr;
+    // zeroed first: the constructor leaves +0x26, +0x2A, +0xA0, +0xA6 ... as the heap had them (WP-30a §1.2)
+    std::memset(obj, 0, kTranslatorSize);
+    GameFn<PFN_TrCtor>(kAddrTrCtor)(obj, nullptr);
+    // the live one's listeners in its order (the engine, then RHGame)
+    uint8_t** b = At<uint8_t**>(live, TR_ListenBegin);
+    uint8_t** e = At<uint8_t**>(live, TR_ListenEnd);
+    for (int i = 0; b && b < e && i < 8; ++b, ++i) GameFn<PFN_AddL>(kAddrAddListener)(obj, nullptr, *b);
+    ++g_n.made;
+    return obj;
+}
+
+void FreeTranslator(uint8_t*& obj) {
+    if (!obj) return;
+    At<uint8_t*>(obj, TR_ListenEnd) = At<uint8_t*>(obj, TR_ListenBegin);   // no listeners left
+    uint8_t* keep = GlobalSlot();
+    GameFn<PFN_TrDelete>(kAddrTrDelete)(obj, nullptr, 1);                    // its destructor zeroes [0x006C0C4C]
+    GlobalSlot() = keep;
+    obj = nullptr;
+    ++g_n.freed;
+}
+
+void ClearQueue() {
+    g_open.n = 0;
+    for (Frame& fr : g_ring) { fr.used = false; fr.n = 0; }
+}
+
+void MakeObjects(uint8_t* game) {
+    uint8_t* live = GlobalSlot();
+    if (!live) {
+        Logger::Warn("Coop: cmd - RHGame %p made without a translator - no co-op commands in this level.", game);
+        return;
+    }
+    g_game = game;
+    g_live = live;
+    g_world = MakeTranslator(live);
+    for (int p = 0; p < g_nPlayers; ++p) g_player[p] = MakeTranslator(live);
+    bool ok = g_world != nullptr;
+    for (int p = 0; p < g_nPlayers; ++p) ok = ok && g_player[p] != nullptr;
+    // the trial of WP-10a: the constructor locks image 0x46's surface through [0x006C11D0] (our DirectDraw) and builds
+    // the swing trail's tables from it - the same tables as the live one's = the lock worked
+    const uint16_t w = *reinterpret_cast<uint16_t*>(live + 0x58);
+    bool sameTables = ok;
+    for (uint8_t* o : { g_world, g_player[0] }) {
+        if (!o) continue;
+        const uint16_t ow = *reinterpret_cast<uint16_t*>(o + 0x58);
+        const auto* lt50 = At<uint8_t*>(live, 0x50); const auto* ot50 = At<uint8_t*>(o, 0x50);
+        const auto* lt54 = At<uint8_t*>(live, 0x54); const auto* ot54 = At<uint8_t*>(o, 0x54);
+        sameTables = sameTables && ow == w && lt50 && ot50 && lt54 && ot54 && std::memcmp(lt50, ot50, size_t(w) * 64) == 0 &&
+                     std::memcmp(lt54, ot54, size_t(w) * 2) == 0;
+    }
+    const int listeners = static_cast<int>(At<uint8_t**>(live, TR_ListenEnd) - At<uint8_t**>(live, TR_ListenBegin));
+    const int ownListeners = g_world ? static_cast<int>(At<uint8_t**>(g_world, TR_ListenEnd) - At<uint8_t**>(g_world, TR_ListenBegin)) : -1;
+    ClearQueue();
+    g_levelTick = 0;
+    g_levelStarted = false;
+    g_worldIn = false;
+    g_seq = 0;
+    g_ok = ok;
+    if (ok) SetLiveTranslator(live);     // LiveTranslator() = the live object for the whole level
+    Logger::Info("Coop: cmd - RHGame %p: translator objects %s - live %p, world %p, player 0 %p; listeners %d (copied %d); the swing "
+                 "trail's tables (image 0x46 through our DirectDraw, width %u) %s.", game, ok ? "made" : "NOT all made", live, g_world,
+                 g_player[0], listeners, ownListeners, w, sameTables ? "equal to the live one's" : "DIFFERENT from the live one's");
+    if (!ok) {
+        FreeTranslator(g_world);
+        for (int p = 0; p < kMaxPlayers; ++p) FreeTranslator(g_player[p]);
+        Logger::Error("Coop: cmd - the translator objects could not be made - commands off in this level.");
+    }
+}
+
+void FreeObjects(uint8_t* game) {
+    if (g_obs && g_obs->levelEnd) g_obs->levelEnd();
+    uint8_t* E = Engine();
+    if (GlobalSlot() != g_live || (E && At<uint8_t*>(E, E_Translator) != g_live)) {
+        Logger::Error("Coop: cmd - at the end of the level the pair [0x006C0C4C] / E+0x68 did not hold the live translator - put back.");
+        SetPair(E, g_live);
+    }
+    SetLiveTranslator(nullptr);
+    g_ok = false;
+    FreeTranslator(g_world);
+    for (int p = 0; p < kMaxPlayers; ++p) FreeTranslator(g_player[p]);
+    ClearQueue();
+    Logger::Info("Coop: cmd - RHGame %p ends: the translator objects released after %u ticks (%u commands executed in all).", game,
+                 g_levelTick, g_n.executed);
+    g_game = nullptr;
+    g_live = nullptr;
+}
+
+void* __fastcall Hook_GameCtor(uint8_t* self, void* edx, uint32_t a, uint32_t b, uint32_t c) {
+    void* r = o_GameCtor(self, edx, a, b, c);
+    if (OnMainThread()) {
+        if (g_ok) FreeObjects(g_game);   // (never seen: a level made before the last one ended)
+        MakeObjects(self);
+    }
+    return r;
+}
+
+void __fastcall Hook_GameDtor(uint8_t* self, void* edx) {
+    if (OnMainThread() && g_ok && self == g_game) FreeObjects(self);
+    o_GameDtor(self, edx);
+}
+
+// The dialog loop 0x0053C390 (Hook_DialogLoop, ui_scale.cpp): opened inside a simulation phase - a conversation of
+// a sequence in the tick or in a command, a text, "Debrief" - its loop is live input and drawing (§3.3): the phase's
+// translator, its context and its world point aside, the live ones in, the depth of the translator calls anew (the
+// loop's keys are top-level events); the other modules put their part aside through AddDialogObserver.
+void OnDialogPoint(void* dlg, bool entering) {
+    if (!OnMainThread()) return;
+    if (entering) {
+        ++g_n.dialogs;
+        const int i = g_dialogDepth++;
+        if (i >= static_cast<int>(sizeof(g_dialog) / sizeof(g_dialog[0]))) return;
+        DialogFrame& f = g_dialog[i];
+        f.depth = g_depth;
+        f.s2wArmed = g_s2wArmed;
+        f.exec = g_exec;
+        f.ctx = Context();
+        f.phase = g_ok && f.ctx != Ctx::Live;
+        f.pair = GlobalSlot();
+        g_depth = 0;
+        g_s2wArmed = false;
+        g_exec = nullptr;
+        if (f.phase) {
+            ++g_n.dialogsInPhase;
+            SetPair(Engine(), g_live);
+            new (f.scope) ContextScope(Ctx::Live);
+            for (int k = 0; k < g_dialogObsCount; ++k) g_dialogObs[k](true, f.ctx);
+            Logger::Info("Coop: cmd - dialog %p opened inside the %s phase (player %d) - its loop runs in the live context.", dlg,
+                         f.ctx == Ctx::Tick ? "tick" : (f.ctx == Ctx::Command ? "command" : "load / PostInitialize"),
+                         ContextPlayer());
+            ObsNote(g_worldIn ? g_levelTick - 1 : g_levelTick, "D dialog-in %s", f.ctx == Ctx::Tick ? "tick" : (f.ctx == Ctx::Command ? "command" : "load"));
+        }
+        return;
+    }
+    if (g_dialogDepth == 0) return;
+    const int i = --g_dialogDepth;
+    if (i >= static_cast<int>(sizeof(g_dialog) / sizeof(g_dialog[0]))) return;
+    DialogFrame& f = g_dialog[i];
+    if (f.phase) {
+        for (int k = g_dialogObsCount - 1; k >= 0; --k) g_dialogObs[k](false, f.ctx);
+        reinterpret_cast<ContextScope*>(f.scope)->~ContextScope();
+        SetPair(Engine(), f.pair);
+        ObsNote(g_worldIn ? g_levelTick - 1 : g_levelTick, "D dialog-out");
+    }
+    g_depth = f.depth;
+    g_s2wArmed = f.s2wArmed;
+    g_exec = f.exec;
+}
+
+} // namespace
+
+const char* ContextName();
+
+// ---- public -----------------------------------------------------------------------------------------------------
+Class Classify(uint32_t cat, uint32_t code, bool host) {
+    if (cat == 1) return (code >= 1 && code <= 3) ? Class::Simulation : Class::Unknown;
+    if (cat == 0) {
+        switch (code) {
+            case 13: case 14: case 15: case 16: case 17: case 18: case 26: case 27: case 39:
+                return Class::Simulation;
+            case 1: case 2: case 3: case 4: case 5: case 6: case 7: case 8: case 9: case 10: case 19: case 20: case 23:
+            case 24: case 35: case 38: case 40: case 45:
+                return Class::Local;
+            case 11: case 12: case 41: case 42: case 44:
+                return host ? Class::Session : Class::Block;
+            case 21: case 36: case 37:
+                return Class::Block;
+            case 28: case 29: case 30: case 31: case 32: case 33: case 34: case 46:
+                return Class::Internal;
+            default:
+                return Class::Unknown;
+        }
+    }
+    if (cat == 2) {
+        switch (code) {
+            case 1: case 3: case 4: case 5: case 9: case 10: case 13: case 14: case 18: case 21: case 22: case 35: case 36:
+            case 37: case 38: case 39:
+                return Class::Simulation;
+            case 41: case 42:
+                return Class::Local;
+            case 2: case 6: case 7: case 8: case 11: case 12: case 15: case 16: case 17: case 19: case 20: case 23: case 25:
+            case 26: case 27: case 28: case 29: case 30: case 31: case 32: case 33: case 40:
+                return Class::Internal;
+            default:
+                return Class::Unknown;
+        }
+    }
+    return Class::Unknown;
+}
+
+const char* ClassName(Class c) {
+    switch (c) {
+        case Class::Local:      return "LOCAL";
+        case Class::Simulation: return "SIMULATION";
+        case Class::Session:    return "SESSION";
+        case Class::Block:      return "BLOCK";
+        case Class::Internal:   return "INTERNAL";
+        case Class::Unknown:    return "UNKNOWN";
+    }
+    return "?";
+}
+
+const char* ContextName() {
+    switch (Context()) {
+        case Ctx::Live:     return "Live";
+        case Ctx::Command:  return "Command";
+        case Ctx::Tick:     return "Tick";
+        case Ctx::Load:     return "Load";
+        case Ctx::PostInit: return "PostInit";
+    }
+    return "?";
+}
+
+void SetObserver(const Observer* obs) { g_obs = obs; }
+void SetFeed(FeedFn fn) { g_feed = fn; }
+void SetLiveInputDropped(bool on) { g_dropLive = on; }
+
+void ResetQueue(const char* why) {
+    int n = g_open.n;
+    for (const Frame& fr : g_ring) if (fr.used) n += fr.n;
+    ClearQueue();
+    if (n) Logger::Info("Coop: cmd - %d queued command(s) dropped: %s.", n, why ? why : "-");
+}
+
+bool LevelActive() { return g_ok; }
+uint32_t LevelTick() { return g_levelTick; }
+int Delay() { return g_delay; }
+int LocalPlayer() { return 0; }
+uint8_t* LiveObject() { return g_ok ? g_live : nullptr; }
+uint8_t* WorldObject() { return g_ok ? g_world : nullptr; }
+uint8_t* PlayerObject(int p) { return (g_ok && p >= 0 && p < kMaxPlayers) ? g_player[p] : nullptr; }
+bool Fighting() { return g_fightLast; }
+
+void Describe(char* out, size_t size) {
+    int queued = 0;
+    for (const Frame& fr : g_ring) if (fr.used) queued += fr.n;
+    std::snprintf(out, size,
+                  "objects=%d live=%08X world=%08X p0=%08X levelTick=%u D=%d open=%d queued=%d captured=%u merged=%u notSent=%u "
+                  "local=%u internal=%u block=%u unknown=%u argDrop=%u postInit=%u replayDrop=%u session=%u saves=%u loads=%u "
+                  "executed=%u skipped=%u routed=%u hidden=%u injected=%u evEngine=%u evGame=%u liveSimAtListener=%u swings=%u "
+                  "s2w=%u dialogs=%u inPhase=%u tickBlocks=%u(%s) fight=%d anomalies=%u made=%u freed=%u",
+                  g_ok ? 1 : 0, static_cast<unsigned>(reinterpret_cast<uintptr_t>(g_live)),
+                  static_cast<unsigned>(reinterpret_cast<uintptr_t>(g_world)), static_cast<unsigned>(reinterpret_cast<uintptr_t>(g_player[0])),
+                  g_levelTick, g_delay, g_open.n, queued, g_n.captured, g_n.merged, g_n.notSent, g_n.local, g_n.internal, g_n.block,
+                  g_n.unknown, g_n.argDrop, g_n.postInit, g_n.replayDrop, g_n.sessionTaken, g_n.saves, g_n.loads, g_n.executed,
+                  g_n.skipped, g_n.routed, g_n.hidden, g_n.injected, g_n.evEngine, g_n.evGame, g_n.liveSimAtListener, g_n.swings,
+                  g_n.s2w, g_n.dialogs, g_n.dialogsInPhase, g_n.tickBlocks, g_tickBlockReplay ? "replay" : "skip", g_fightLast ? 1 : 0,
+                  g_n.anomalies, g_n.made, g_n.freed);
+}
+
+void DescribeTranslators(char* out, size_t size) {
+    // harness thread: guarded reads
+    size_t pos = 0;
+    out[0] = 0;
+    const struct { const char* name; uint8_t* obj; } list[] = { { "live", g_live }, { "world", g_world }, { "p0", g_player[0] } };
+    pos += static_cast<size_t>(std::snprintf(out, size, "ok"));
+    for (const auto& l : list) {
+        uint8_t b[kTranslatorSize];
+        if (!l.obj || !ReadMem(reinterpret_cast<uintptr_t>(l.obj), b, sizeof(b))) {
+            pos += static_cast<size_t>(std::snprintf(out + pos, size > pos ? size - pos : 0, " %s=-", l.name));
+            continue;
+        }
+        float ptr[2];
+        std::memcpy(ptr, b + TR_Pointer, 8);
+        const int listeners = static_cast<int>((U32(b, TR_ListenEnd) - U32(b, TR_ListenBegin)) / 4);
+        pos += static_cast<size_t>(std::snprintf(out + pos, size > pos ? size - pos : 0,
+                                                 " %s=%08X[mods=%02X%02X%02X sw17=%u held=%u lock=%u special=%u/%u arg26=%u mode=%u "
+                                                 "modeClick=%u swallow=%u ptr=%.0f,%.0f listeners=%d]",
+                                                 l.name, static_cast<unsigned>(reinterpret_cast<uintptr_t>(l.obj)), b[0x14], b[0x15], b[0x16],
+                                                 b[0x17], b[0x1F], b[0x23], b[0x20], b[0x21], static_cast<unsigned>(U32(b, 0x26) & 0xFFFF),
+                                                 static_cast<unsigned>(U32(b, 0xA2) & 0xFFFF), static_cast<unsigned>(U32(b, 0xA4) & 0xFFFF),
+                                                 b[0xAA], ptr[0], ptr[1], listeners));
+        if (pos >= size) break;
+    }
+}
+
+bool InjectLive(uint32_t cat, uint32_t code, uint32_t param, uint32_t arg, const float* pos, const float* world) {
+    if (!g_ok || !OnMainThread() || g_depth != 0 || g_hideDepth != 0 || Context() != Ctx::Live) return false;
+    uint8_t* tr = GlobalSlot();
+    if (!tr || tr != g_live) return false;
+    alignas(8) uint8_t ev[0x20];
+    if (!BuildEvent(ev, cat, code, param, arg, pos)) return false;
+    g_injectWorld = world != nullptr;
+    if (world) std::memcpy(g_injectXY, world, 8);
+    ++g_n.injected;
+    GameFn<PFN_Translator>(kAddrTranslatorFn)(tr, nullptr, ev);   // through the hook: taken as live input
+    g_injectWorld = false;
+    return true;
+}
+
+int TeamSize() {
+    uint8_t* E = Engine();
+    return (g_ok && E) ? TeamCount(E) : 0;
+}
+
+uint32_t TeamHero(int index) {
+    uint8_t* E = Engine();
+    if (!g_ok || !E || index < 0 || index >= TeamCount(E)) return 0;
+    return At<uint32_t*>(E, E_TeamBegin)[index];
+}
+
+uint32_t ElementId(uint32_t element) {
+    uint32_t id = 0;
+    return (element && ReadMem(element + 0x0C, &id, 4)) ? id : 0;
+}
+
+bool HeroPosition(uint32_t hero, float* xy) {
+    uint32_t s = 0;
+    return hero && ReadMem(hero + 0x50, &s, 4) && s && ReadMem(s + 0x24, xy, 8);
+}
+
+bool SetCamera(float x, float y) {
+    uint8_t* E = Engine();
+    if (!g_ok || !E || !OnMainThread()) return false;
+    float view[2], map[2], zoom;
+    std::memcpy(view, E + E_Viewport, 8);
+    std::memcpy(map, E + E_Map, 8);
+    std::memcpy(&zoom, E + E_Zoom, 4);
+    if (!(zoom > 0.01f)) return false;
+    float maxX = map[0] - view[0] / zoom, maxY = map[1] - view[1] / zoom;
+    if (maxX < 0.0f) maxX = 0.0f;
+    if (maxY < 0.0f) maxY = 0.0f;
+    const float xy[2] = { x < 0.0f ? 0.0f : (x > maxX ? maxX : x), y < 0.0f ? 0.0f : (y > maxY ? maxY : y) };
+    GameFn<PFN_SetCamera>(kAddrSetCamera)(E, nullptr, xy);
+    return true;
+}
+
+void SetTickBlockReplay(bool on) { g_tickBlockReplay = on; }
+bool TickBlockReplay() { return g_tickBlockReplay; }
+
+bool AddDialogObserver(DialogFn fn) {
+    if (!fn || g_dialogObsCount >= static_cast<int>(sizeof(g_dialogObs) / sizeof(g_dialogObs[0]))) return false;
+    g_dialogObs[g_dialogObsCount++] = fn;
+    return true;
+}
+
+bool Install() {
+    if (g_installed) return true;
+    const Settings& cfg = Config();
+    g_host = cfg.host;
+    g_delay = cfg.inputDelay < 1 ? 1 : (cfg.inputDelay > LockProto::kMaxDelay ? LockProto::kMaxDelay : cfg.inputDelay);
+    // the five that make the command path: all or none
+    const bool tr = HookGame(kAddrTranslatorFn, kPrologTranslator, sizeof(kPrologTranslator), reinterpret_cast<void*>(&Hook_Translator),
+                             reinterpret_cast<void**>(&o_Translator), "Translator::HandleEvent", "coop_cmd");
+    const bool el = tr && HookGame(kAddrEngineListener, kPrologEngineL, sizeof(kPrologEngineL), reinterpret_cast<void*>(&Hook_EngineListener),
+                                   reinterpret_cast<void**>(&o_EngineListener), "RHEngine listener", "coop_cmd");
+    const bool gl = el && HookGame(kAddrGameListener, kPrologGameL, sizeof(kPrologGameL), reinterpret_cast<void*>(&Hook_GameListener),
+                                   reinterpret_cast<void**>(&o_GameListener), "RHGame listener", "coop_cmd");
+    const bool gc = gl && HookGame(kAddrGameCtor, kPrologGameCtor, sizeof(kPrologGameCtor), reinterpret_cast<void*>(&Hook_GameCtor),
+                                   reinterpret_cast<void**>(&o_GameCtor), "RHGame::RHGame", "coop_cmd");
+    const bool gd = gc && HookGame(kAddrGameDtor, kPrologGameDtor, sizeof(kPrologGameDtor), reinterpret_cast<void*>(&Hook_GameDtor),
+                                   reinterpret_cast<void**>(&o_GameDtor), "RHGame::~RHGame", "coop_cmd");
+    if (!gd) {
+        if (gc) UnhookGame(kAddrGameCtor, "RHGame::RHGame");
+        if (gl) UnhookGame(kAddrGameListener, "RHGame listener");
+        if (el) UnhookGame(kAddrEngineListener, "RHEngine listener");
+        if (tr) UnhookGame(kAddrTranslatorFn, "Translator::HandleEvent");
+        Logger::Error("Coop: cmd - the command path could not be hooked - co-op commands OFF (the game's input as without co-op).");
+        return false;
+    }
+    // ScreenToWorld and the swing recognition: the HD module's hooks call the facade points; where nobody hooked
+    // them (width < 2048: the mirrors' 1280x720) own hooks (the probe's rule: a jmp 0xE9 = somebody's hook)
+    const char* toWorld = "none";
+    if (*reinterpret_cast<const uint8_t*>(kAddrScreenToWorld) == 0xE9) {
+        if (ClaimScreenToWorld(&OnScreenToWorldPoint, "coop_cmd")) toWorld = "the facade point (view_zoom)";
+    } else if (HookGame(kAddrScreenToWorld, kPrologToWorld, sizeof(kPrologToWorld), reinterpret_cast<void*>(&Hook_ToWorld),
+                        reinterpret_cast<void**>(&o_ToWorld), "ScreenToWorld", "coop_cmd")) {
+        toWorld = "own hook";
+    }
+    const char* swing = "none";
+    if (*reinterpret_cast<const uint8_t*>(kAddrSwing) == 0xE9) {
+        if (ClaimSwingRecognised(&OnSwingPoint, "coop_cmd")) swing = "the facade point (ui_scale)";
+    } else if (HookGame(kAddrSwing, kPrologSwing, sizeof(kPrologSwing), reinterpret_cast<void*>(&Hook_Swing),
+                        reinterpret_cast<void**>(&o_Swing), "swing recognition", "coop_cmd")) {
+        swing = "own hook";
+    }
+    ClaimDialog(&OnDialogPoint, "coop_cmd");
+    Tick::AddStage(Tick::kCommands, "cmd: commands of T (frame T+D closed), world translator in", &StageCommands, nullptr);
+    Tick::AddStage(990, "cmd: live translator back, the Tick block seen", nullptr, &StageTickEnd);
+    g_installed = true;
+    Logger::Info("Coop: cmd - installed: D=%d ticks, role %s, ScreenToWorld via %s, swing via %s; the translator objects come with "
+                 "each RHGame.", g_delay, g_host ? "host" : "join", toWorld, swing);
+    Test::Install();
+    return true;
+}
+
+} // namespace Coop::Cmd
+#endif

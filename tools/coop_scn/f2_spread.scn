@@ -1,0 +1,34 @@
+# f2_spread.scn - fixture F2 (Nottingham at night, four heroes together at world ~980,3310; docs\coop\WP-01b.md).
+# The start of the N3 recording of docs\COOP_PLAN.md A1.2 (j): three heroes sent in different directions within a
+# second, each chosen by his key, the targets as offsets (world pixels) from the hero - nothing here is a screen
+# position, so the file plays in 1280x720 and in 2560x1440 alike. The heroes stand ~200 px above the map's bottom
+# edge: a target below them would lie under the interface strip, so every target is level with them or above.
+#   tools\coop_lab.ps1 -Run -Names A -Fixture F2 -Scenario f2_spread -Mode rec -Session n3 -Ticks 1600
+at 15
+note start
+hero 1
+hclick -110 -50
+hero 2
+hclick 130 -30
+hero 3
+hclick -20 -140
+note three sent
+wait 4000
+note after 4 s
+heroes
+note all selected
+nohero
+cam up 700
+note camera moved away
+hero 4
+hero 4
+note hero 4 twice (the camera jumps to him)
+hclick 70 -90
+wait 3000
+note hero 4 walked
+heroes
+hclick 0 -60
+wait 4000
+note all four sent together
+at 1200
+note end of the scenario

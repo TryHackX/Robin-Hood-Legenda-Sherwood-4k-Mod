@@ -23,14 +23,53 @@
 #                                            PASS / FAIL / DEFERRED (too slow to tell) and a result file in tools\out\coop\lab
 #   -BadCwdTest [-Names A]                   proof of the DLL's guard: start with a wrong working directory (an empty folder
 #                                            inside coopmirror\) - the instance must end itself with a log line
+#
+# Second part (docs\coop\WP-01b.md):
+#   -MakeFixture -Fixture F2 -From coopmirror\A\DATA\Savegame [-CampaignFrom coopmirror\A\Campaign.bck] [-Note "text"]
+#                                            a fixture from a state made in a mirror; only Profiles and Profile_NNN\ are
+#                                            taken; Campaign.bck (the game rewrites it at every load) is kept beside them
+#                                            and put back by -ResetSaves
+#   -AddCampaign -Fixture F1 -CampaignFrom coopmirror\A\Campaign.bck [-Note "text"]
+#                                            an existing fixture without Campaign.bck gets one (from a mirror only)
+#   -Run -Names A [-Busy B] [-Fixture F1] [-Scenario name] [-Mode rec|play|none] -Session s [-Tag play] [-Ticks N]
+#        [-RecFrom A] [-Camera "x y"] [-Isolate 64] [-DumpEvery 50] [-Keep] [-NoReset]
+#                                            one run of the probe (src\coop_probe.h) in the instances -Names: saves from
+#                                            the fixture, start, arm "coop rec|play" in the main menu, load the Continue
+#                                            point, measure the tempo, play the scenario tools\coop_scn\<name>.scn, wait
+#                                            for N session ticks, stop. -Busy: instances that only play the mission
+#                                            meanwhile. -RecFrom: replay the recording made in that instance. Hash files:
+#                                            coopmirror\<n>\tools\out\harness\coop_<s>_<tag>_hash.txt (+ _run.txt)
+#   -Verdict -Session s [-Names A,B] [-Tags rec,play] [-MinTicks 1500] [-Fields all,humans,..] [-Strict]
+#                                            per-tick comparison of two runs through tools\coop_compare.py: one name =
+#                                            both runs in that instance's folder, two names = two folders; one tag = the
+#                                            same in both. Last line: PASS | FAIL tick N | FAIL only K of N ticks |
+#                                            DEFERRED (too few ticks AND the tempo was below -MinTickRate). A tick whose
+#                                            state hash differs ONLY by the drawn-frame selection fade (proven by the
+#                                            element dumps of that tick in both runs: -DumpEvery 1) counts as equal and
+#                                            is named in the verdict ("PASS (K ticks differ only in ...)"); -Strict: not
+#   -Tempo [-Names A,B] [-Seconds 20]        ticks per second of each instance alone and of all together; OK | SLOW
+#   -Mutual -Session s [-Names A,B] [-Scenario name] [-Ticks 1600]
+#                                            A0.3: record in the first instance alone, replay it alone (control), replay
+#                                            it while the second plays the mission; three verdicts (rec-solo, rec-busy,
+#                                            solo-busy), element dumps every tick unless -DumpEvery is given
+#   -PriorityTest [-Names A,B]               A0.3: a stand-in "player's Game.exe" (a window outside the screen) started
+#                                            AFTER the instances must end each of them within 5 s (exit code 5)
+#   -UserFiles -Out file [-Against file]     SHA-256 of the player's DATA\Savegame, DATA\Configuration, Campaign.bck,
+#                                            SherwoodFix.ini / .log and winmm.dll (read only) -> file; -Against: compare
 # Drive a running instance:  tools\hctl.ps1 -Root coopmirror\A -Cmd "stat"
 param(
     [switch]$MakeFixture, [switch]$Setup, [switch]$ResetSaves, [switch]$Deploy, [switch]$Start, [switch]$Stop,
     [switch]$Status, [switch]$Smoke, [switch]$BadCwdTest,
+    [switch]$Run, [switch]$Verdict, [switch]$Tempo, [switch]$Mutual, [switch]$PriorityTest, [switch]$UserFiles, [switch]$AddCampaign,
     [string]$Names = 'A,B', [string]$Fixture = 'F1', [string]$From = '', [int]$Ticks = 500,
     [string]$Dll = '', [string]$Ini = '', [switch]$HdRoot, [switch]$NoPresent, [switch]$Keep, [switch]$NoReset,
-    [double]$MinTickRate = 15
+    [double]$MinTickRate = 15,
+    [string]$Scenario = '', [ValidateSet('rec', 'play', 'none')][string]$Mode = 'none', [string]$Session = '',
+    [string]$Tag = 'play', [string]$Tags = '', [string]$Busy = '', [string]$RecFrom = '', [string]$Camera = '',
+    [int]$Isolate = 64, [int]$DumpEvery = 50, [int]$MinTicks = 1500, [string]$Fields = '', [int]$Seconds = 20,
+    [string]$Note = '', [string]$CampaignFrom = '', [string]$Out = '', [string]$Against = '', [switch]$Strict
 )
+$dumpEveryGiven = $PSBoundParameters.ContainsKey('DumpEvery')
 
 $ErrorActionPreference = 'Stop'
 $project    = Split-Path -Parent $PSScriptRoot
@@ -49,7 +88,13 @@ $dataFiles = @('robinhood.bks', 'robinhood.dic', 'SaveGame.exe')
 $langDirs  = @('1045\Data')
 # the Continue point in Lincoln the probe of 2026-11-19 played (docs\COOP_PROBE.md): the copy of the saves made right
 # before its first session (tools\out\harness\coop_explore1_* of 00:25)
-$fixtureSources = @{ 'F1' = 'backups\savegame_before_test_2026-11-19_001950' }
+# F3: the camp of Sherwood as a Continue point (made 2026-11-17 with the test command "win"; docs\coop\WP-01b.md).
+# F2 (a mission with three heroes) is made in a mirror and has no source in backups\.
+$fixtureSources = @{ 'F1' = 'backups\savegame_before_test_2026-11-19_001950'; 'F3' = 'backups\savegame_camp_test_2026-11-17' }
+$scnDir     = Join-Path $project 'tools\coop_scn'
+$compare    = Join-Path $PSScriptRoot 'coop_compare.py'
+$dummyGame  = Join-Path $project 'tools\out\coop\wp01a\dummy\Game.exe'
+$nominalTickRate = 25.0      # RHGame::Run: one engine tick per 40 ms
 
 Add-Type -TypeDefinition @'
 using System;
@@ -244,16 +289,53 @@ function New-Fixture([string]$fixture, [string]$source) {
     New-Item -ItemType Directory -Force $dst | Out-Null
     Assert-NoLinks $fx
     $srcFull = (Resolve-Path -LiteralPath $src).Path.TrimEnd('\')
-    $lines = @("fixture $fixture", "source: $srcFull", "made: $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')", '')
+    $lines = @("fixture $fixture", "source: $srcFull", "made: $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')")
+    if ($Note) { $lines += "note: $Note" }
+    $lines += ''
+    $head = $lines.Count
+    # what the game reads: the file Profiles and the folders Profile_NNN (their files, no subfolders). Anything else in
+    # the source (e.g. the variants kept beside the camp state in backups\) is named in the note and left out.
+    $skipped = @()
     foreach ($f in @(Get-ChildItem -LiteralPath $srcFull -Recurse -File -Force | Sort-Object FullName)) {
         $rel = $f.FullName.Substring($srcFull.Length + 1)
+        if ($rel -notmatch '^(Profiles|Profile_\d+\\[^\\]+)$') { $skipped += $rel; continue }
         $to = Assert-Inside (Join-Path $dst $rel)
         New-Item -ItemType Directory -Force (Split-Path -Parent $to) | Out-Null
         Copy-Item -LiteralPath $f.FullName -Destination $to
         $lines += ('{0}  {1,9}  {2:yyyy-MM-dd HH:mm:ss}  {3}' -f (Get-FileHash -LiteralPath $to -Algorithm SHA256).Hash, $f.Length, $f.LastWriteTime, $rel)
     }
+    $count = $lines.Count - $head
+    if ($CampaignFrom) {
+        $camp = if ([IO.Path]::IsPathRooted($CampaignFrom)) { $CampaignFrom } else { Join-Path $project $CampaignFrom }
+        if (-not (Test-Path -LiteralPath $camp -PathType Leaf)) { throw "fixture ${fixture}: no file $camp" }
+        $to = Assert-Inside (Join-Path $fx 'Campaign.bck')
+        Copy-Item -LiteralPath $camp -Destination $to
+        $ci = Get-Item -LiteralPath $to
+        $lines += ('{0}  {1,9}  {2:yyyy-MM-dd HH:mm:ss}  {3}' -f (Get-FileHash -LiteralPath $to -Algorithm SHA256).Hash, $ci.Length, $ci.LastWriteTime, '..\Campaign.bck (the mirror''s root)')
+    }
+    if ($skipped.Count) { $lines += ''; $lines += "not copied ($($skipped.Count)): $($skipped -join ', ')" }
     Set-Content -LiteralPath (Join-Path $fx 'fixture.txt') -Value $lines -Encoding ascii
-    Write-Output "fixture ${fixture}: $($lines.Count - 4) files from $srcFull -> $dst"
+    Write-Output "fixture ${fixture}: $count files from $srcFull -> $dst$(if ($CampaignFrom) { ' + Campaign.bck' })$(if ($skipped.Count) { "; $($skipped.Count) files not copied" })"
+}
+# -AddCampaign: give an existing fixture its Campaign.bck (only when it has none; a line is added to fixture.txt).
+# The game reads Campaign.bck when it loads a Continue point and writes it anew right after; a fixture with its own
+# copy makes the mirror's file the same before every run in every mirror.
+function Add-FixtureCampaign([string]$fixture, [string]$source) {
+    $fx = Assert-Inside (Join-Path $mirrorRoot "fixtures\$fixture")
+    if (-not (Test-Path -LiteralPath (Join-Path $fx 'Savegame\Profiles'))) { throw "no fixture $fixture" }
+    $to = Assert-Inside (Join-Path $fx 'Campaign.bck')
+    if (Test-Path -LiteralPath $to) { throw "fixture $fixture has a Campaign.bck already - a fixture is never overwritten" }
+    if (-not $source) { throw '-AddCampaign needs -CampaignFrom <file>' }
+    $src = if ([IO.Path]::IsPathRooted($source)) { $source } else { Join-Path $project $source }
+    $srcFull = [IO.Path]::GetFullPath($src)
+    if (-not $srcFull.StartsWith($mirrorRoot + '\', [StringComparison]::OrdinalIgnoreCase)) { throw "REFUSED: the Campaign.bck must come from a mirror ($srcFull), not from the player's folder" }
+    Assert-NoLinks $fx
+    Copy-Item -LiteralPath $srcFull -Destination $to
+    $ci = Get-Item -LiteralPath $to
+    $line = ('{0}  {1,9}  {2:yyyy-MM-dd HH:mm:ss}  {3}' -f (Get-FileHash -LiteralPath $to -Algorithm SHA256).Hash, $ci.Length, $ci.LastWriteTime, '..\Campaign.bck (the mirror''s root)')
+    $note = "added $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss'): Campaign.bck from $srcFull$(if ($Note) { " - $Note" })"
+    Add-Content -LiteralPath (Join-Path $fx 'fixture.txt') -Value @('', $note, $line) -Encoding ascii
+    Write-Output "fixture ${fixture}: $note"
 }
 function Reset-Saves([string]$name, [string]$fixture) {
     $src = Join-Path $mirrorRoot "fixtures\$fixture\Savegame"
@@ -273,8 +355,17 @@ function Reset-Saves([string]$name, [string]$fixture) {
         Copy-Item -LiteralPath $f.FullName -Destination $to
         $n++
     }
-    # the game's Campaign.bck belongs to the state too: written anew when a mission starts, read when a game is saved
-    return "saves of $name = fixture $fixture ($n files)"
+    # the game's Campaign.bck belongs to the state too: written anew when a mission starts, read when a game is saved.
+    # A fixture that has one (coopmirror\fixtures\<F>\Campaign.bck) puts it back into the mirror's root.
+    $camp = Join-Path $mirrorRoot "fixtures\$fixture\Campaign.bck"
+    $withCamp = ''
+    if (Test-Path -LiteralPath $camp -PathType Leaf) {
+        $to = Assert-Inside (Join-Path (Get-MirrorDir $name) 'Campaign.bck')
+        if (Test-IsLink $to) { throw "REFUSED: $to is a link" }
+        Copy-Item -LiteralPath $camp -Destination $to -Force
+        $withCamp = ' + Campaign.bck'
+    }
+    return "saves of $name = fixture $fixture ($n files$withCamp)"
 }
 
 # ---------------------------------------------------------------- setup, deploy
@@ -411,6 +502,12 @@ function Stop-Instance([string]$name) {
 # ---------------------------------------------------------------- smoke
 # From a fresh start to the running mission of the fixture's Continue point. Returns '' or what went wrong.
 function Enter-Mission([string]$name) {
+    $err = Wait-MainMenu $name
+    if ($err) { return $err }
+    return (Enter-FromMenu $name)
+}
+# From a fresh start to the main menu (a probe session is armed there: "coop rec" starts at the level's first tick).
+function Wait-MainMenu([string]$name) {
     $st = ''
     foreach ($i in 1..60) { Start-Sleep -Milliseconds 500; $st = Send-Lab $name 'stat' 3000; if ($st -match '^ok') { break } }
     if ($st -notmatch '^ok') { return "no answer from the game ($st)" }
@@ -435,6 +532,12 @@ function Enter-Mission([string]$name) {
     }
     $st = Send-Lab $name 'stat' 5000
     if ($st -notmatch 'internal=(\d+)x(\d+)' -or $st -match 'internal=640x480') { return "the main menu was not reached: $st" }
+    return ''
+}
+# From the main menu to the running state of the fixture's Continue point (a mission or the camp).
+function Enter-FromMenu([string]$name) {
+    $st = Send-Lab $name 'stat' 5000
+    if ($st -notmatch 'internal=(\d+)x(\d+)' -or $st -match 'internal=640x480') { return "not in the main menu: $st" }
     $w = [int]$matches[1]; $h = [int]$matches[2]
     # main menu (art centred on the frame): "Graj!" is 234 px right of and 27 px above the centre
     $mv = Send-Lab $name ("moveto {0} {1}" -f ([int]($w / 2) + 234), ([int]($h / 2) - 27))
@@ -569,9 +672,677 @@ function Invoke-Smoke {
     Write-Output "VERDICT: $verdict   ($resultFile)"
 }
 
+# ================================================================ second part (docs\coop\WP-01b.md)
+function Get-ListOf([string]$text) { return @($text -split '[,; ]+' | Where-Object { $_ }) }
+function Get-HarnessDir([string]$name) { return (Join-Path (Get-MirrorDir $name) 'tools\out\harness') }
+function Format-Num([double]$v, [int]$digits = 1) { return $v.ToString("F$digits", [Globalization.CultureInfo]::InvariantCulture) }
+
+# ---------------------------------------------------------------- tempo
+# Engine ticks per second of several instances over the same span of time (-1 = no answer).
+function Measure-TickRate([string[]]$list, [double]$seconds) {
+    $first = @{}; $rates = @{}
+    foreach ($n in $list) { $t = Get-Tick $n; $first[$n] = @{ Tick = $t; Sw = [Diagnostics.Stopwatch]::StartNew() } }
+    Start-Sleep -Milliseconds ([int]($seconds * 1000))
+    foreach ($n in $list) {
+        $t = Get-Tick $n
+        $span = $first[$n].Sw.Elapsed.TotalSeconds
+        $rates[$n] = if ($t -ge 0 -and $first[$n].Tick -ge 0 -and $span -gt 0) { ($t - $first[$n].Tick) / $span } else { -1.0 }
+    }
+    return $rates
+}
+# The last "Perf(5s)" line of an instance's log: what one tick costs (Work) - the tempo's reason when it is low.
+function Get-LastPerf([string]$name) {
+    $hit = @(Read-MirrorLog $name | Where-Object { $_ -match 'Perf\(5s\): (Tick=\S+ Work=\S+ \(max \d+\))' } | Select-Object -Last 1)
+    if ($hit.Count -and $hit[0] -match 'Perf\(5s\): (Tick=\S+ Work=\S+ \(max \d+\))') { return $matches[1] }
+    return ''
+}
+
+function Invoke-Tempo {
+    $names = @(Get-NameList)
+    New-Item -ItemType Directory -Force $labOut | Out-Null
+    $stamp = Get-Date -Format 'yyyyMMdd_HHmmss'
+    $report = New-Object System.Collections.Generic.List[string]
+    $report.Add("coop_lab tempo ${stamp}: instances $($names -join ', '), fixture $Fixture, $Seconds s per measurement, threshold $MinTickRate ticks/s (nominal $nominalTickRate)")
+    $started = @(); $worst = 1e9; $bad = @()
+    try {
+        foreach ($n in $names) { if (-not $NoReset) { $report.Add((Reset-Saves $n $Fixture)) } }
+        $note = {
+            param($label, $rates)
+            foreach ($n in @($rates.Keys | Sort-Object)) {
+                $r = $rates[$n]
+                $line = 'TEMPO {0} {1}: {2} ticks/s   [{3}]' -f $n, $label, (Format-Num $r), (Get-LastPerf $n)
+                $report.Add($line)
+                if ($r -lt $script:worstRate) { $script:worstRate = $r }
+            }
+        }
+        $script:worstRate = 1e9
+        $first = $names[0]
+        $p = Start-Instance $first; $started += $first
+        $err = Enter-Mission $first
+        if ($err) { throw "${first}: $err" }
+        Start-Sleep -Seconds 3
+        & $note 'alone' (Measure-TickRate @($first) $Seconds)
+        if ($names.Count -gt 1) {
+            foreach ($n in @($names | Select-Object -Skip 1)) {
+                $p = Start-Instance $n; $started += $n
+                $err = Enter-Mission $n
+                if ($err) { throw "${n}: $err" }
+            }
+            Start-Sleep -Seconds 3
+            & $note "with $($names.Count) instances" (Measure-TickRate $names $Seconds)
+            $lastName = $names[-1]
+            foreach ($n in @($names | Where-Object { $_ -ne $lastName })) { $report.Add((Stop-Instance $n)); $started = @($started | Where-Object { $_ -ne $n }) }
+            Start-Sleep -Seconds 3
+            & $note 'alone' (Measure-TickRate @($lastName) $Seconds)
+        }
+        $worst = $script:worstRate
+    } catch {
+        $report.Add("ERROR: $($_.Exception.Message)")
+        $bad += $_.Exception.Message
+    } finally {
+        foreach ($n in $started) { $report.Add((Stop-Instance $n)) }
+    }
+    $verdict = if ($bad.Count) { 'ERROR' } elseif ($worst -lt $MinTickRate) { "SLOW (lowest $(Format-Num $worst) ticks/s, threshold $MinTickRate) - test verdicts on this machine now would be DEFERRED" } else { "OK (lowest $(Format-Num $worst) ticks/s, threshold $MinTickRate)" }
+    $report.Add("TEMPO: $verdict")
+    $file = Join-Path $labOut "tempo_$stamp.txt"
+    Set-Content -LiteralPath $file -Value $report -Encoding utf8
+    foreach ($l in @($report | Where-Object { $_ -match '^(TEMPO|ERROR)' })) { Write-Output $l }
+    Write-Output "  ($file)"
+    if ($bad.Count) { $script:exitCode = 1 } elseif ($worst -lt $MinTickRate) { $script:exitCode = 3 }
+}
+
+# ---------------------------------------------------------------- scenarios: tools\coop_scn\<name>.scn
+# Nothing in a scenario is a screen position. World points are turned into the pointer position from the camera, the
+# zoom and the frame size of THIS instance ("stat"), so one file plays in 1280x720 and in 2560x1440 alike; heroes are
+# chosen by their keys (read from the game's key table). Lines ('#' starts a comment):
+#   at N                  wait until tick N of the probe session (-Mode none: N engine ticks after the scenario's start)
+#   wait MS               sleep
+#   hero N | heroes | nohero        the key of hero N (1..5) / "all heroes" / "no hero"
+#   cam left|right|up|down MS       an arrow key held for MS (the camera)
+#   camto WX WY           arrow keys until the world point is well inside the view (feedback from "stat")
+#   wclick WX WY [R]      click (R: right button) at a world point - the camera is brought there first if needed
+#   hclick DX DY [R]      the same, at an offset (world pixels) from the first selected hero
+#   wstroke WX WY DX DY   a sword stroke: button down at the world point, the pointer moved by DX,DY world pixels, up
+#   hstroke OX OY DX DY   the same, starting at an offset from the first selected hero
+#   note TEXT             a line in the run's report with the tick, the view and the selected hero's position
+#   anything else         a command of the test harness as it is (key 0x39, hold 0x2A, release 0x2A, coop camera X Y ...)
+$enginePtrAddr = 0x006C0FA8      # RHEngine* of the running level (src\test_harness.cpp)
+$keyTableAddr  = 0x006C0B54      # the keyboard object; its key codes (DIK, 16 bits each) start at +0x14C
+$arrowKeys = @{ left = '0xCB'; right = '0xCD'; up = '0xC8'; down = '0xD0' }
+
+function Read-Mem([string]$name, [long]$addr, [int]$len) {
+    $a = Send-Lab $name ('mem 0x{0:X} {1}' -f $addr, $len) 5000
+    if ($a -notmatch '^ok ((?:[0-9A-Fa-f]{2} ?)+)') { return $null }
+    $bytes = [byte[]]@($matches[1].Trim() -split ' +' | ForEach-Object { [Convert]::ToByte($_, 16) })
+    return ,$bytes
+}
+function Read-U32([string]$name, [long]$addr) {
+    $b = Read-Mem $name $addr 4
+    if ($null -eq $b -or $b.Length -lt 4) { return [long]0 }
+    return [long][BitConverter]::ToUInt32($b, 0)
+}
+# The keys of the heroes as the game has them now (Options -> Keyboard): hero 1..5 at +0x15A.., all +0x164, none +0x166
+# (docs\coop\WP-30a.md, tools\out\coop_30a\keys_events.txt). Unreadable: the default keys 1..5.
+function Get-HeroKeys([string]$name) {
+    $keys = @{ Hero = @(0x02, 0x03, 0x04, 0x05, 0x06); All = 0; None = 0; FromGame = $false }
+    $kbd = Read-U32 $name $keyTableAddr
+    if ($kbd -gt 0x10000) {
+        $b = Read-Mem $name ($kbd + 0x15A) 14
+        if ($null -ne $b -and $b.Length -ge 14) {
+            $h = @(); for ($i = 0; $i -lt 5; $i++) { $h += [int][BitConverter]::ToUInt16($b, $i * 2) }
+            if (@($h | Where-Object { $_ -ge 1 -and $_ -le 0xFF }).Count -eq 5) {
+                $keys.Hero = $h; $keys.All = [int][BitConverter]::ToUInt16($b, 10); $keys.None = [int][BitConverter]::ToUInt16($b, 12); $keys.FromGame = $true
+            }
+        }
+    }
+    return $keys
+}
+# The level position of the first selected hero: [[[E+0x49FC]]+8] = the hero, [hero+0x50]+0x24 = x, y (docs\RE_NOTES.md).
+function Get-SelectedHeroPos([string]$name) {
+    $e = Read-U32 $name $enginePtrAddr;      if ($e -lt 0x10000) { return $null }
+    $head = Read-U32 $name ($e + 0x49FC);    if ($head -lt 0x10000) { return $null }
+    $node = Read-U32 $name $head;            if ($node -lt 0x10000 -or $node -eq $head) { return $null }
+    $pc = Read-U32 $name ($node + 8);        if ($pc -lt 0x10000) { return $null }
+    $s = Read-U32 $name ($pc + 0x50);        if ($s -lt 0x10000) { return $null }
+    $b = Read-Mem $name ($s + 0x24) 8
+    if ($null -eq $b -or $b.Length -lt 8) { return $null }
+    return @([double][BitConverter]::ToSingle($b, 0), [double][BitConverter]::ToSingle($b, 4))
+}
+function Get-SelectedCount([string]$name) {
+    $e = Read-U32 $name $enginePtrAddr
+    if ($e -lt 0x10000) { return -1 }
+    return [int](Read-U32 $name ($e + 0x4A00))
+}
+# The frame, the map, the camera (world position of the frame's top left corner) and the zoom of an instance.
+function Get-View([string]$name) {
+    $st = Send-Lab $name 'stat' 5000
+    if ($st -notmatch 'internal=(\d+)x(\d+) engine=1 map=(\d+)x(\d+) viewport=(\d+)x(\d+) cam=(-?\d+),(-?\d+) zoom=([\d.]+)') { return $null }
+    $m = $matches
+    $zoom = [double]::Parse($m[9], [Globalization.CultureInfo]::InvariantCulture)
+    if ($zoom -le 0) { return $null }
+    return [pscustomobject]@{ W = [int]$m[1]; H = [int]$m[2]; MapW = [int]$m[3]; MapH = [int]$m[4]; CamX = [double]$m[7]; CamY = [double]$m[8]; Zoom = $zoom }
+}
+# world point -> pointer position: (world - camera) * zoom (the game's own ScreenToWorld 0x004DEE70, reversed)
+function Convert-WorldToScreen($v, [double]$wx, [double]$wy) {
+    return @([int][Math]::Round(($wx - $v.CamX) * $v.Zoom), [int][Math]::Round(($wy - $v.CamY) * $v.Zoom))
+}
+# The part of the frame where a click reaches the world in every layout: not the interface strip at the bottom, not the
+# buttons and the map in the top right corner, not the frame's edge. Fractions of the frame, so of any resolution.
+function Test-InView($v, [int]$sx, [int]$sy, [switch]$Loose) {
+    # Loose (the camera stands at the map's edge): the whole world part of the frame except its outer rim, the strip
+    # at the bottom and the top right corner (buttons, map) - a hero at the map's right edge is drawn there
+    if ($Loose) {
+        if ($sx -gt 0.78 * $v.W -and $sy -lt 0.30 * $v.H) { return $false }
+        return ($sx -ge 0.02 * $v.W -and $sx -le 0.97 * $v.W -and $sy -ge 0.04 * $v.H -and $sy -le 0.76 * $v.H)
+    }
+    return ($sx -ge 0.08 * $v.W -and $sx -le 0.78 * $v.W -and $sy -ge 0.12 * $v.H -and $sy -le 0.70 * $v.H)
+}
+function Move-CameraTo([string]$name, [double]$wx, [double]$wy) {
+    $speed = 0.75       # world pixels per millisecond of a held arrow key - corrected by what each step did
+    $stuck = 0
+    for ($i = 0; $i -lt 20; $i++) {
+        $v = Get-View $name
+        if (-not $v) { return 'no view ("stat" shows no level)' }
+        $s = Convert-WorldToScreen $v $wx $wy
+        if (Test-InView $v $s[0] $s[1]) { return '' }
+        if ($stuck -ge 2) {
+            if (Test-InView $v $s[0] $s[1] -Loose) { return '' }      # the map's edge: the point cannot come closer to the middle
+            return "the camera does not move further and the point $wx,$wy is at $($s[0]),$($s[1]) of the frame"
+        }
+        # the camera that puts the point into the middle of that part of the frame - within the map: the camera
+        # (the frame's top left corner) stays between 0 and the map's size minus the frame's (in world pixels)
+        $maxX = [Math]::Max(0.0, $v.MapW - $v.W / $v.Zoom); $maxY = [Math]::Max(0.0, $v.MapH - $v.H / $v.Zoom)
+        $dx = [Math]::Max(0.0, [Math]::Min($maxX, $wx - (0.43 * $v.W / $v.Zoom))) - $v.CamX
+        $dy = [Math]::Max(0.0, [Math]::Min($maxY, $wy - (0.41 * $v.H / $v.Zoom))) - $v.CamY
+        if ([Math]::Abs($dx) -lt 3 -and [Math]::Abs($dy) -lt 3) {
+            if (Test-InView $v $s[0] $s[1] -Loose) { return '' }
+            return "the point $wx,$wy is at $($s[0]),$($s[1]) of the frame with the camera at the map's edge"
+        }
+        $horizontal = ([Math]::Abs($dx) -ge [Math]::Abs($dy))
+        if ($stuck -eq 1) { $horizontal = -not $horizontal }           # that axis is at the map's edge: try the other
+        if ($horizontal) { $dik = if ($dx -gt 0) { $arrowKeys.right } else { $arrowKeys.left }; $dist = [Math]::Abs($dx) }
+        else             { $dik = if ($dy -gt 0) { $arrowKeys.down } else { $arrowKeys.up };    $dist = [Math]::Abs($dy) }
+        $ms = [int][Math]::Max(60, [Math]::Min(2500, $dist / $speed))
+        [void](Send-Lab $name "key $dik $ms" ($ms + 8000))
+        Start-Sleep -Milliseconds 150
+        $v2 = Get-View $name
+        if (-not $v2) { return 'no view after a camera step' }
+        $moved = if ($horizontal) { [Math]::Abs($v2.CamX - $v.CamX) } else { [Math]::Abs($v2.CamY - $v.CamY) }
+        if ($moved -lt 2) { $stuck++ } else { $stuck = 0; $speed = [Math]::Max(0.15, [Math]::Min(4.0, $moved / $ms)) }
+    }
+    return "the camera did not reach the point $wx,$wy in 20 steps"
+}
+function Invoke-WorldPointer([string]$name, [double]$wx, [double]$wy) {
+    $err = Move-CameraTo $name $wx $wy
+    if ($err) { return $err }
+    $v = Get-View $name
+    $s = Convert-WorldToScreen $v $wx $wy
+    $mv = Send-Lab $name "moveto $($s[0]) $($s[1])"
+    if ($mv -notmatch '^ok') { return "the pointer did not reach $($s[0]),$($s[1]): $mv" }
+    return ''
+}
+function Invoke-WorldClick([string]$name, [double]$wx, [double]$wy, [string]$button) {
+    $err = Invoke-WorldPointer $name $wx $wy
+    if ($err) { return $err }
+    $ck = Send-Lab $name $(if ($button -match '^[Rr]') { 'click R' } else { 'click' })
+    if ($ck -notmatch '^ok') { return "click: $ck" }
+    return ''
+}
+function Invoke-WorldStroke([string]$name, [double]$wx, [double]$wy, [double]$dx, [double]$dy) {
+    $err = Invoke-WorldPointer $name $wx $wy
+    if ($err) { return $err }
+    $v = Get-View $name
+    $stepX = [int][Math]::Round($dx * $v.Zoom / 3); $stepY = [int][Math]::Round($dy * $v.Zoom / 3)
+    foreach ($c in @('down', "move $stepX $stepY", "move $stepX $stepY", "move $stepX $stepY", 'up')) {
+        $a = Send-Lab $name $c
+        if ($a -notmatch '^ok') { [void](Send-Lab $name 'up'); return "${c}: $a" }
+    }
+    return ''
+}
+# The tick a scenario counts in: the probe session's (rec, play) or engine ticks since the scenario began (none).
+function Get-RunTick([string]$name, [string]$mode, [int]$tick0) {
+    if ($mode -eq 'none') { $t = Get-Tick $name; if ($t -lt 0) { return -1 }; return ($t - $tick0) }
+    $st = Send-Lab $name 'coop stat' 5000
+    if ($st -match '^mode=[34] name=\S* tick=(\d+)') { return [int]$matches[1] }
+    return -1
+}
+function Wait-RunTick([string]$name, [string]$mode, [int]$tick0, [int]$target, [int]$stallSec = 25) {
+    $last = -2; $stall = [Diagnostics.Stopwatch]::StartNew()
+    while ($true) {
+        $t = Get-RunTick $name $mode $tick0
+        if ($t -ge $target) { return '' }
+        if ($t -ne $last) { $last = $t; $stall.Restart() }
+        elseif ($stall.Elapsed.TotalSeconds -gt $stallSec) { return "no tick for $stallSec s at tick $t (waiting for tick $target)" }
+        Start-Sleep -Milliseconds 80
+    }
+}
+# Plays a scenario file in one instance. Returns '' or what went wrong (the scenario stops at the first failed line).
+function Invoke-Scenario([string]$name, [string]$file, [string]$mode, $report) {
+    $keys = $null
+    $tick0 = Get-Tick $name
+    $lineNo = 0
+    foreach ($raw in @(Get-Content -LiteralPath $file)) {
+        $lineNo++
+        $line = ($raw -replace '#.*$', '').Trim()
+        if (-not $line) { continue }
+        $p = @($line -split '\s+')
+        $verb = $p[0].ToLowerInvariant()
+        $err = ''; $info = ''
+        $num = { param($i) [double]::Parse($p[$i], [Globalization.CultureInfo]::InvariantCulture) }
+        try {
+            if ($verb -eq 'at') { $err = Wait-RunTick $name $mode $tick0 ([int]$p[1]) }
+            elseif ($verb -eq 'wait') { Start-Sleep -Milliseconds ([int]$p[1]) }
+            elseif ($verb -eq 'hero' -or $verb -eq 'heroes' -or $verb -eq 'nohero') {
+                if (-not $keys) { $keys = Get-HeroKeys $name; $report.Add(('  {0} hero keys: {1}; all {2}; none {3}{4}' -f $name, (($keys.Hero | ForEach-Object { '0x{0:X2}' -f $_ }) -join ' '), ('0x{0:X2}' -f $keys.All), ('0x{0:X2}' -f $keys.None), $(if ($keys.FromGame) { '' } else { ' (defaults: the key table was not readable)' }))) }
+                $dik = if ($verb -eq 'hero') { $keys.Hero[[int]$p[1] - 1] } elseif ($verb -eq 'heroes') { $keys.All } else { $keys.None }
+                if (-not $dik) { $err = "no key for '$verb' in the game's key table" }
+                else {
+                    $a = Send-Lab $name ('key 0x{0:X2}' -f $dik)
+                    if ($a -notmatch '^ok') { $err = $a } else { Start-Sleep -Milliseconds 200; $info = "selected: $(Get-SelectedCount $name)" }
+                }
+            }
+            elseif ($verb -eq 'cam') {
+                $dik = $arrowKeys[$p[1].ToLowerInvariant()]
+                if (-not $dik) { $err = 'usage: cam left|right|up|down MS' } else { $a = Send-Lab $name "key $dik $([int]$p[2])" ([int]$p[2] + 8000); if ($a -notmatch '^ok') { $err = $a } }
+            }
+            elseif ($verb -eq 'camto') { $err = Move-CameraTo $name (& $num 1) (& $num 2) }
+            elseif ($verb -eq 'wclick') { $err = Invoke-WorldClick $name (& $num 1) (& $num 2) $(if ($p.Count -gt 3) { $p[3] } else { '' }) }
+            elseif ($verb -eq 'wstroke') { $err = Invoke-WorldStroke $name (& $num 1) (& $num 2) (& $num 3) (& $num 4) }
+            elseif ($verb -eq 'hclick' -or $verb -eq 'hstroke') {
+                $pos = Get-SelectedHeroPos $name
+                if (-not $pos) { $err = 'no selected hero' }
+                else {
+                    $wx = $pos[0] + (& $num 1); $wy = $pos[1] + (& $num 2)
+                    $info = 'hero at {0},{1} -> {2},{3}' -f (Format-Num $pos[0]), (Format-Num $pos[1]), (Format-Num $wx), (Format-Num $wy)
+                    if ($verb -eq 'hclick') { $err = Invoke-WorldClick $name $wx $wy $(if ($p.Count -gt 3) { $p[3] } else { '' }) }
+                    else { $err = Invoke-WorldStroke $name $wx $wy (& $num 3) (& $num 4) }
+                }
+            }
+            elseif ($verb -eq 'note') {
+                $v = Get-View $name; $pos = Get-SelectedHeroPos $name
+                $info = 'view {0}x{1} cam {2},{3} zoom {4}; selected {5}{6}' -f $v.W, $v.H, $v.CamX, $v.CamY, (Format-Num $v.Zoom 2), (Get-SelectedCount $name), $(if ($pos) { '; first at ' + (Format-Num $pos[0]) + ',' + (Format-Num $pos[1]) } else { '' })
+            }
+            else {
+                $a = Send-Lab $name $line
+                if ($a -notmatch '^(ok|mode=)') { $err = $a } else { $info = $a }
+            }
+        } catch {
+            $err = "line not understood ($($_.Exception.Message))"
+        }
+        $report.Add(('  {0} [{1,5}] {2}{3}' -f $name, (Get-RunTick $name $mode $tick0), $line, $(if ($err) { "  -> FAILED: $err" } elseif ($info) { "  -> $info" } else { '' })))
+        if ($err) { return "line ${lineNo} '$line': $err" }
+    }
+    return ''
+}
+
+# ---------------------------------------------------------------- one run of the probe
+function Invoke-RunCore([string[]]$testNames, [string[]]$busyNames, [string]$mode, [string]$tag, [string]$scenario, [string]$recFrom) {
+    $label = if ($mode -eq 'rec') { 'rec' } else { $tag }
+    if ($mode -ne 'none') {
+        if ($Session -notmatch '^[A-Za-z0-9-]{1,24}$') { throw "-Session: letters, digits and '-' only (it is part of the probe's file names)" }
+        if ($label -notmatch '^[A-Za-z0-9-]{1,24}$' -or $label -eq 'events' -or ($mode -eq 'play' -and $label -eq 'rec')) { throw "-Tag: letters, digits and '-' only, not 'rec' or 'events'" }
+    }
+    $scnFile = ''
+    if ($scenario) {
+        $scnFile = if (Test-Path -LiteralPath $scenario -PathType Leaf) { (Resolve-Path -LiteralPath $scenario).Path } else { Join-Path $scnDir "$scenario.scn" }
+        if (-not (Test-Path -LiteralPath $scnFile -PathType Leaf)) { throw "no scenario file $scnFile" }
+    }
+    foreach ($n in $busyNames) { if ($testNames -contains $n) { throw "instance $n is both under test and busy" } }
+    New-Item -ItemType Directory -Force $labOut | Out-Null
+    $stamp = Get-Date -Format 'yyyyMMdd_HHmmss'
+    $report = New-Object System.Collections.Generic.List[string]
+    $all = @($busyNames) + @($testNames)
+    $report.Add("coop_lab run ${stamp}: instances $($testNames -join ', ')$(if ($busyNames.Count) { "; busy with the mission meanwhile: $($busyNames -join ', ')" }), fixture $Fixture, mode $mode, session '$Session', tag '$label', scenario '$scenario', $Ticks ticks")
+    $state = @{}
+    foreach ($n in $all) { $state[$n] = @{ Pid = 0; Fail = @(); Ticks = -1; Tick0 = -1; Tempo = -1.0; Slow = $false; Done = $false; BusyTick0 = -1; BusyTicks = -1; Stall = $null; CoopStat = '' } }
+    $started = @()
+    try {
+        foreach ($n in $all) { if (-not $NoReset) { $report.Add((Reset-Saves $n $Fixture)) } }
+        foreach ($n in $testNames) {
+            if ($mode -eq 'none') { continue }
+            $hd = Assert-Inside (Get-HarnessDir $n)
+            New-Item -ItemType Directory -Force $hd | Out-Null
+            # an earlier run's files under this name would be compared if this run never started
+            $old = @('hash', 'dump', 'rand', 'orders', 'run' | ForEach-Object { Join-Path $hd "coop_${Session}_${label}_$_.txt" })
+            if ($mode -eq 'rec') { $old += (Join-Path $hd "coop_${Session}_events.txt") }
+            Remove-Listed $old
+            if ($mode -eq 'play' -and $recFrom -and $recFrom -ne $n) {
+                foreach ($leaf in @("coop_${Session}_events.txt", "coop_${Session}_rec_hash.txt")) {
+                    $srcFile = Join-Path (Get-HarnessDir $recFrom) $leaf
+                    if (-not (Test-Path -LiteralPath $srcFile)) { throw "no recording '$Session' in instance $recFrom ($srcFile)" }
+                    Copy-Item -LiteralPath $srcFile -Destination (Assert-Inside (Join-Path $hd $leaf)) -Force
+                }
+                $report.Add("$n replays the recording made in ${recFrom}: its events and hashes were copied to $hd")
+            }
+            if ($mode -eq 'play' -and -not (Test-Path -LiteralPath (Join-Path $hd "coop_${Session}_events.txt"))) { throw "no recording '$Session' in instance $n ($hd) - record first, or name the recording's instance with -RecFrom" }
+        }
+        # the busy instances first: their mission runs while the instances under test start, load and play
+        foreach ($n in $busyNames) {
+            $p = Start-Instance $n; $started += $n; $state[$n].Pid = $p.Id
+            $report.Add("started $n PID=$($p.Id) (busy)")
+        }
+        foreach ($n in $busyNames) {
+            $err = Enter-Mission $n
+            if ($err) { $state[$n].Fail += $err; continue }
+            $state[$n].BusyTick0 = Get-Tick $n
+            $report.Add("$n (busy) plays from tick $($state[$n].BusyTick0)")
+        }
+        foreach ($n in $testNames) {
+            $p = Start-Instance $n; $started += $n; $state[$n].Pid = $p.Id
+            $report.Add("started $n PID=$($p.Id)")
+        }
+        foreach ($n in $testNames) {
+            $s = $state[$n]
+            $err = Wait-MainMenu $n
+            if (-not $err -and $mode -ne 'none') {
+                # armed in the main menu: the session's tick 0 is the first engine tick of the loaded level
+                $report.Add("$n $(Send-Lab $n "coop isolate $Isolate"); $(Send-Lab $n "coop dumpevery $DumpEvery")")
+                if ($Camera -and $mode -eq 'play') { $report.Add("$n $(Send-Lab $n "coop camera $Camera")") }
+                $arm = if ($mode -eq 'rec') { Send-Lab $n "coop rec $Session" } else { Send-Lab $n "coop play $Session $label" }
+                $report.Add("$n $arm")
+                if ($arm -notmatch '^ok armed') { $err = "the probe did not arm: $arm" }
+            }
+            if (-not $err) { $err = Enter-FromMenu $n }
+            if ($err) { $s.Fail += $err; continue }
+            $s.Tick0 = Get-Tick $n
+            $report.Add("$n plays from engine tick $($s.Tick0): $(Send-Lab $n 'stat' 5000)")
+        }
+        # the tempo at the start, all instances at once (docs\COOP_PLAN.md section 6.1): below the threshold, a run
+        # that then lacks ticks is DEFERRED, not failed
+        $live = @($all | Where-Object { $state[$_].Fail.Count -eq 0 })
+        if ($live.Count) {
+            $rates = Measure-TickRate $live 3
+            foreach ($n in $live) {
+                $state[$n].Tempo = $rates[$n]; $state[$n].Slow = ($rates[$n] -lt $MinTickRate)
+                $report.Add(('{0} tempo at the start: {1} ticks/s{2}' -f $n, (Format-Num $rates[$n]), $(if ($state[$n].Slow) { " - BELOW the threshold $MinTickRate" } else { '' })))
+            }
+        }
+        foreach ($n in $testNames) {
+            $s = $state[$n]
+            if ($s.Fail.Count -or -not $scnFile) { continue }
+            $report.Add("$n scenario $scnFile")
+            $err = Invoke-Scenario $n $scnFile $mode $report
+            if ($err) { $s.Fail += "scenario: $err" }
+        }
+        # wait for the ticks; the busy instances get a camera key now and then (as in -Smoke)
+        $limit = [Diagnostics.Stopwatch]::StartNew()
+        $limitSec = [int]($Ticks / $nominalTickRate * 3 + 90)
+        $round = 0
+        $arrows = @('0xCD', '0xD0', '0xCB', '0xC8')
+        foreach ($n in $testNames) { $state[$n].Stall = [Diagnostics.Stopwatch]::StartNew() }
+        while ($true) {
+            $open = @($testNames | Where-Object { $state[$_].Fail.Count -eq 0 -and -not $state[$_].Done })
+            if ($open.Count -eq 0) { break }
+            foreach ($n in $open) {
+                $s = $state[$n]
+                if (-not (Get-Process -Id $s.Pid -ErrorAction SilentlyContinue)) { $s.Fail += "the process ended at tick $($s.Ticks)"; continue }
+                $t = Get-RunTick $n $mode $s.Tick0
+                if ($t -ge 0 -and $t -ne $s.Ticks) { $s.Ticks = $t; $s.Stall.Restart() }
+                if ($s.Ticks -ge $Ticks) { $s.Done = $true }
+                elseif ($s.Stall.Elapsed.TotalSeconds -gt 30) { $s.Fail += "no tick for 30 s at tick $($s.Ticks) of $Ticks (mission over, or a window is open?)" }
+                elseif ($limit.Elapsed.TotalSeconds -gt $limitSec) { $s.Fail += "only $($s.Ticks) of $Ticks ticks in $limitSec s" }
+            }
+            $round++
+            if (($round % 10) -eq 0) {
+                foreach ($n in $busyNames) { if ($state[$n].Fail.Count -eq 0) { [void](Send-Lab $n ("key {0} 300" -f $arrows[([int]($round / 10)) % 4]) 5000) } }
+            }
+            Start-Sleep -Milliseconds 1000
+        }
+        foreach ($n in $testNames) {
+            $s = $state[$n]
+            if (-not (Get-Process -Id $s.Pid -ErrorAction SilentlyContinue)) { continue }
+            if ($mode -ne 'none') {
+                $s.CoopStat = Send-Lab $n 'coop stat' 5000
+                $report.Add("$n end: $($s.CoopStat)")
+                $report.Add("$n $(Send-Lab $n 'coop stop' 8000)")
+            }
+            $report.Add("$n stat: $(Send-Lab $n 'stat' 5000)")
+        }
+        foreach ($n in $busyNames) {
+            $s = $state[$n]
+            if ($s.Fail.Count) { continue }
+            if (-not (Get-Process -Id $s.Pid -ErrorAction SilentlyContinue)) { $s.Fail += 'the busy instance ended during the run'; continue }
+            $s.BusyTicks = (Get-Tick $n) - $s.BusyTick0
+            $report.Add("$n (busy) played $($s.BusyTicks) ticks meanwhile; stat: $(Send-Lab $n 'stat' 5000)")
+            if ($s.BusyTicks -lt 100) { $s.Fail += "the busy instance played only $($s.BusyTicks) ticks" }
+        }
+        foreach ($n in $all) {
+            # silence (docs\COOP_PLAN.md section 9.4): no audio session of the instance - checked, never muted
+            if ($state[$n].Pid -and (Get-Process -Id $state[$n].Pid -ErrorAction SilentlyContinue)) {
+                $audio = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'audio_check.ps1') -ProcessId $state[$n].Pid -Seconds 2 | Out-String).Trim()
+                $report.Add("$n audio: $audio")
+                if ($audio -notmatch 'no audio session') { $state[$n].Fail += "audio: $audio" }
+            }
+            $log = @(Read-MirrorLog $n)
+            foreach ($pattern in @('File open FAILED', 'EXCEPTION ', 'LAB path OUTSIDE', '\[ERROR\]')) {
+                $hits = @($log | Where-Object { $_ -match $pattern })
+                if ($hits.Count -gt 0) { $state[$n].Fail += "log: $($hits.Count) x '$pattern' (first: $($hits[0]))" }
+            }
+            foreach ($l in @($log | Where-Object { $_ -match 'COOP PROBE: (record|replay) session' })) { $report.Add("  $n| $l") }
+            Copy-Item -LiteralPath (Join-Path (Get-MirrorDir $n) 'SherwoodFix.log') -Destination (Join-Path $labOut "run_${stamp}_$n.log") -Force -ErrorAction SilentlyContinue
+        }
+    } catch {
+        $report.Add("ERROR: $($_.Exception.Message)")
+        foreach ($n in $all) { $state[$n].Fail += "script error: $($_.Exception.Message)" }
+    } finally {
+        if (-not $Keep) { foreach ($n in $started) { $report.Add((Stop-Instance $n)) } }
+    }
+    foreach ($n in $testNames) {
+        $s = $state[$n]
+        $line = 'RUN {0} ({1} {2}/{3}): {4} - {5} ticks, tempo at the start {6} ticks/s{7}' -f $n, $mode, $Session, $label, $(if ($s.Fail.Count) { 'NOT DONE' } else { 'done' }), $s.Ticks, (Format-Num $s.Tempo), $(if ($s.Slow) { ' (SLOW)' } else { '' })
+        if ($s.Fail.Count) { $line += ': ' + ($s.Fail -join '; ') }
+        $report.Add($line)
+        if ($mode -ne 'none') {
+            # what -Verdict needs to tell "too slow to tell" from "failed"
+            $info = @("session=$Session", "tag=$label", "mode=$mode", "instance=$n", "fixture=$Fixture", "scenario=$scenario", "ticks=$($s.Ticks)", "wanted=$Ticks",
+                      "tempo=$(Format-Num $s.Tempo)", "min_tick_rate=$MinTickRate", "slow=$(if ($s.Slow) { 1 } else { 0 })", "busy=$($busyNames -join ',')",
+                      "date=$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')", "fail=$($s.Fail -join '; ')", "end=$($s.CoopStat)")
+            Set-Content -LiteralPath (Assert-Inside (Join-Path (Get-HarnessDir $n) "coop_${Session}_${label}_run.txt")) -Value $info -Encoding ascii
+        }
+    }
+    foreach ($n in $busyNames) {
+        $s = $state[$n]
+        $report.Add(('BUSY {0}: {1} - {2} ticks meanwhile, tempo at the start {3} ticks/s{4}' -f $n, $(if ($s.Fail.Count) { 'FAILED' } else { 'ok' }), $s.BusyTicks, (Format-Num $s.Tempo), $(if ($s.Fail.Count) { ': ' + ($s.Fail -join '; ') } else { '' })))
+    }
+    $file = Join-Path $labOut "run_${stamp}_${Session}_$label.txt"
+    Set-Content -LiteralPath $file -Value $report -Encoding utf8
+    return @{ State = $state; Report = $report; File = $file }
+}
+function Write-RunSummary($run) {
+    foreach ($l in @($run.Report | Where-Object { $_ -match '^(RUN|BUSY|ERROR)' })) { Write-Output $l }
+    Write-Output "  ($($run.File))"
+    if (@($run.State.Values | Where-Object { $_.Fail.Count }).Count) { $script:exitCode = 1 }
+}
+
+# ---------------------------------------------------------------- verdict
+function Read-RunInfo([string]$name, [string]$session, [string]$tag) {
+    $info = @{}
+    $f = Join-Path (Get-HarnessDir $name) "coop_${session}_${tag}_run.txt"
+    if (Test-Path -LiteralPath $f) { foreach ($l in @(Get-Content -LiteralPath $f)) { if ($l -match '^(\w+)=(.*)$') { $info[$matches[1]] = $matches[2] } } }
+    return $info
+}
+# Two runs compared tick by tick (tools\coop_compare.py --verdict). Returns @{ Verdict; Text }:
+#   PASS | FAIL tick N | FAIL only K of N ticks | DEFERRED ... (too few ticks and a run's tempo was below the threshold)
+function Get-Verdict([string]$nameA, [string]$nameB, [string]$session, [string]$tagA, [string]$tagB, [int]$minTicks) {
+    $py = Get-Command python -ErrorAction SilentlyContinue
+    if (-not $py) { throw 'python is not in PATH (tools\coop_compare.py needs it)' }
+    $argList = @($compare, $session, $tagA, $tagB, '--dir-a', (Get-HarnessDir $nameA), '--dir-b', (Get-HarnessDir $nameB), '--verdict', '--min-ticks', "$minTicks")
+    if ($Fields) { $argList += @('--keys', $Fields) }
+    if (-not $Strict) { $argList += '--cosmetic-ok' }
+    $text = @(& $py.Source @argList | ForEach-Object { "$_" })
+    $last = if ($text.Count) { $text[-1].Trim() } else { '' }
+    $verdict = 'FAIL (no verdict from coop_compare.py)'
+    if ($last -eq 'PASS' -or $last -match '^FAIL tick \d+$') { $verdict = $last }
+    $cos = @($text | Where-Object { $_ -match '^\s+cosmetic only: (\d+) ticks' } | Select-Object -First 1)
+    if ($last -eq 'PASS' -and $cos.Count -and $cos[0] -match 'cosmetic only: (\d+) ticks') { $verdict = "PASS ($($matches[1]) ticks differ only in the drawn-frame fade)" }
+    elseif ($last -match '^SHORT (\d+)$') {
+        $have = [int]$matches[1]
+        $slow = @()
+        foreach ($side in @(@($nameA, $tagA), @($nameB, $tagB))) {
+            $info = Read-RunInfo $side[0] $session $side[1]
+            if ($info['slow'] -eq '1') { $slow += "$($side[0])/$($side[1]) $($info['tempo']) ticks/s" }
+        }
+        $verdict = if ($slow.Count) { "DEFERRED ($have of $minTicks ticks; the tempo was below the threshold: $($slow -join ', '))" } else { "FAIL only $have of $minTicks ticks" }
+    }
+    return @{ Verdict = $verdict; Text = $text }
+}
+function Invoke-Verdict {
+    if (-not $Session) { throw '-Verdict needs -Session <name>' }
+    $names = @(Get-NameList)
+    $tags = @(Get-ListOf $(if ($Tags) { $Tags } else { 'rec,play' }))
+    $nameA = $names[0]; $nameB = if ($names.Count -gt 1) { $names[1] } else { $names[0] }
+    $tagA = $tags[0];   $tagB = if ($tags.Count -gt 1) { $tags[1] } else { $tags[0] }
+    if ($nameA -eq $nameB -and $tagA -eq $tagB) { throw '-Verdict: one instance and one tag - nothing to compare (two -Names or two -Tags)' }
+    $v = Get-Verdict $nameA $nameB $Session $tagA $tagB $MinTicks
+    New-Item -ItemType Directory -Force $labOut | Out-Null
+    $file = Join-Path $labOut ("verdict_{0}_{1}_{2}{3}-{4}{5}.txt" -f (Get-Date -Format 'yyyyMMdd_HHmmss'), $Session, $nameA, $tagA, $nameB, $tagB)
+    $head = "coop_lab verdict: session '$Session', $nameA/$tagA against $nameB/$tagB, at least $MinTicks ticks"
+    Set-Content -LiteralPath $file -Value (@($head) + @($v.Text | Select-Object -SkipLast 1) + @("VERDICT: $($v.Verdict)")) -Encoding utf8
+    Write-Output $head
+    foreach ($l in @($v.Text | Select-Object -SkipLast 1)) { Write-Output $l }
+    Write-Output "  ($file)"
+    Write-Output $v.Verdict
+    if ($v.Verdict -like 'FAIL*') { $script:exitCode = 1 } elseif ($v.Verdict -like 'DEFERRED*') { $script:exitCode = 3 }
+}
+
+# ---------------------------------------------------------------- A0.3: mutual influence, the player's priority
+function Invoke-Mutual {
+    if (-not $Session) { throw '-Mutual needs -Session <name>' }
+    $names = @(Get-NameList)
+    if ($names.Count -lt 2) { throw '-Mutual needs two instances (-Names A,B)' }
+    $a = $names[0]; $b = $names[1]
+    # an element dump of every tick: what tells a tick whose state hash differs only by the drawn-frame fade
+    if (-not $dumpEveryGiven) { $script:DumpEvery = 1 }
+    $sum = New-Object System.Collections.Generic.List[string]
+    $sum.Add("A0.3 mutual influence: recording '$Session' in $a alone, replay in $a alone (control), replay in $a while $b plays the mission; fixture $Fixture, scenario '$Scenario', $Ticks ticks, verdict over at least $MinTicks, element dump every $DumpEvery ticks$(if ($Strict) { ', strict (no cosmetic tolerance)' })")
+    $runs = @(
+        @{ Mode = 'rec';  Tag = 'rec';  Busy = @();   Scn = $Scenario },
+        @{ Mode = 'play'; Tag = 'solo'; Busy = @();   Scn = '' },
+        @{ Mode = 'play'; Tag = 'busy'; Busy = @($b); Scn = '' }
+    )
+    foreach ($r in $runs) {
+        $run = Invoke-RunCore @($a) $r.Busy $r.Mode $r.Tag $r.Scn ''
+        foreach ($l in @($run.Report | Where-Object { $_ -match '^(RUN|BUSY|ERROR)' })) { $sum.Add($l) }
+        $sum.Add("  ($($run.File))")
+    }
+    $control = Get-Verdict $a $a $Session 'rec' 'solo' $MinTicks
+    $mutual  = Get-Verdict $a $a $Session 'rec' 'busy' $MinTicks
+    $pairwise = Get-Verdict $a $a $Session 'solo' 'busy' $MinTicks
+    foreach ($pair in @(@('control: recording against the replay alone', $control), @("recording against the replay while $b plays", $mutual),
+                        @("replay alone against the replay while $b plays", $pairwise))) {
+        $sum.Add("--- $($pair[0])")
+        foreach ($l in @($pair[1].Text | Select-Object -SkipLast 1)) { $sum.Add("  $l") }
+        $sum.Add("  VERDICT: $($pair[1].Verdict)")
+    }
+    $sum.Add("A0.3 control (recording - replay alone):               $($control.Verdict)")
+    $sum.Add("A0.3 mutual influence (recording - replay beside $b):   $($mutual.Verdict)")
+    $sum.Add("A0.3 the two replays (alone - beside $b):               $($pairwise.Verdict)")
+    $file = Join-Path $labOut ("mutual_{0}_{1}.txt" -f (Get-Date -Format 'yyyyMMdd_HHmmss'), $Session)
+    Set-Content -LiteralPath $file -Value $sum -Encoding utf8
+    foreach ($l in @($sum | Where-Object { $_ -match '^(A0\.3|RUN|BUSY|ERROR|  \()' })) { Write-Output $l }
+    Write-Output "  ($file)"
+    $all3 = @($control.Verdict, $mutual.Verdict, $pairwise.Verdict)
+    if (@($all3 | Where-Object { $_ -like 'FAIL*' }).Count) { $script:exitCode = 1 } elseif (@($all3 | Where-Object { $_ -notlike 'PASS*' }).Count) { $script:exitCode = 3 }
+}
+
+# "The player has priority": a Game.exe that is not ours shows a window -> every laboratory instance ends itself (the
+# DLL's guard looks every 2 s). The stand-in is started AFTER the instances: -Start refuses while it runs.
+function Invoke-PriorityTest {
+    $names = @(Get-NameList)
+    if (-not (Test-Path -LiteralPath $dummyGame -PathType Leaf)) { throw "no stand-in program $dummyGame (docs\coop\WP-01a.md)" }
+    New-Item -ItemType Directory -Force $labOut | Out-Null
+    $stamp = Get-Date -Format 'yyyyMMdd_HHmmss'
+    $report = New-Object System.Collections.Generic.List[string]
+    $report.Add("coop_lab priority test ${stamp}: instances $($names -join ', '), fixture $Fixture; the stand-in: $dummyGame")
+    $procs = @{}; $started = @(); $fail = @(); $dummy = $null
+    try {
+        foreach ($n in $names) { if (-not $NoReset) { $report.Add((Reset-Saves $n $Fixture)) } }
+        foreach ($n in $names) { $procs[$n] = Start-Instance $n; $started += $n; $report.Add("started $n PID=$($procs[$n].Id)") }
+        foreach ($n in $names) {
+            $err = Enter-Mission $n
+            if ($err) { throw "${n}: $err" }
+        }
+        $rates = Measure-TickRate $names 3
+        foreach ($n in $names) { $report.Add("$n plays the mission: $(Format-Num $rates[$n]) ticks/s") ; if ($rates[$n] -le 0) { throw "$n does not tick" } }
+        $sw = [Diagnostics.Stopwatch]::StartNew()
+        $dummy = Start-Process -FilePath $dummyGame -ArgumentList '40' -WorkingDirectory (Split-Path -Parent $dummyGame) -PassThru
+        $report.Add("the stand-in started: PID $($dummy.Id)")
+        $shown = -1.0; $ended = @{}
+        while ($sw.Elapsed.TotalSeconds -lt 20 -and $ended.Count -lt $names.Count) {
+            if ($shown -lt 0 -and @([CoopLabNative]::Windows([uint32]$dummy.Id) | Where-Object { $_ -like '1|*' }).Count) {
+                $shown = $sw.Elapsed.TotalSeconds
+                $report.Add(("the stand-in's window is visible {0} s after its start: {1}" -f (Format-Num $shown 2), (([CoopLabNative]::Windows([uint32]$dummy.Id)) -join ' ; ')))
+            }
+            foreach ($n in $names) { if (-not $ended.ContainsKey($n) -and $procs[$n].HasExited) { $ended[$n] = $sw.Elapsed.TotalSeconds } }
+            Start-Sleep -Milliseconds 50
+        }
+        foreach ($n in $names) {
+            if (-not $ended.ContainsKey($n)) { $fail += "$n still runs 20 s after the stand-in's start"; continue }
+            $fromStart = $ended[$n]; $fromWindow = if ($shown -ge 0) { $ended[$n] - $shown } else { $ended[$n] }
+            $code = $procs[$n].ExitCode
+            $line = @(Read-MirrorLog $n | Where-Object { $_ -match 'the player has priority' }) | Select-Object -Last 1
+            $report.Add(("{0} ended {1} s after the stand-in's start ({2} s after its window was seen), exit code {3}" -f $n, (Format-Num $fromStart 2), (Format-Num $fromWindow 2), $code))
+            $report.Add("  $n| $line")
+            if ($fromStart -gt 5.0) { $fail += "$n needed $(Format-Num $fromStart 2) s (limit 5 s)" }
+            if ($code -ne 5) { $fail += "$n exit code $code (the guard ends with 5)" }
+            if (-not $line) { $fail += "${n}: no 'the player has priority' line in its log" }
+            Copy-Item -LiteralPath (Join-Path (Get-MirrorDir $n) 'SherwoodFix.log') -Destination (Join-Path $labOut "priority_${stamp}_$n.log") -Force -ErrorAction SilentlyContinue
+        }
+    } catch {
+        $report.Add("ERROR: $($_.Exception.Message)")
+        $fail += "script error: $($_.Exception.Message)"
+    } finally {
+        if ($dummy -and -not $dummy.HasExited) { Stop-Process -Id $dummy.Id -Force -ErrorAction SilentlyContinue; $report.Add("the stand-in ended by process id $($dummy.Id)") }
+        foreach ($n in $started) { $report.Add((Stop-Instance $n)) }
+    }
+    $verdict = if ($fail.Count) { 'FAIL: ' + ($fail -join '; ') } else { 'PASS' }
+    $report.Add("PRIORITY: $verdict")
+    $file = Join-Path $labOut "priority_$stamp.txt"
+    Set-Content -LiteralPath $file -Value $report -Encoding utf8
+    foreach ($l in @($report | Where-Object { $_ -match 'ended .* after|^ERROR|^PRIORITY' })) { Write-Output $l }
+    Write-Output "  ($file)"
+    if ($fail.Count) { $script:exitCode = 1 }
+}
+
+# ---------------------------------------------------------------- the player's files: read, hash, compare
+function Invoke-UserFiles {
+    if (-not $Out) { throw '-UserFiles needs -Out <file under tools\out\coop\>' }
+    $outFull = [IO.Path]::GetFullPath($(if ([IO.Path]::IsPathRooted($Out)) { $Out } else { Join-Path $project $Out }))
+    if (-not $outFull.StartsWith((Join-Path $project 'tools\out\coop') + '\', [StringComparison]::OrdinalIgnoreCase)) { throw "REFUSED: -Out must lie under tools\out\coop\ ($outFull)" }
+    $files = @()
+    foreach ($d in @('DATA\Savegame', 'DATA\Configuration')) {
+        $files += @(Get-ChildItem -LiteralPath (Join-Path $project $d) -Recurse -File -Force | Sort-Object FullName | ForEach-Object { $_.FullName })
+    }
+    $files += @('Campaign.bck', 'SherwoodFix.ini', 'SherwoodFix.log', 'winmm.dll' | ForEach-Object { Join-Path $project $_ })
+    $lines = @()
+    foreach ($f in $files) {
+        $rel = $f.Substring($project.Length + 1)
+        $item = Get-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue
+        if (-not $item) { $lines += ('{0,-64}  {1,10}  {2,-19}  {3}' -f 'MISSING', '', '', $rel); continue }
+        $hash = try { (Get-FileHash -LiteralPath $f -Algorithm SHA256).Hash } catch { 'UNREADABLE' }
+        $lines += ('{0,-64}  {1,10}  {2:yyyy-MM-dd HH:mm:ss}  {3}' -f $hash, $item.Length, $item.LastWriteTime, $rel)
+    }
+    New-Item -ItemType Directory -Force (Split-Path -Parent $outFull) | Out-Null
+    Set-Content -LiteralPath $outFull -Value $lines -Encoding ascii
+    Write-Output "the player's files: $($lines.Count) hashed -> $outFull"
+    if ($Against) {
+        $ref = if ([IO.Path]::IsPathRooted($Against)) { $Against } else { Join-Path $project $Against }
+        $before = @(Get-Content -LiteralPath $ref)
+        $diff = @(Compare-Object $before $lines)
+        if ($diff.Count -eq 0) { Write-Output "the player's files: UNCHANGED against $ref ($($lines.Count) files)" }
+        else {
+            Write-Output "the player's files: CHANGED against $ref"
+            foreach ($d in $diff) { Write-Output ("  {0} {1}" -f $(if ($d.SideIndicator -eq '<=') { 'before' } else { 'now   ' }), $d.InputObject) }
+            $script:exitCode = 1
+        }
+    }
+}
+
 # ---------------------------------------------------------------- main
+$script:exitCode = 0
 try {
     if ($MakeFixture) { New-Item -ItemType Directory -Force $mirrorRoot | Out-Null; New-Fixture $Fixture $From }
+    if ($AddCampaign) { Add-FixtureCampaign $Fixture $CampaignFrom }
     if ($Setup)       { Invoke-Setup }
     if ($ResetSaves)  { foreach ($n in @(Get-NameList)) { Write-Output (Reset-Saves $n $Fixture) } }
     if ($Deploy)      { Invoke-Deploy }
@@ -597,6 +1368,12 @@ try {
         Write-Output $(if ($gone -and $code -eq 4 -and $line -match 'NOT the folder of Game.exe') { 'BadCwdTest: PASS' } else { 'BadCwdTest: FAIL' })
     }
     if ($Smoke)  { Invoke-Smoke }
+    if ($UserFiles)    { Invoke-UserFiles }
+    if ($Tempo)        { Invoke-Tempo }
+    if ($Run)          { Write-RunSummary (Invoke-RunCore @(Get-NameList) @(Get-ListOf $Busy) $Mode $Tag $Scenario $RecFrom) }
+    if ($Mutual)       { Invoke-Mutual }
+    if ($PriorityTest) { Invoke-PriorityTest }
+    if ($Verdict)      { Invoke-Verdict }
     if ($Stop)   { foreach ($n in @(Get-NameList)) { Write-Output (Stop-Instance $n) } }
     if ($Status) {
         $all = @(Get-GameProcs)
@@ -611,3 +1388,4 @@ try {
     Write-Output "coop_lab: $($_.Exception.Message)"
     exit 1
 }
+exit $script:exitCode

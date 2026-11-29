@@ -1,0 +1,19 @@
+# where_heroes.scn - a tool for writing scenarios, not a test: selects hero 1..5 by key and writes each one's
+# position (world pixels) into the run's report. A key without a hero leaves the selection as it was.
+#   tools\coop_lab.ps1 -Run -Names A -Fixture F2 -Scenario where_heroes -Mode none -Ticks 60
+# Then read tools\out\coop\lab\run_<date>__play.txt (lines "note").
+note start
+hero 1
+note hero 1
+hero 2
+note hero 2
+hero 3
+note hero 3
+hero 4
+note hero 4
+hero 5
+note hero 5
+heroes
+note all heroes (key "all")
+nohero
+note no hero (key "none")

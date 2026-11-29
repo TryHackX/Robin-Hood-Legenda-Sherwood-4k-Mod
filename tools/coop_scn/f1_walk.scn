@@ -1,0 +1,32 @@
+# f1_walk.scn - fixture F1 (Lincoln, Robin alone on the right tower of the castle; docs\coop\WP-01b.md).
+# Resolution independent: the hero by his key, world points through the camera ("camto", "wclick", "hclick").
+# No guard is clicked and no stroke is made (a fight can end the mission and stop the ticks).
+#   tools\coop_lab.ps1 -Run -Names A -Fixture F1 -Scenario f1_walk -Mode rec -Session w1 -Ticks 1600
+at 15
+note start
+hero 1
+camto 2747 471
+note camera on Robin
+hclick -45 8
+wait 2500
+note walk 1 (along the tower top)
+hclick 45 -8
+wait 2500
+note walk 2 (back)
+cam left 900
+cam down 500
+note camera moved away
+hero 1
+hero 1
+note hero key twice (the camera jumps to him)
+hclick -30 30
+wait 2500
+note walk 3
+nohero
+wait 500
+hero 1
+hclick 30 -30
+wait 2500
+note walk 4
+at 1200
+note end of the scenario

@@ -1,0 +1,283 @@
+net_test (WP-02, A0.4) 2026-11-29 21:23:51  seed 777  --quick
+protocol v1, frame <= 32768 B, file <= 8388608 B in chunks <= 32752 B, PBKDF2 100000 iterations; loopback only
+
+T0  environment: delay-loaded ws2_32/bcrypt, elevation
+    ok   ws2_32.dll not loaded before the first Host() (delay-load; Net objects already constructed): before=0 after ctor=0
+    .    bcrypt.dll loaded at start: no (delay-loaded in this exe; another system DLL may load it)
+    .    process elevated: no
+    ok   not elevated, allowElevated=0: Host() -> Ok
+    ok   ws2_32.dll loaded on demand by Host()
+    ok   bcrypt.dll loaded on demand (by the network thread, key derivation)
+    .    PBKDF2 (100000 iterations) took 143 ms
+    ok   listening on 127.0.0.1:51020
+    ok   Shutdown(): thread stopped, listener closed
+  => PASS  (6 checks, 0 failed, 0.1 s)
+
+T1  policy: loopback-only bind, argument checks
+    ok   loopback-only, bind "" -> BindRefused, nothing listens
+    ok   loopback-only, bind "*" -> BindRefused, nothing listens
+    ok   loopback-only, bind "0.0.0.0" -> BindRefused, nothing listens
+    ok   loopback-only, bind "::" -> BindRefused, nothing listens
+    ok   loopback-only, bind "localhost" -> BindRefused, nothing listens
+    ok   loopback-only, bind "192.0.2.1" -> BindRefused, nothing listens
+    ok   bind "::1" -> Ok (Ok, or SystemError without IPv6)
+    ok   maxPlayers 5 -> InvalidArg
+    ok   maxPlayers 1 -> InvalidArg
+    ok   Send() before Host() -> BadState
+    ok   8 bad type rules refused (type < 0x20, min > max, windowed < 6 B, stamp from host, one-way relay, duplicate, stamp in the window header, no direction): 8
+    ok   file rules: size above 8 MB, magic longer than 8 B -> InvalidArg
+    ok   loopback-only client, address 192.0.2.1 -> JoinFailed NotLoopback
+    ok   host1b: Host() -> Ok
+    ok   host1b: ListenerOpened
+    ok   join by name "localhost" (next address after a refused one): slot 1 in 2171 ms
+    ok   Send unregistered type -> InvalidArg
+    ok   Send T_MSG 7 B (min 8) -> InvalidArg
+    ok   Send T_MSG 1025 B (max 1024) -> InvalidArg
+    ok   Send 32768 B payload -> TooLarge
+    ok   client sends a host-only type -> InvalidArg
+    ok   Send a transport type -> InvalidArg
+    ok   host Send to slot 5 -> InvalidArg
+    ok   host Send to an empty slot -> NotConnected
+    ok   Send the largest payload (32767 B) -> Ok
+    ok   largest payload arrives whole
+  => PASS  (26 checks, 0 failed, 2.4 s)
+
+T2  A0.4  100 000 messages, lag 80+-30 ms, in order
+    ok   host2: Host() -> Ok
+    ok   host2: ListenerOpened
+    ok   client joined as player 1
+    .    longest single call on the game thread: Send() 0.12 ms, Poll() 0.15 ms
+    ok   Send() / Poll() never wait for the network (< 20 ms incl. scheduling)
+    ok   20000 messages host->client and 20000 client->host: got 20000 / 20000, corrupt 0 / 0, out of order 0 / 0
+    .    time 0.3 s (57986 messages/s each way)
+    .    one-way delay host->client: min 69.3 avg 110.6 p50 110.5 p99 111.8 max 111.9 ms
+    .    one-way delay client->host: min 65.1 avg 110.8 p50 110.9 p99 112.6 max 112.7 ms
+    ok   no message faster than 80 - 30 ms (the lag is applied)
+    ok   median delay within the simulated range plus queueing (<= 140 ms)
+    .    host sees RTT 218 ms (avg 218), 16445 messages out, 16454 in, 2285633 / 2286414 bytes
+    ok   ping RTT reflects the lag on both sides (100..400 ms): 218
+    ok   no link lost, no fatal error
+    ok   100 messages one every 30 ms (a game tick): all in order
+    .    paced, host->client: min 52.1 avg 81.8 p50 79.3 p99 110.9 max 110.9 ms
+    ok   paced delays spread over 50..110 ms (+ a pass of the loop)
+  => PASS  (11 checks, 0 failed, 3.7 s)
+
+T3  A0.4  file 1 MB (and 8 MB), checks of size and type
+    ok   host3: Host() -> Ok
+    ok   host3: ListenerOpened
+    ok   client joined
+    ok   SendFile 1 MB (kind SAVE, magic GSHR)
+    ok   1 MB file received in 622 ms with lag 80+-30 ms, 400 messages around it in order (400, out of order 0)
+    ok   kind, tags, CRC-32 A8B51074 and every byte equal
+    ok   saved under the receiver's own name: G:\GOG Galaxy\Games\Robin Hood - The Legend of Sherwood\tools\out\coop\ut_net\seed2\recv_1mb.bin
+    ok   file on disk equals the sent one
+    ok   no .part left behind
+    ok   FileSent on the host
+    ok   client SendFile 1 MB (kind DATA)
+    ok   client -> host 1 MB arrives whole, from player 1
+    ok   SendFile 8 MB (the limit)
+    ok   8 MB arrives whole in 3.0 s with the lag
+    ok   client may not send a host-only kind -> InvalidArg
+    ok   8 MB + 1 -> TooLarge
+    ok   content without the kind's magic -> InvalidArg
+    ok   empty file -> InvalidArg
+    ok   unregistered kind -> InvalidArg
+    ok   below the kind's minimum size -> InvalidArg
+    ok   6 files at once: 4 queued, 2 Busy (limit 4)
+    ok   the queued ones arrive (4)
+    ok   in the order sent, each one whole
+    ok   link stayed up
+  => PASS  (24 checks, 0 failed, 6.1 s)
+
+T4  A0.4  disconnect, return with the token; half-open; kick
+    ok   host4: Host() -> Ok
+    ok   host4: ListenerOpened
+    ok   client joined as player 1
+    ok   session full: the listener closed (SessionFull)
+    ok   messages flow
+    ok   reset: client LinkLost, host PeerLost(player 1)
+    .    host: PeerLost reason Reset
+    ok   returned with the token: LinkRestored + PeerRestored in 101 ms
+    ok   same player number after the return (1)
+    ok   listener reopened for the returning player only (ListenerOpened b=1)
+    ok   listener closed again once the place was retaken
+    ok   messages flow after the return
+    ok   no PeerJoined / PeerLeft: the same player came back
+    ok   host4b: Host() -> Ok
+    ok   host4b: ListenerOpened
+    ok   two clients joined (1, 2)
+    ok   listener closed (full)
+    ok   player 1 returned while player 2 stayed connected on the same port
+    ok   binding the port again worked (no ListenFailed)
+    ok   player 2 unaffected
+    ok   host4c: Host() -> Ok
+    ok   host4c: ListenerOpened
+    ok   silent peer with an open socket: host PeerLost(Timeout) after 1500 ms (recvTimeout 1500)
+    ok   after the stall the client notices (LinkLost Reset) and returns, 3107 ms after the stall began
+    ok   messages flow again
+    ok   host4d: Host() -> Ok
+    ok   host4d: ListenerOpened
+    ok   host resets player 1 (no auto-return): host PeerLost, client Left(Reset)
+    ok   a new player while the place is kept -> JoinFailed(Full)
+    ok   PeerLeft(ReturnWindowOver) 1501 ms after the loss (window 1500 ms)
+    ok   afterwards the new player gets place 1
+    ok   host4e: Host() -> Ok
+    ok   host4e: ListenerOpened
+    ok   return with a wrong token -> AUTH_OK result BadToken (host mac valid)
+    ok   the real player 1 is not disturbed
+    ok   host4f: Host() -> Ok
+    ok   host4f: ListenerOpened
+    ok   DropPeer: client Left, host PeerLeft
+    ok   client: Left(Kicked, detail 77) - final, no return attempt
+    ok   no return after a kick
+    ok   host4g: Host() -> Ok
+    ok   host4g: ListenerOpened
+    ok   host: PeerLeft after the client's Shutdown()
+    ok   reason Leaving (BYE arrived)
+    ok   all 200 messages sent just before Shutdown() arrived first (200)
+  => PASS  (44 checks, 0 failed, 8.6 s)
+
+T5  A0.4  wrong password rejected before parsing
+    ok   host5: Host() -> Ok
+    ok   host5: ListenerOpened
+    ok   wrong password -> JoinFailed(AuthFailed) in 142 ms
+    ok   host: authBadMac 1, authRefused 0, authOk 0, no PeerJoined
+    ok   raw: CHALLENGE received (43 B)
+    ok   CHALLENGE: fixed 43-byte block, magic SHCO, version 1
+    ok   garbage fields + wrong mac: connection closed, 0 bytes answered
+    ok   counted as a wrong password (authBadMac +1), not as a version / format refusal (authRefused +0): the fields were not parsed
+    ok   right mac, version 99 -> AUTH_OK result Version, host mac valid
+    ok   right mac, flags 0x80 -> AUTH_OK result Format, host mac valid
+    ok   right mac, magic XXXX -> AUTH_OK result Format, host mac valid
+    ok   host: authRefused 3 (3)
+    ok   hand-built AUTH accepted: player 1 of 4, host mac valid
+    ok   host: PeerJoined(1)
+    ok   address of the player: 127.0.0.86
+    ok   raw player gone: PeerLost
+    ok   fake host listening on 127.0.0.1:51058
+    ok   the client's AUTH matches the spec (mac over hostNonce and bytes +0..+42)
+    ok   AUTH_OK with a wrong mac -> JoinFailed(HostAuthFailed)
+    ok   a server that is not a co-op host -> JoinFailed(NotCoop)
+    ok   host still running
+    ok   neither password appears in the transport log (8956 B)
+  => PASS  (22 checks, 0 failed, 0.7 s)
+
+T6  A0.4  attempt limits
+    ok   host6: Host() -> Ok
+    ok   host6: ListenerOpened
+    ok   4 silent connections got their CHALLENGE
+    ok   the 5th is closed at once without a CHALLENGE
+    ok   the 4 silent ones closed by the host after 600 ms (authTimeout 600 ms)
+    ok   stats: refusedPending 1, authTimeout 4, wrong passwords in total 0 (timeouts do not close the session)
+    ok   3 wrong passwords from 127.0.0.30 refused
+    ok   address banned (bansStarted 1, total 3)
+    ok   4th connection from 127.0.0.30 closed at accept, no CHALLENGE
+    ok   refusedBanned 1
+    ok   right password from 127.0.0.31 joins meanwhile
+    ok   even the right password from the banned address is refused (AuthFailed)
+    ok   after banMs (2 s) 127.0.0.30 gets a CHALLENGE again
+    ok   10th wrong password in total: ListenerClosed(BadAttempts), nothing listens
+    ok   connect now refused by the system (error 10061, 2049 ms)
+    ok   right password meanwhile -> JoinFailed(ConnectFailed)
+    ok   ResetAttemptLimits(): listener open again
+    ok   and the right password joins
+    ok   3 silent connections from 127.0.0.60 -> the 4th is closed at accept
+    ok   wrong passwords in total still 0 after the reset
+    ok   host still running
+  => PASS  (21 checks, 0 failed, 10.4 s)
+
+T7  A0.4  malformed and oversized messages drop the link, no crash
+    ok   host7: Host() -> Ok
+    ok   host7: ListenerOpened
+    ok   witness joined as player 1
+    ok   length field 0                                 -> host drops: Protocol/BadLength, attacker told by BYE: Protocol/BadLength
+    ok   length field 65535 (oversized)                 -> host drops: Protocol/BadLength, attacker told by BYE: Protocol/BadLength
+    ok   length field 32769 (one above the limit)       -> host drops: Protocol/BadLength, attacker told by BYE: Protocol/BadLength
+    ok   transport type 0x1F                            -> host drops: Protocol/UnknownType, attacker told by BYE: Protocol/UnknownType
+    ok   unregistered application type 0x7F             -> host drops: Protocol/UnknownType, attacker told by BYE: Protocol/UnknownType
+    ok   T_MSG 7 B (rule 8..1024)                       -> host drops: Protocol/BadSize, attacker told by BYE: Protocol/BadSize
+    ok   T_MSG 1025 B                                   -> host drops: Protocol/BadSize, attacker told by BYE: Protocol/BadSize
+    ok   AUTH after authentication                      -> host drops: Protocol/BadState, attacker told by BYE: Protocol/BadState
+    ok   CHALLENGE from a client                        -> host drops: Protocol/BadState, attacker told by BYE: Protocol/BadState
+    ok   host-only type from a client                   -> host drops: Protocol/Direction, attacker told by BYE: Protocol/Direction
+    ok   PING 7 B                                       -> host drops: Protocol/BadSize, attacker told by BYE: Protocol/BadSize
+    ok   BYE 3 B                                        -> host drops: Protocol/BadSize, attacker told by BYE: Protocol/BadSize
+    ok   FILE_ABORT with payload                        -> host drops: Protocol/BadSize, attacker told by BYE: Protocol/BadSize
+    ok   INPUT frame above the window (151 > 100+50)    -> host drops: Protocol/FrameFar, attacker told by BYE: Protocol/FrameFar
+    ok   INPUT frame below the window (99)              -> host drops: Protocol/FrameOld, attacker told by BYE: Protocol/FrameOld
+    ok   INPUT epoch from the future (6)                -> host drops: Protocol/FrameEpoch, attacker told by BYE: Protocol/FrameEpoch
+    ok   INPUT while no window is set                   -> host drops: Protocol/WindowClosed, attacker told by BYE: Protocol/WindowClosed
+    ok   FILE_DATA without FILE_BEGIN                   -> host drops: Protocol/FileOrder, attacker told by BYE: Protocol/FileOrder
+    ok   FILE_BEGIN unregistered kind 9                 -> host drops: Protocol/FileKind, attacker told by BYE: Protocol/FileKind
+    ok   FILE_BEGIN host-only kind from a client        -> host drops: Protocol/FileKind, attacker told by BYE: Protocol/FileKind
+    ok   FILE_BEGIN 3 MB for a 2 MB kind                -> host drops: Protocol/FileSize, attacker told by BYE: Protocol/FileSize
+    ok   FILE_BEGIN 9 MB                                -> host drops: Protocol/FileSize, attacker told by BYE: Protocol/FileSize
+    ok   FILE_BEGIN size 0                              -> host drops: Protocol/FileSize, attacker told by BYE: Protocol/FileSize
+    ok   FILE_BEGIN padding not zero                    -> host drops: Protocol/BadSize, attacker told by BYE: Protocol/BadSize
+    ok   file without the kind's magic                  -> host drops: Protocol/FileMagic, attacker told by BYE: Protocol/FileMagic
+    ok   file with a wrong CRC                          -> host drops: Protocol/FileCrc, attacker told by BYE: Protocol/FileCrc
+    ok   FILE_END CRC differs from FILE_BEGIN           -> host drops: Protocol/FileCrc, attacker told by BYE: Protocol/FileCrc
+    ok   FILE_DATA with a gap (offset 50)               -> host drops: Protocol/FileOrder, attacker told by BYE: Protocol/FileOrder
+    ok   FILE_DATA beyond the declared size             -> host drops: Protocol/FileOrder, attacker told by BYE: Protocol/FileOrder
+    ok   FILE_END before all data                       -> host drops: Protocol/FileOrder, attacker told by BYE: Protocol/FileOrder
+    ok   second FILE_BEGIN during a transfer            -> host drops: Protocol/FileOrder, attacker told by BYE: Protocol/FileOrder
+    .    31 of 31 malformed cases dropped with the expected error
+    ok   INPUT inside the window delivered with the player byte stamped by the host (0xEE -> 2)
+    ok   INPUT of an older epoch dropped silently, link kept
+    ok   half a frame and a close: host ends the connection (Reset), nothing delivered
+    ok   flood while the host does not poll (limit 8192 waiting): 8399 sent before the host dropped the sender (Overflow)
+    ok   host sends length field 0 -> client drops: Protocol/BadLength
+    ok   host sends an unregistered type -> client drops: Protocol/UnknownType
+    ok   host sends INPUT while the client has no window (checked at Poll) -> client drops: Protocol/WindowClosed
+    ok   host and witness: no fatal error
+    ok   the witness stayed connected through all cases and still talks
+  => PASS  (43 checks, 0 failed, 7.5 s)
+
+T8  A0.4  four players (star through the host)
+    ok   host8: Host() -> Ok
+    ok   host8: ListenerOpened
+    ok   three clients joined as players 1, 2, 3
+    ok   four players: listener closed (SessionFull)
+    ok   a fifth player cannot even connect (ConnectFailed)
+    ok   each client sent 500 INPUT frames (relayed through the host) and the host broadcast 500 messages: all delivered in 0.2 s
+    ok   host: every frame stamped with its connection's player number, in order (bad 0)
+    ok   clients: relayed frames from the two others only, stamped, in order; broadcast in order (bad 0, order 0)
+    .    broadcast delay host->client 1: min 81.8 p50 110.5 max 111.8 ms
+    ok   host relayed 3000 frames (3 x 500 x 2)
+    ok   player 2 left: PeerLeft(Leaving), listener open again for new players
+    ok   a new player takes place 2
+    ok   no fatal error
+  => PASS  (12 checks, 0 failed, 3.5 s)
+
+T9  fuzz: decoder, frame window, live streams before / after auth
+    ok   decoder: 3000 random streams (125 MB, 43781 frames, 1524 ending in a bad length) cut at random places - equal to the reference: 0 mismatches
+    ok   decoder: Reject() after Header -> Error from then on
+    ok   frame window: 1 000 000 random cases equal to the reference (0 differ)
+    ok   host9: Host() -> Ok
+    ok   host9: ListenerOpened
+    ok   30 rounds of random bytes after authentication (15 to the host, 15 to a client): no crash, no fatal error
+    .    outcome to client: Protocol/BadLength      6
+    .    outcome to client: Protocol/BadSize        2
+    .    outcome to client: Protocol/UnknownType    7
+    .    outcome to host: Protocol/BadLength        4
+    .    outcome to host: Protocol/BadSize          1
+    .    outcome to host: Protocol/UnknownType      10
+    ok   the witness stayed connected and still talks
+    ok   host9b: Host() -> Ok
+    ok   host9b: ListenerOpened
+    ok   60 unauthenticated connections with random bytes: none admitted (bad mac 38, timeout 4, closed early 18)
+    ok   the host still admits the right password afterwards
+  => PASS  (11 checks, 0 failed, 7.3 s)
+
+summary (50.5 s):
+  T0   PASS  environment: delay-loaded ws2_32/bcrypt, elevation
+  T1   PASS  policy: loopback-only bind, argument checks
+  T2   PASS  A0.4  100 000 messages, lag 80+-30 ms, in order
+  T3   PASS  A0.4  file 1 MB (and 8 MB), checks of size and type
+  T4   PASS  A0.4  disconnect, return with the token; half-open; kick
+  T5   PASS  A0.4  wrong password rejected before parsing
+  T6   PASS  A0.4  attempt limits
+  T7   PASS  A0.4  malformed and oversized messages drop the link, no crash
+  T8   PASS  A0.4  four players (star through the host)
+  T9   PASS  fuzz: decoder, frame window, live streams before / after auth
+RESULT: PASS

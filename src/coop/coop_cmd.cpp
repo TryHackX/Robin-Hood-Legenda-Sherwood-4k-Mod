@@ -1075,7 +1075,7 @@ void NoteFrameClosed(Item* items, int n, uint32_t frame, uint32_t closedAt) {
 bool LevelActive() { return g_ok; }
 uint32_t LevelTick() { return g_levelTick; }
 int Delay() { return Session::Delay(); }
-int LocalPlayer() { return 0; }
+int LocalPlayer() { return Session::LocalPlayer(); }      // WP-21b: a client's number from AUTH_OK, else 0
 uint8_t* LiveObject() { return g_ok ? g_live : nullptr; }
 uint8_t* WorldObject() { return g_ok ? g_world : nullptr; }
 uint8_t* PlayerObject(int p) { return (g_ok && p >= 0 && p < kMaxPlayers) ? g_player[p] : nullptr; }

@@ -64,7 +64,8 @@ namespace Coop {
 
     // ================= part 2: for the co-op modules (src\coop\*) ==================================================
     // [Coop] of SherwoodFix.ini (docs\COOP_PLAN.md appendix C); in test mode (SHERWOODFIX_TEST=1) the variables
-    // SHERWOODFIX_COOP, _COOP_ADDR, _COOP_PORT, SHERWOODFIX_SAVEROOT and SHERWOODFIX_TICKMS take precedence.
+    // SHERWOODFIX_COOP, _COOP_ADDR, _COOP_PORT, _COOP_ROLE, _COOP_PASSWORD (WP-21b), SHERWOODFIX_SAVEROOT and
+    // SHERWOODFIX_TICKMS take precedence.
     struct Settings {
         bool enabled;
         bool host;                      // Role=host (default) / join

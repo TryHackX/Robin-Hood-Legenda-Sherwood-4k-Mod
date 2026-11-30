@@ -104,7 +104,7 @@ namespace Coop::Cmd {
     bool  LevelActive();                        // the translator objects exist (a level runs)
     uint32_t LevelTick();                       // the next tick of this level (counted by the command stage)
     int   Delay();                              // D
-    int   LocalPlayer();                        // 0 (the host) until the session layer (WP-21b)
+    int   LocalPlayer();                        // this machine's player: 0 alone / at the host, a client's number (WP-21b)
     uint8_t* LiveObject();
     uint8_t* WorldObject();
     uint8_t* PlayerObject(int p);

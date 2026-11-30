@@ -5,6 +5,7 @@
 #include "coop_hash.h"
 #include "coop_sync.h"
 #include "coop_lockstep.h"
+#include "coop_net.h"
 #include "coop_proto_lockstep.h"
 #include "coop_proto_net.h"
 #include "coop_proto_cmd.h"
@@ -12,6 +13,7 @@
 #include "../test_harness.h"
 
 #include <windows.h>
+#include <intrin.h>
 #include <share.h>
 #include <cstdarg>
 #include <cstdio>
@@ -21,8 +23,9 @@
 
 // See coop_session.h. WP-21a (docs\COOP_PLAN.md §8.2): the lockstep core in the DLL, one instance; the epoch on the
 // load gate; the virtual peer (test) so that the gate, the catch-up, SET_DELAY and the hash exchange run as with a second
-// player. Nothing here is made before DllMain: plain values, plain arrays and pointers only (§9 item 10) - the two cores
-// and the wire's buffers are made in Install().
+// player. WP-21b: the transport (coop_net) - the handshake, SYNC_READY / SYNC_GO with H0, frames over TCP. Nothing here
+// is made before DllMain: plain values, plain arrays and pointers only (§9 item 10) - the two cores, the wire's buffers
+// and the transport are made in Install() / on "co host" / "co join".
 namespace Coop::Session {
 namespace {
 using namespace LockProto;
@@ -32,6 +35,7 @@ using Cmd::Item;
 // RHEngine::Tick, thiscall(E) -> int. coop_tick hooks it: a call to this address runs the whole tick pipeline (stages,
 // contexts, the engine's tick, the "after" parts), exactly what RHGame::Run's call 0x0050FEE6 does.
 constexpr uintptr_t kAddrEngineTick = 0x004C6EF0;
+constexpr uintptr_t kAddrGame = 0x006C0B3C;     // RHGame*
 constexpr int G_Engine = 0x18;      // RHGame: the engine (Run: mov ecx, [ebp+0x18] before the call)
 constexpr int G_State = 0x3550;     // RHGame::Run's state; the tick's result goes here (0x0050FEEB)
 constexpr int G_MsgBox = 0x29A8;    // the message box made from the tick; [box+0xC8] = its animation runs (0x0050FEBF)
@@ -46,7 +50,7 @@ constexpr int kPassPriority = 680;      // after sync's 660 (a "co load" request
 
 enum PeerMode : int { P_OFF = 0, P_ECHO = 1, P_REF = 2 };
 
-SRWLOCK g_lock = SRWLOCK_INIT;          // the verbs' requests and the description (harness thread <-> game thread)
+SRWLOCK g_lock = SRWLOCK_INIT;          // the verbs' requests and the descriptions (harness thread <-> game thread)
 struct Lock {
     Lock() { AcquireSRWLockExclusive(&g_lock); }
     ~Lock() { ReleaseSRWLockExclusive(&g_lock); }
@@ -54,16 +58,65 @@ struct Lock {
     Lock& operator=(const Lock&) = delete;
 };
 
+// ---- the session's messages on the wire (docs\COOP_PLAN.md appendix B: application types 0x30..0x4F; WP-21b) -------
+// Little-endian, fixed sizes (REJECT: a text of 1..200 bytes). The transport checks type, direction and size before
+// anything here reads a byte (NetTypeRule); every field is checked again here.
+enum : uint8_t {
+    T_HELLO      = 0x30,   // client -> host: who I am
+    T_WELCOME    = 0x31,   // host -> client: accepted (player number, D0, N of the hash, the host's name)
+    T_REJECT     = 0x32,   // host -> client: refused - u8 reason, u8 0, the reason in Polish; the host drops the link
+    T_SYNC_READY = 0x33,   // client -> host: my load is done - H0 (core and session camera; total for the log)
+    T_SYNC_GO    = 0x34,   // host -> client: the epoch begins - number, players, D0, N, the host's H0
+    T_SYNC_ABORT = 0x35,   // host -> client: your H0 differs from mine - no epoch with this load (the retry: WP-22)
+    T_PARK       = 0x36,   // host -> client: an epoch began without you - your frame window stays parked
+};
+constexpr uint16_t kSessionProto = 1;
+// HELLO: +0 u16 version | +2 u16 last epoch (0 = none) | +4 u32 CRC-32 of winmm.dll | +8 u32 its size | +12 u32 Game.exe's
+// size | +16 u32 its PE time stamp | +20 u32 its CRC-32 (the byte 0x116 taken as 0) | +24 u16 x87 control word | +26 u8 the
+// client's InputDelay (not binding) | +27 u8 flags 0 | +28 name[32] | +60 CPU[48] | +108 u32 0
+constexpr size_t kHelloLen = 112;
+// WELCOME: +0 u16 version | +2 u8 the client's player number | +3 u8 D0 | +4 u16 N (core every N ticks) | +6 u16 0 | +8 name[32]
+constexpr size_t kWelcomeLen = 40;
+constexpr size_t kRejectMin = 3, kRejectMax = 202;
+// SYNC_READY: +0 u32 load serial | +4 u32 file size | +8 u32 file CRC | +12 u64 H0 core | +20 u64 H0 camera | +28 u64 H0
+// total | +36 u32 level tick of H0 | +40 u16 last epoch | +42 u16 0 | +44 file[28]
+constexpr size_t kReadyLen = 72;
+// SYNC_GO: +0 u16 epoch | +2 u8 members | +3 u8 D0 | +4 u16 N | +6 u16 flags 0 | +8 u32 seed (0 = none: the load's CRC
+// seeded the shared generator on every machine) | +12 u64 the host's H0 core | +20 u64 its camera | +28 u32 its file CRC |
+// +32 u32 its file size | +36 u32 0
+constexpr size_t kGoLen = 40;
+// SYNC_ABORT: +0 u8 reason (1 = H0 differs) | +1 u8 0 | +2 u16 0 | +4 u32 the host's file CRC | +8 u64 its core | +16 u64 its camera
+constexpr size_t kAbortLen = 24;
+// PARK: +0 u16 the epoch begun without you | +2 u16 0
+constexpr size_t kParkLen = 4;
+constexpr double kHelloDeadlineMs = 10000.0;
+
+enum : uint8_t { RJ_VERSION = 1, RJ_BUILD = 2, RJ_EXE = 3, RJ_STATE = 4 };
+
+constexpr NetTypeRule kRules[] = {
+    { T_INPUT, static_cast<uint8_t>(kNetFromClient | kNetFromHost | kNetWindowed | kNetStamp | kNetRelay),
+      static_cast<uint16_t>(kInputMinLen), static_cast<uint16_t>(kInputMaxLen), static_cast<uint8_t>(kInputStampOffset) },
+    { T_HELLO,      kNetFromClient, static_cast<uint16_t>(kHelloLen),  static_cast<uint16_t>(kHelloLen),  0 },
+    { T_WELCOME,    kNetFromHost,   static_cast<uint16_t>(kWelcomeLen), static_cast<uint16_t>(kWelcomeLen), 0 },
+    { T_REJECT,     kNetFromHost,   static_cast<uint16_t>(kRejectMin), static_cast<uint16_t>(kRejectMax), 0 },
+    { T_SYNC_READY, kNetFromClient, static_cast<uint16_t>(kReadyLen),  static_cast<uint16_t>(kReadyLen),  0 },
+    { T_SYNC_GO,    kNetFromHost,   static_cast<uint16_t>(kGoLen),     static_cast<uint16_t>(kGoLen),     0 },
+    { T_SYNC_ABORT, kNetFromHost,   static_cast<uint16_t>(kAbortLen),  static_cast<uint16_t>(kAbortLen),  0 },
+    { T_PARK,       kNetFromHost,   static_cast<uint16_t>(kParkLen),   static_cast<uint16_t>(kParkLen),   0 },
+};
+
 // ---- state (game thread unless noted) -----------------------------------------------------------------------------
 bool      g_installed = false;
-bool      g_test = false;               // test mode: the virtual peer can exist
-Lockstep* g_ls = nullptr;               // this instance's core: player 0, the host
+bool      g_test = false;               // test mode: the virtual peer can exist, the network is loopback only
+Lockstep* g_ls = nullptr;               // this instance's core
 uint8_t   g_d0 = kDefaultDelay;         // [Coop] InputDelay (1..15)
 volatile LONG g_deepEvery = 25;         // the core mixed into the lockstep hash every N epoch ticks (0 = never)
 LARGE_INTEGER g_qpf;
 
 // the epoch
-uint16_t  g_epochNo = 0;
+uint16_t  g_epochNo = 0;                // the last epoch this instance began
+uint8_t   g_epochD0 = kDefaultDelay;
+uint16_t  g_epochDeep = 25;             // N of the running epoch (with the network: the host's)
 uint32_t  g_base = 0;                   // the level tick (coop_cmd's numbering) of epoch tick 0
 uint8_t*  g_game = nullptr;             // the epoch's RHGame
 uint32_t  g_loadSerial = 0;             // Sync::LastLoad's serial when it began
@@ -80,8 +133,8 @@ bool      g_inBurst = false;            // the tick runs from the catch-up loop 
 bool      g_framedSinceTick = true;     // RHGame::Run drew a frame since the last tick
 double    g_lastPulse = 0.0;
 
-// this instance's transport window (Net::SetFrameWindow in WP-21b): set after Attempt() before sending, after Complete(),
-// after BeginEpoch / EndEpoch (docs\coop\WP-20.md §6 item 1)
+// this instance's transport window (Net::SetFrameWindow): set after Attempt() before sending, after Complete(), after
+// BeginEpoch / EndEpoch, parked before Join (docs\coop\WP-20.md §6 item 1)
 bool      g_winSet = false;
 uint16_t  g_winEpoch = 0;
 uint32_t  g_winFirst = 0;
@@ -123,7 +176,7 @@ volatile LONG g_injectReq = -1;         // an epoch tick
 bool      g_injectArmed = false;
 uint32_t  g_injectTick = 0;
 
-// the in-memory wire (instead of coop_net in WP-21b): INPUT payloads with the time they may be polled
+// the in-memory wire of the virtual peer: INPUT payloads with the time they may be polled
 struct WireMsg { double due; uint32_t len; uint8_t data[kInputMaxLen]; };
 WireMsg*  g_toPeer = nullptr;
 int       g_toPeerHead = 0, g_toPeerCount = 0;
@@ -137,13 +190,65 @@ volatile LONG g_burstK = 0;             // test: extra ticks without a frame per
 volatile LONG g_burstPasses = 0;        // ... for so many passes (0 = until "co ls burst 0")
 
 struct Stats {
-    uint32_t epochs, ticks, held, waitAttempts, noEpochAttempts, burstForced, burstCatchUp, burstHeld, noFrameTicks,
+    uint32_t epochs, ticks, held, netHeld, waitAttempts, noEpochAttempts, burstForced, burstCatchUp, burstHeld, noFrameTicks,
              closes, closesEmpty, eventsIn, ctlIn, addFail, decodeFail, sent, linkDrops, stale, wireFull, rejected, ignored,
              peerRejected, peerIgnored, hashNoLight, deepMixed, deepFail, delayRequests, injected, anomalies, noticeKinds[5],
              peerNoticeKinds[5];
     uint64_t bytesSent;
 };
 Stats     g_st;
+
+// ---- the network (WP-21b) ---------------------------------------------------------------------------------------------
+enum NetRole : int { NR_OFF = 0, NR_HOST = 1, NR_CLIENT = 2 };
+enum PeerSt : uint8_t { PS_FREE = 0, PS_AUTHED, PS_WELCOMED, PS_LOST };
+enum NetReq : LONG { REQ_NONE = 0, REQ_HOST, REQ_JOIN, REQ_JOIN_BAD, REQ_LEAVE };
+struct Peer {                           // the host's view of client slot s
+    uint8_t  st;
+    bool     ready;                     // a SYNC_READY not used by an epoch yet
+    uint32_t readySerial, fileSize, fileCrc, h0Tick;
+    uint64_t core, camera, total;
+    uint16_t lastEpoch;
+    double   since;                     // PS_AUTHED: since when (HELLO deadline)
+    uint32_t abortedCore;               // the last H0 refused (one log line per H0)
+    char     name[32];
+    char     file[28];
+};
+struct Ident {                          // who this machine is (HELLO); computed once, at the first start of the network
+    bool     done;
+    uint32_t buildCrc, buildSize, exeSize, exeStamp, exeCrc;
+    uint16_t x87;
+    char     cpu[48];
+};
+struct NetCount {
+    uint32_t polled, msgs, inputs, hellos, welcomes, rejects, readies, gos, aborts, parks, sendFail, rejectedFrames, inputsIgnored,
+             lost, restored, joinFails, fatal, refusedGo, dropped;
+};
+Net*      g_net = nullptr;              // made on the first "co host" / "co join"; Shutdown() and reused - never deleted
+int       g_role = NR_OFF;              // while the transport runs
+uint8_t   g_me = 0;                     // this machine's player number (a client: from Joined)
+bool      g_joined = false;             // client: authenticated (Joined / LinkRestored)
+bool      g_welcomed = false;           // client: WELCOME came
+bool      g_everLost = false;           // client: the link was lost at least once
+uint8_t   g_hostD0 = 0;
+uint16_t  g_hostDeep = 0;
+char      g_hostName[32] = {};
+uint32_t  g_readySerial = 0;            // client: the load whose SYNC_READY went out (0 = none)
+uint8_t   g_goHeld[kGoLen];             // client: a SYNC_GO that cannot be applied yet - nothing after it is polled
+bool      g_goHeldValid = false;
+uint8_t*  g_holdGame = nullptr;         // the RHGame whose tick 0 stage 260 holds for the network
+Peer      g_peer[kMaxPlayers];
+bool      g_listening = false;
+uint32_t  g_waitSig = 0;                // the host's "waiting for ..." line: logged when this signature changes
+bool      g_stopReq = false;            // the transport ended for good (Fatal, REJECT, JoinFailed, Left): stop it in the pulse
+char      g_stopWhy[160] = {};
+char      g_netEnd[200] = "-";          // the last reason the network ended (co net)
+double    g_lastNetPoll = 0.0, g_lastNetDesc = 0.0;
+NetCount  g_nc;
+Ident     g_id;
+volatile LONG g_netReq = REQ_NONE;      // verbs -> game thread
+char      g_reqAddr[128] = {};          // (g_lock) co join ADDR
+volatile LONG g_lagReqMean = -1, g_lagReqJitter = 0, g_netFreezeReq = 0;
+char      g_netDesc[1400] = "net role=off";   // "co net" (g_lock)
 
 // the test session's file coop_<s>_<tag>_ls.txt
 FILE*     g_lsFile = nullptr;
@@ -189,6 +294,7 @@ bool ValidName(const char* s) {
 }
 
 const char* PeerModeName(int m) { return m == P_ECHO ? "echo" : (m == P_REF ? "ref" : "off"); }
+const char* RoleName(int r) { return r == NR_HOST ? "host" : (r == NR_CLIENT ? "client" : "off"); }
 
 void MaskText(uint8_t mask, char* out, size_t size) {
     size_t pos = 0;
@@ -197,6 +303,13 @@ void MaskText(uint8_t mask, char* out, size_t size) {
         if (mask & (1u << p)) pos += static_cast<size_t>(std::snprintf(out + pos, size - pos, pos ? ",%d" : "%d", p));
     }
     if (!pos) std::snprintf(out, size, "-");
+}
+
+// a name from the wire: printable ASCII only, always terminated
+void CopyName(char* dst, size_t size, const uint8_t* src, size_t n) {
+    size_t k = 0;
+    for (; k < n && k + 1 < size && src[k]; ++k) dst[k] = (src[k] >= 0x20 && src[k] < 0x7F) ? static_cast<char>(src[k]) : '?';
+    dst[k] = 0;
 }
 
 // The test session's file: open while coop_hash runs a session (co rec / co play), named like its files. `tick` = the
@@ -219,22 +332,27 @@ void LsSync(uint32_t tick, uint32_t* sessionTick) {
     std::snprintf(g_lsName, sizeof(g_lsName), "%s", name);
     std::snprintf(g_lsTag, sizeof(g_lsTag), "%s", tag);
     g_lsLines = 0;
-    std::fprintf(g_lsFile, "# coop_session '%s' tag %s: epoch %u (players %s, D0=%u, local 0 = host), epoch tick 0 = level tick %u; session "
-                           "tick %u = epoch tick %u; peer %s%s%s%s; the core of the full hash mixed in every %ld ticks; tick %u ms\n",
-                 name, tag, g_epochNo, g_peerOn ? "0,1" : "0", g_d0, g_base, st, tick, PeerModeName(g_peerMode),
-                 g_peerMode == P_REF ? " (" : "", g_peerMode == P_REF ? g_refName : "", g_peerMode == P_REF ? ")" : "", g_deepEvery,
-                 Coop::TickMs());
+    char players[16];
+    MaskText(g_ls->Members(), players, sizeof(players));
+    std::fprintf(g_lsFile, "# coop_session '%s' tag %s: epoch %u (players %s, D0=%u, local %u, network %s), epoch tick 0 = level tick %u; "
+                           "session tick %u = epoch tick %u; peer %s%s%s%s; the core of the full hash mixed in every %u ticks; tick %u ms\n",
+                 name, tag, g_epochNo, players, g_epochD0, g_ls->LocalPlayer(), RoleName(g_role), g_base, st, tick, PeerModeName(g_peerMode),
+                 g_peerMode == P_REF ? " (" : "", g_peerMode == P_REF ? g_refName : "", g_peerMode == P_REF ? ")" : "",
+                 g_role != NR_OFF ? static_cast<unsigned>(g_epochDeep) : static_cast<unsigned>(g_deepEvery), Coop::TickMs());
     std::fprintf(g_lsFile, "# <epoch tick> <lockstep hash> light= core= lt=<level tick> st=<session tick> D=<delay after the tick> w=<ms "
                            "waited> a=<ahead> nf=<1: no frame drawn since the tick before> b=<1: a catch-up / burst tick> cu=<hint CatchUp>\n");
 }
 
-// ---- the transport (in-memory wire; coop_net in WP-21b) --------------------------------------------------------------
+void NetPump(int budget);
+
+// ---- the transport window and the frames ----------------------------------------------------------------------------
 void SetOurWindow() {
     const LsWindow w = g_ls->Window();
     g_winSet = true;
     g_winEpoch = w.epoch;
     g_winFirst = w.first;
     g_winSpan = w.span;
+    if (g_net) g_net->SetFrameWindow(w.epoch, w.first, w.span);
 }
 
 void SetPeerWindow() {
@@ -260,13 +378,29 @@ void Push(WireMsg* q, int& head, int& count, const uint8_t* p, size_t n) {
     ++count;
 }
 
+// What the attempt / Complete closed goes out: with the network to every other member of the epoch (the host) or to
+// the host (a client) - the transport's window was set before (SetOurWindow); alone to the virtual peer's wire.
 void SendOurs() {
     const uint8_t* p = nullptr;
     size_t n = 0;
     while (g_ls->NextOutgoing(p, n)) {
         ++g_st.sent;
         g_st.bytesSent += n;
-        if (g_peerOn) Push(g_toPeer, g_toPeerHead, g_toPeerCount, p, n);
+        if (g_role == NR_HOST) {
+            const uint8_t members = g_ls->Members();
+            for (int s = 1; s < kMaxPlayers; ++s) {
+                if (!(members & (1u << s))) continue;
+                const NetResult r = g_net->Send(s, T_INPUT, p, n);
+                if (r != NetResult::Ok) NoteLimited(g_nc.sendFail, 10, "INPUT (%u bytes) to player %d not queued: %s.", static_cast<unsigned>(n), s,
+                                                    Net::ResultText(r));
+            }
+        } else if (g_role == NR_CLIENT) {
+            const NetResult r = g_net->Send(0, T_INPUT, p, n);
+            if (r != NetResult::Ok) NoteLimited(g_nc.sendFail, 10, "INPUT (%u bytes) to the host not queued: %s.", static_cast<unsigned>(n),
+                                                Net::ResultText(r));
+        } else if (g_peerOn) {
+            Push(g_toPeer, g_toPeerHead, g_toPeerCount, p, n);
+        }
     }
 }
 
@@ -342,7 +476,10 @@ void ClearWire() {
 
 // ---- notices --------------------------------------------------------------------------------------------------------
 void Notice(bool peer, const LsNotice& n) {
-    const char* who = peer ? "the virtual peer (player 1)" : "this instance (player 0)";
+    char me[48];
+    if (peer) std::snprintf(me, sizeof(me), "the virtual peer (player 1)");
+    else std::snprintf(me, sizeof(me), "this instance (player %u)", g_ls->LocalPlayer());
+    const char* who = me;
     const uint32_t level = g_base + n.tick;
     char players[16];
     MaskText(n.players, players, sizeof(players));
@@ -356,7 +493,7 @@ void Notice(bool peer, const LsNotice& n) {
             break;
         case LsNoticeKind::StallTimeout:
             std::snprintf(text, sizeof(text), "%s: StallTimeout - epoch tick %u (level %u) has waited %u ms for player(s) %s (the session "
-                          "decides: WP-43; one instance - it waits on)", who, n.tick, level, n.ms, players);
+                          "decides: WP-43; today it waits on)", who, n.tick, level, n.ms, players);
             warn = true;
             break;
         case LsNoticeKind::StallEnd:
@@ -529,7 +666,9 @@ void PeerStep() {
     }
 }
 
+// The frames and messages that came meanwhile: the transport (with the network) or the virtual peer's wire.
 void Exchange() {
+    if (g_role != NR_OFF) { NetPump(64); return; }
     DeliverToUs();
     PeerStep();
     DeliverToUs();
@@ -561,50 +700,73 @@ void EndEpochNow(const char* why) {
     std::memset(g_local, 0, sizeof(g_local));
 }
 
+// An epoch with the network: what SYNC_GO carries (the host makes it, a client takes it from the wire).
+struct EpochPlan {
+    uint16_t epoch;
+    uint8_t  members;
+    uint8_t  local;
+    uint8_t  d0;
+    uint16_t deep;
+};
+
 // The epoch begins on the load gate (stage 260, right after coop_sync's 250): the level's state "after the load and
-// PostInitialize" is the start state; epoch tick 0 is the next level tick (docs\COOP_PLAN.md §3.5).
-bool BeginEpochNow(Tick::Info& t) {
-    int mode = g_peerModeNext;
-    char refName[32], refTag[32];
-    {
-        Lock lock;
-        std::snprintf(refName, sizeof(refName), "%s", g_refName);
-        std::snprintf(refTag, sizeof(refTag), "%s", g_refTag);
-    }
-    if (!g_test || !g_peerLs) mode = P_OFF;
-    if (mode == P_REF && !LoadRef(refName, refTag)) mode = P_ECHO;
-    uint16_t no = static_cast<uint16_t>(g_epochNo + 1);
-    if (no == 0) no = 1;
+// PostInitialize" is the start state; epoch tick 0 is the next level tick (docs\COOP_PLAN.md §3.5). plan == nullptr:
+// alone (WP-21a), with the virtual peer in test mode; else the network's epoch.
+bool BeginEpochNow(uint8_t* game, const EpochPlan* plan) {
+    int mode = P_OFF;
     LsEpoch e;
-    e.epoch = no;
-    e.localPlayer = 0;
-    e.delay = g_d0;
-    e.members = 0x1;
-    // the peer first: if its epoch cannot begin, this one runs alone (a member without frames would hold the gate)
-    g_peerOn = false;
-    if (mode != P_OFF) {
-        LsEpoch pe = e;
-        pe.members = 0x3;
-        pe.localPlayer = 1;
-        if (g_peerLs->BeginEpoch(pe) == LsResult::Ok) {
-            g_peerOn = true;
-            e.members = 0x3;
-        } else {
-            NoteLimited(g_st.anomalies, 5, "the virtual peer's epoch %u could not begin - this epoch runs without it.", no);
-            mode = P_OFF;
+    if (plan) {
+        e.epoch = plan->epoch;
+        e.localPlayer = plan->local;
+        e.delay = plan->d0;
+        e.members = plan->members;
+        g_peerOn = false;
+        if (g_peerLs && g_peerLs->InEpoch()) g_peerLs->EndEpoch();
+    } else {
+        mode = g_peerModeNext;
+        char refName[32], refTag[32];
+        {
+            Lock lock;
+            std::snprintf(refName, sizeof(refName), "%s", g_refName);
+            std::snprintf(refTag, sizeof(refTag), "%s", g_refTag);
+        }
+        if (!g_test || !g_peerLs) mode = P_OFF;
+        if (mode == P_REF && !LoadRef(refName, refTag)) mode = P_ECHO;
+        uint16_t no = static_cast<uint16_t>(g_epochNo + 1);
+        if (no == 0) no = 1;
+        e.epoch = no;
+        e.localPlayer = 0;
+        e.delay = g_d0;
+        e.members = 0x1;
+        // the peer first: if its epoch cannot begin, this one runs alone (a member without frames would hold the gate)
+        g_peerOn = false;
+        if (mode != P_OFF) {
+            LsEpoch pe = e;
+            pe.members = 0x3;
+            pe.localPlayer = 1;
+            if (g_peerLs->BeginEpoch(pe) == LsResult::Ok) {
+                g_peerOn = true;
+                e.members = 0x3;
+            } else {
+                NoteLimited(g_st.anomalies, 5, "the virtual peer's epoch %u could not begin - this epoch runs without it.", no);
+                mode = P_OFF;
+            }
         }
     }
     const LsResult r = g_ls->BeginEpoch(e);
     if (r != LsResult::Ok) {
         if (g_peerOn) g_peerLs->EndEpoch();
         g_peerOn = false;
-        NoteLimited(g_st.anomalies, 5, "BeginEpoch(%u) refused: %s - the tick is held.", no, Lockstep::ResultText(r));
+        NoteLimited(g_st.anomalies, 5, "BeginEpoch(%u, players 0x%X, local %u, D0 %u) refused: %s - the tick is held.", e.epoch, e.members,
+                    e.localPlayer, e.delay, Lockstep::ResultText(r));
         return false;
     }
-    g_epochNo = no;
+    g_epochNo = e.epoch;
+    g_epochD0 = e.delay;
+    g_epochDeep = plan ? plan->deep : static_cast<uint16_t>(g_deepEvery < 0 ? 0 : (g_deepEvery > 0xFFFF ? 0xFFFF : g_deepEvery));
     g_peerMode = mode;
     g_base = Cmd::LevelTick();
-    g_game = t.game;
+    g_game = game;
     Sync::LoadInfo li{};
     g_loadSerial = Sync::LastLoad(li) ? li.serial : 0;
     std::memset(g_local, 0, sizeof(g_local));
@@ -615,17 +777,28 @@ bool BeginEpochNow(Tick::Info& t) {
     g_peerDue = NowMs();
     g_peerTicks = g_peerRefUsed = g_peerEchoUsed = g_peerWaitHash = 0;
     ClearWire();
-    SetOurWindow();
+    SetOurWindow();                             // before SYNC_GO goes out / before the next Poll (WP-20 §6 item 1)
     if (g_peerLs) SetPeerWindow();
     ++g_st.epochs;
     // input taken outside an epoch is dropped (docs\COOP_PLAN.md §3.5)
     Cmd::ResetQueue("an epoch begins - input from before it is dropped");
-    Logger::Info("Coop: session - epoch %u begins at level tick %u (the load gate opened): players %s, D0=%u, this instance = player 0 (host)%s%s%s; "
-                 "last load %u '%s' (%s, %u bytes, CRC %08X), H0 %s core %016llX camera %016llX before level tick %u; frame window %u/%u+%u.",
-                 no, g_base, g_peerOn ? "0 and 1 (the virtual peer)" : "0", g_d0, g_peerOn ? ", peer " : "", g_peerOn ? PeerModeName(mode) : "",
-                 mode == P_REF ? " (reference loaded)" : "", li.serial, li.file, li.inPlace ? "in place" : "a new RHGame", li.size, li.crc,
-                 li.h0Valid ? "taken" : "NOT taken", static_cast<unsigned long long>(li.h0Core), static_cast<unsigned long long>(li.h0Camera),
-                 li.h0Tick, g_winEpoch, g_winFirst, g_winSpan);
+    char players[16];
+    MaskText(e.members, players, sizeof(players));
+    if (plan) {
+        Logger::Info("Coop: session - epoch %u begins at level tick %u (%s): players %s, D0=%u, N=%u, this instance = player %u (%s); last load %u "
+                     "'%s' (%s, %u bytes, CRC %08X), H0 %s core %016llX camera %016llX before level tick %u; frame window %u/%u+%u.",
+                     e.epoch, g_base, g_role == NR_HOST ? "every client's SYNC_READY matched - SYNC_GO goes out" : "the host's SYNC_GO", players,
+                     e.delay, g_epochDeep, e.localPlayer, RoleName(g_role), li.serial, li.file, li.inPlace ? "in place" : "a new RHGame", li.size,
+                     li.crc, li.h0Valid ? "taken" : "NOT taken", static_cast<unsigned long long>(li.h0Core),
+                     static_cast<unsigned long long>(li.h0Camera), li.h0Tick, g_winEpoch, g_winFirst, g_winSpan);
+    } else {
+        Logger::Info("Coop: session - epoch %u begins at level tick %u (the load gate opened): players %s, D0=%u, this instance = player 0 (host)%s%s%s; "
+                     "last load %u '%s' (%s, %u bytes, CRC %08X), H0 %s core %016llX camera %016llX before level tick %u; frame window %u/%u+%u.",
+                     e.epoch, g_base, g_peerOn ? "0 and 1 (the virtual peer)" : "0", g_d0, g_peerOn ? ", peer " : "", g_peerOn ? PeerModeName(mode) : "",
+                     mode == P_REF ? " (reference loaded)" : "", li.serial, li.file, li.inPlace ? "in place" : "a new RHGame", li.size, li.crc,
+                     li.h0Valid ? "taken" : "NOT taken", static_cast<unsigned long long>(li.h0Core), static_cast<unsigned long long>(li.h0Camera),
+                     li.h0Tick, g_winEpoch, g_winFirst, g_winSpan);
+    }
     return true;
 }
 
@@ -639,6 +812,621 @@ void CheckEpochEnd(const uint8_t* game) {
         return;
     }
     if (g_ls->Failed()) EndEpochNow("the core failed (no memory) - a new epoch at the gate (one instance: its own resync)");
+}
+
+// ---- the network: identity, messages, handshake, SYNC ----------------------------------------------------------------
+void NetLog(void*, int level, const char* text) {      // the network thread (Logger is thread-safe)
+    if (level >= 2) Logger::Error("Coop: net - %s", text);
+    else if (level == 1) Logger::Warn("Coop: net - %s", text);
+    else Logger::Info("Coop: net - %s", text);
+}
+
+// CRC-32 and size of a file (zeroAt: that byte taken as 0, -1 = none)
+bool FileCrc(const wchar_t* path, long long zeroAt, uint32_t& crc, uint32_t& size) {
+    HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                           FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    static uint8_t buf[64 * 1024];
+    uint32_t c = 0;
+    long long pos = 0;
+    DWORD got = 0;
+    while (ReadFile(h, buf, sizeof(buf), &got, nullptr) && got) {
+        if (zeroAt >= pos && zeroAt < pos + got) buf[zeroAt - pos] = 0;
+        c = NetProto::Crc32(c, buf, got);
+        pos += got;
+    }
+    CloseHandle(h);
+    crc = c;
+    size = static_cast<uint32_t>(pos);
+    return true;
+}
+
+void ComputeIdentity() {
+    if (g_id.done) return;
+    g_id.done = true;
+    wchar_t path[MAX_PATH];
+    HMODULE self = nullptr;
+    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           reinterpret_cast<LPCWSTR>(&ComputeIdentity), &self) &&
+        GetModuleFileNameW(self, path, MAX_PATH)) {
+        FileCrc(path, -1, g_id.buildCrc, g_id.buildSize);
+    }
+    if (GetModuleFileNameW(nullptr, path, MAX_PATH)) FileCrc(path, 0x116, g_id.exeCrc, g_id.exeSize);
+    const auto* base = reinterpret_cast<const uint8_t*>(GetModuleHandleW(nullptr));
+    if (base) {
+        const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+        const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS32*>(base + dos->e_lfanew);
+        g_id.exeStamp = nt->FileHeader.TimeDateStamp;
+    }
+    uint16_t cw = 0;
+    __asm fnstcw cw;
+    g_id.x87 = cw;
+    int regs[4] = {};
+    __cpuid(regs, static_cast<int>(0x80000000));
+    if (static_cast<unsigned>(regs[0]) >= 0x80000004u) {
+        char brand[49] = {};
+        for (int i = 0; i < 3; ++i) {
+            __cpuid(regs, static_cast<int>(0x80000002 + i));
+            std::memcpy(brand + 16 * i, regs, 16);
+        }
+        const char* b = brand;
+        while (*b == ' ') ++b;
+        std::snprintf(g_id.cpu, sizeof(g_id.cpu), "%s", b);
+    } else {
+        std::snprintf(g_id.cpu, sizeof(g_id.cpu), "?");
+    }
+    Logger::Info("Coop: session - this machine: winmm.dll %u bytes CRC %08X, Game.exe %u bytes CRC %08X (the byte 0x116 as 0) stamp %08X, x87 %04X, "
+                 "CPU '%s'.", g_id.buildSize, g_id.buildCrc, g_id.exeSize, g_id.exeCrc, g_id.exeStamp, g_id.x87, g_id.cpu);
+}
+
+void MyName(char* out, size_t size) {
+    const Settings& c = Config();
+    if (c.name[0]) { std::snprintf(out, size, "%s", c.name); return; }
+    const char* lab = g_test ? TestHarness::LabName() : nullptr;
+    std::snprintf(out, size, "%s", (lab && lab[0]) ? lab : (g_role == NR_HOST ? "gospodarz" : "gracz"));
+}
+
+bool SendMsg(int slot, uint8_t type, const uint8_t* p, size_t n, const char* what) {
+    const NetResult r = g_net->Send(slot, type, p, n);
+    if (r == NetResult::Ok) return true;
+    NoteLimited(g_nc.sendFail, 10, "%s to %s%d not queued: %s.", what, g_role == NR_HOST ? "player " : "the host ", g_role == NR_HOST ? slot : 0,
+                Net::ResultText(r));
+    return false;
+}
+
+void SendHello() {
+    uint8_t m[kHelloLen] = {};
+    Put16(m + 0, kSessionProto);
+    Put16(m + 2, g_ls->Epoch());
+    Put32(m + 4, g_id.buildCrc);
+    Put32(m + 8, g_id.buildSize);
+    Put32(m + 12, g_id.exeSize);
+    Put32(m + 16, g_id.exeStamp);
+    Put32(m + 20, g_id.exeCrc);
+    Put16(m + 24, g_id.x87);
+    m[26] = g_d0;
+    char name[32];
+    MyName(name, sizeof(name));
+    std::memcpy(m + 28, name, std::strlen(name) < 31 ? std::strlen(name) : 31);
+    std::memcpy(m + 60, g_id.cpu, std::strlen(g_id.cpu) < 47 ? std::strlen(g_id.cpu) : 47);
+    if (SendMsg(0, T_HELLO, m, sizeof(m), "HELLO")) Logger::Info("Coop: session - HELLO to the host (player %u, '%s', last epoch %u).", g_me, name, g_ls->Epoch());
+}
+
+void SendReject(int slot, uint8_t reason, const char* text) {
+    uint8_t m[kRejectMax] = {};
+    m[0] = reason;
+    size_t n = std::strlen(text);
+    if (n > kRejectMax - 2) n = kRejectMax - 2;
+    if (n == 0) { text = "?"; n = 1; }
+    std::memcpy(m + 2, text, n);
+    SendMsg(slot, T_REJECT, m, n + 2, "REJECT");
+    ++g_nc.rejects;
+    Logger::Warn("Coop: session - player %d REFUSED (%u): %s - the link is dropped.", slot, reason, text);
+    g_net->DropPeer(slot, reason);
+    g_peer[slot] = Peer{};
+}
+
+// host: HELLO of client `slot`
+void HostHello(int slot, const uint8_t* m) {
+    ++g_nc.hellos;
+    Peer& p = g_peer[slot];
+    const uint16_t ver = static_cast<uint16_t>(Get16(m + 0));
+    const uint32_t bCrc = Get32(m + 4), bSize = Get32(m + 8), eSize = Get32(m + 12), eStamp = Get32(m + 16), eCrc = Get32(m + 20);
+    char name[32], cpu[48];
+    CopyName(name, sizeof(name), m + 28, 32);
+    CopyName(cpu, sizeof(cpu), m + 60, 48);
+    Logger::Info("Coop: session - HELLO from player %d '%s': session protocol %u, winmm.dll %u bytes CRC %08X, Game.exe %u bytes CRC %08X stamp %08X, "
+                 "x87 %04X (here %04X), CPU '%s', InputDelay %u, last epoch %u.", slot, name, ver, bSize, bCrc, eSize, eCrc, eStamp,
+                 static_cast<unsigned>(Get16(m + 24)), g_id.x87, cpu, m[26], static_cast<unsigned>(Get16(m + 2)));
+    char text[200];
+    if (ver != kSessionProto) {
+        std::snprintf(text, sizeof(text), "Inna wersja protokolu sesji: gospodarz %u, klient %u - zainstaluj te sama wersje moda.", kSessionProto, ver);
+        SendReject(slot, RJ_VERSION, text);
+        return;
+    }
+    if (bCrc != g_id.buildCrc || bSize != g_id.buildSize) {
+        std::snprintf(text, sizeof(text), "Inna budowa moda (winmm.dll): gospodarz %08X/%u B, klient %08X/%u B - obaj musza miec ten sam plik.",
+                      g_id.buildCrc, g_id.buildSize, bCrc, bSize);
+        SendReject(slot, RJ_BUILD, text);
+        return;
+    }
+    if (eCrc != g_id.exeCrc || eSize != g_id.exeSize || eStamp != g_id.exeStamp) {
+        std::snprintf(text, sizeof(text), "Inny Game.exe: gospodarz %08X/%u B, klient %08X/%u B - potrzebna ta sama wersja gry (GOG).", g_id.exeCrc,
+                      g_id.exeSize, eCrc, eSize);
+        SendReject(slot, RJ_EXE, text);
+        return;
+    }
+    p.st = PS_WELCOMED;
+    p.ready = false;
+    p.lastEpoch = static_cast<uint16_t>(Get16(m + 2));
+    std::snprintf(p.name, sizeof(p.name), "%s", name);
+    uint8_t w[kWelcomeLen] = {};
+    Put16(w + 0, kSessionProto);
+    w[2] = static_cast<uint8_t>(slot);
+    w[3] = g_d0;
+    const uint16_t deep = static_cast<uint16_t>(g_deepEvery < 0 ? 0 : (g_deepEvery > 0xFFFF ? 0xFFFF : g_deepEvery));
+    Put16(w + 4, deep);
+    char me[32];
+    MyName(me, sizeof(me));
+    std::memcpy(w + 8, me, std::strlen(me) < 31 ? std::strlen(me) : 31);
+    if (SendMsg(slot, T_WELCOME, w, sizeof(w), "WELCOME")) {
+        ++g_nc.welcomes;
+        Logger::Info("Coop: session - WELCOME to player %d '%s' (D0=%u, the core every %u ticks).", slot, name, g_d0, deep);
+    }
+}
+
+// host: SYNC_READY of client `slot`
+void HostReady(int slot, const uint8_t* m) {
+    ++g_nc.readies;
+    Peer& p = g_peer[slot];
+    if (p.st != PS_WELCOMED) {
+        NoteLimited(g_st.anomalies, 10, "SYNC_READY from player %d before its WELCOME - ignored.", slot);
+        return;
+    }
+    p.ready = true;
+    p.readySerial = Get32(m + 0);
+    p.fileSize = Get32(m + 4);
+    p.fileCrc = Get32(m + 8);
+    p.core = Get64(m + 12);
+    p.camera = Get64(m + 20);
+    p.total = Get64(m + 28);
+    p.h0Tick = Get32(m + 36);
+    p.lastEpoch = static_cast<uint16_t>(Get16(m + 40));
+    CopyName(p.file, sizeof(p.file), m + 44, 28);
+    Logger::Info("Coop: session - SYNC_READY from player %d: its load %u '%s' (%u bytes, CRC %08X), H0 core %016llX camera %016llX (total %016llX) "
+                 "before its level tick %u, last epoch %u.", slot, p.readySerial, p.file, p.fileSize, p.fileCrc, static_cast<unsigned long long>(p.core),
+                 static_cast<unsigned long long>(p.camera), static_cast<unsigned long long>(p.total), p.h0Tick, p.lastEpoch);
+}
+
+// the host's next epoch: newer than its own last one and than every member's (serial arithmetic, as the core checks)
+uint16_t NextEpochNumber(uint8_t members) {
+    uint16_t cur = g_epochNo;
+    bool any = g_epochNo != 0;
+    for (int s = 1; s < kMaxPlayers; ++s) {
+        if (!(members & (1u << s)) || !g_peer[s].lastEpoch) continue;
+        if (!any || int16_t(uint16_t(g_peer[s].lastEpoch - cur)) > 0) cur = g_peer[s].lastEpoch;
+        any = true;
+    }
+    uint16_t next = static_cast<uint16_t>(cur + 1);
+    if (next == 0) next = 1;
+    return next;
+}
+
+// host, stage 260 with the network: tick 0 is held until every connected client sent SYNC_READY with this load's H0
+// (core and camera); then the epoch begins, SYNC_GO goes to the members (PARK to a connected non-member). true = begun.
+bool HostTryStart(Tick::Info& t) {
+    Sync::LoadInfo li{};
+    const bool h0 = Sync::LastLoad(li) && li.h0Valid;
+    int connected = 0, welcomed = 0, ready = 0;
+    uint8_t members = 1;
+    for (int s = 1; s < kMaxPlayers; ++s) {
+        Peer& p = g_peer[s];
+        if (p.st == PS_FREE) continue;
+        ++connected;
+        if (p.st != PS_WELCOMED) continue;
+        ++welcomed;
+        if (!p.ready || !h0) continue;
+        if (p.core != li.h0Core || p.camera != li.h0Camera) {
+            // a load error (docs\COOP_PLAN.md §3.5 step 6): no epoch with this load; the retry and the dumps are WP-22's
+            uint8_t a[kAbortLen] = {};
+            a[0] = 1;
+            Put32(a + 4, li.crc);
+            Put64(a + 8, li.h0Core);
+            Put64(a + 16, li.h0Camera);
+            SendMsg(s, T_SYNC_ABORT, a, sizeof(a), "SYNC_ABORT");
+            ++g_nc.aborts;
+            Logger::Warn("Coop: session - H0 of player %d DIFFERS from the host's: its load '%s' CRC %08X core %016llX camera %016llX, the host's "
+                         "load %u '%s' CRC %08X core %016llX camera %016llX - SYNC_ABORT, no epoch with this load (the retry: WP-22).", s, p.file,
+                         p.fileCrc, static_cast<unsigned long long>(p.core), static_cast<unsigned long long>(p.camera), li.serial, li.file, li.crc,
+                         static_cast<unsigned long long>(li.h0Core), static_cast<unsigned long long>(li.h0Camera));
+            p.ready = false;
+            continue;
+        }
+        ++ready;
+        members |= static_cast<uint8_t>(1u << s);
+    }
+    if (!h0 || connected == 0 || ready < connected) {
+        const uint32_t sig = (li.serial << 12) | (static_cast<uint32_t>(h0) << 9) | (static_cast<uint32_t>(connected) << 6) |
+                             (static_cast<uint32_t>(welcomed) << 3) | static_cast<uint32_t>(ready);
+        if (sig != g_waitSig) {
+            g_waitSig = sig;
+            Logger::Info("Coop: session - the host holds level tick %u (load %u '%s', H0 %s): clients connected %d, welcomed %d, ready with an equal H0 %d "
+                         "- the epoch begins when every connected client is ready.", Cmd::LevelTick(), li.serial, li.file, h0 ? "taken" : "not yet",
+                         connected, welcomed, ready);
+        }
+        return false;
+    }
+    EpochPlan plan{};
+    plan.epoch = NextEpochNumber(members);
+    plan.members = members;
+    plan.local = 0;
+    plan.d0 = g_d0;
+    plan.deep = static_cast<uint16_t>(g_deepEvery < 0 ? 0 : (g_deepEvery > 0xFFFF ? 0xFFFF : g_deepEvery));
+    if (!BeginEpochNow(t.game, &plan)) return false;    // the window is set inside, before SYNC_GO goes out
+    uint8_t go[kGoLen] = {};
+    Put16(go + 0, plan.epoch);
+    go[2] = plan.members;
+    go[3] = plan.d0;
+    Put16(go + 4, plan.deep);
+    Put64(go + 12, li.h0Core);
+    Put64(go + 20, li.h0Camera);
+    Put32(go + 28, li.crc);
+    Put32(go + 32, li.size);
+    for (int s = 1; s < kMaxPlayers; ++s) {
+        Peer& p = g_peer[s];
+        if (members & (1u << s)) {
+            p.ready = false;                    // used by this epoch
+            if (SendMsg(s, T_SYNC_GO, go, sizeof(go), "SYNC_GO")) {
+                ++g_nc.gos;
+                Logger::Info("Coop: session - SYNC_GO to player %d '%s': epoch %u, players 0x%X, D0=%u, N=%u.", s, p.name, plan.epoch, plan.members,
+                             plan.d0, plan.deep);
+            }
+        } else if (p.st == PS_WELCOMED) {
+            uint8_t park[kParkLen] = {};
+            Put16(park, plan.epoch);
+            if (SendMsg(s, T_PARK, park, sizeof(park), "PARK")) ++g_nc.parks;
+        }
+    }
+    LsLine("E sync-go epoch=%u members=%u d0=%u deep=%u\n", plan.epoch, plan.members, plan.d0, plan.deep);
+    Sync::Go();                                 // (the load gate's hold was released before H0 could be taken: no effect)
+    return true;
+}
+
+// client, stage 260 with the network: the load gate opened (H0 taken) - SYNC_READY once per load
+void ClientReady() {
+    if (!g_welcomed) return;
+    Sync::LoadInfo li{};
+    if (!Sync::LastLoad(li) || !li.h0Valid || li.serial == g_readySerial) return;
+    uint8_t m[kReadyLen] = {};
+    Put32(m + 0, li.serial);
+    Put32(m + 4, li.size);
+    Put32(m + 8, li.crc);
+    Put64(m + 12, li.h0Core);
+    Put64(m + 20, li.h0Camera);
+    Put64(m + 28, li.h0Total);
+    Put32(m + 36, li.h0Tick);
+    Put16(m + 40, g_ls->Epoch());
+    std::memcpy(m + 44, li.file, std::strlen(li.file) < 27 ? std::strlen(li.file) : 27);
+    if (!SendMsg(0, T_SYNC_READY, m, sizeof(m), "SYNC_READY")) return;
+    g_readySerial = li.serial;
+    ++g_nc.readies;
+    Logger::Info("Coop: session - SYNC_READY to the host: load %u '%s' (%u bytes, CRC %08X), H0 core %016llX camera %016llX before level tick %u - "
+                 "tick 0 held until SYNC_GO.", li.serial, li.file, li.size, li.crc, static_cast<unsigned long long>(li.h0Core),
+                 static_cast<unsigned long long>(li.h0Camera), li.h0Tick);
+}
+
+// client: the held SYNC_GO - true when it is done with (applied or refused), false = not now (a tick or a phase runs)
+bool ClientApplyGo() {
+    const uint8_t* m = g_goHeld;
+    if (g_runPending || Coop::Context() != Ctx::Live) return false;
+    EpochPlan plan{};
+    plan.epoch = static_cast<uint16_t>(Get16(m + 0));
+    plan.members = m[2];
+    plan.d0 = m[3];
+    plan.deep = static_cast<uint16_t>(Get16(m + 4));
+    plan.local = g_me;
+    const uint64_t hCore = Get64(m + 12), hCam = Get64(m + 20);
+    Sync::LoadInfo li{};
+    const bool have = Sync::LastLoad(li) && li.h0Valid;
+    uint8_t* game = *reinterpret_cast<uint8_t* const volatile*>(kAddrGame);
+    const char* why = nullptr;
+    if (!g_welcomed) why = "before WELCOME";
+    else if (!Cmd::LevelActive() || !game || game != g_holdGame) why = "no level held at tick 0 here";
+    else if (!have || li.serial != g_readySerial) why = "not the load this machine reported";
+    else if (hCore != li.h0Core || hCam != li.h0Camera) why = "the host's H0 differs from this machine's";
+    else if (!(plan.members & 1u) || !(plan.members & (1u << g_me)) || (plan.members & ~0x0Fu)) why = "the players do not hold the host and this machine";
+    else if (plan.d0 < 1 || plan.d0 > kMaxDelay) why = "D0 out of 1..15";
+    if (why) {
+        ++g_nc.refusedGo;
+        Logger::Warn("Coop: session - SYNC_GO (epoch %u, players 0x%X, D0 %u, host's H0 core %016llX camera %016llX) REFUSED: %s (this load %u, H0 core "
+                     "%016llX camera %016llX) - no epoch here (the host waits; the resync is WP-22).", plan.epoch, plan.members, plan.d0,
+                     static_cast<unsigned long long>(hCore), static_cast<unsigned long long>(hCam), why, li.serial,
+                     static_cast<unsigned long long>(li.h0Core), static_cast<unsigned long long>(li.h0Camera));
+        return true;
+    }
+    if (g_ls->InEpoch()) EndEpochNow("the host began a new epoch");
+    if (!BeginEpochNow(game, &plan)) return true;
+    LsLine("E sync-go epoch=%u members=%u d0=%u deep=%u\n", plan.epoch, plan.members, plan.d0, plan.deep);
+    Sync::Go();                                 // (no effect unless the load gate still holds)
+    return true;
+}
+
+// a received INPUT: the core checks it whole (WP-20 §2.7); Rejected - the host drops that client, a client ends its epoch
+void OnNetInput(const NetEvent& ev) {
+    ++g_nc.inputs;
+    if (!g_ls->InEpoch()) { ++g_nc.inputsIgnored; return; }
+    LsInputInfo info;
+    const int from = g_role == NR_HOST ? static_cast<int>(ev.slot) : 0;
+    const LsInput r = g_ls->OnInput(ev.data.data(), ev.data.size(), from, &info);
+    if (r == LsInput::Ignored) { ++g_st.ignored; return; }
+    if (r != LsInput::Rejected) return;
+    ++g_nc.rejectedFrames;
+    Logger::Warn("Coop: session - the frame %u (epoch %u) of player %u from %s REJECTED: %s / %s.", info.frame, info.epoch, info.player,
+                 g_role == NR_HOST ? "a client" : "the host", Lockstep::ErrorText(info.error), InputErrText(info.parse));
+    if (g_role == NR_HOST) {
+        g_net->DropPeer(from, 0);
+        g_peer[from].st = PS_FREE;
+        g_peer[from].ready = false;
+    } else {
+        EndEpochNow("a frame of the host was rejected (the resync: WP-22)");
+    }
+}
+
+void HostEvent(const NetEvent& ev) {
+    const int s = ev.slot;
+    const bool slotOk = s >= 1 && s < kMaxPlayers;
+    switch (ev.kind) {
+        case NetEventKind::ListenerOpened:
+            g_listening = true;
+            Logger::Info("Coop: session - the host listens on port %u%s.", ev.a, ev.b ? " (only for a returning player)" : "");
+            break;
+        case NetEventKind::ListenerClosed:
+            g_listening = false;
+            Logger::Info("Coop: session - the listener closed: %s.", Net::ReasonText(static_cast<NetReason>(ev.a)));
+            break;
+        case NetEventKind::PeerJoined:
+            if (!slotOk) break;
+            g_peer[s] = Peer{};
+            g_peer[s].st = PS_AUTHED;
+            g_peer[s].since = NowMs();
+            Logger::Info("Coop: session - player %d joined (%.*s) - waiting for its HELLO.", s, static_cast<int>(ev.data.size() < 60 ? ev.data.size() : 60),
+                         ev.data.empty() ? "" : reinterpret_cast<const char*>(ev.data.data()));
+            break;
+        case NetEventKind::PeerRestored:
+            if (!slotOk) break;
+            ++g_nc.restored;
+            g_peer[s].st = PS_AUTHED;
+            g_peer[s].ready = false;
+            g_peer[s].since = NowMs();
+            Logger::Warn("Coop: session - player %d is back on a new connection - HELLO again; %s.", s,
+                         g_ls->InEpoch() ? "the running epoch does not take him back (the resync: WP-22)" : "no epoch runs");
+            break;
+        case NetEventKind::PeerLost:
+            if (!slotOk) break;
+            ++g_nc.lost;
+            g_peer[s].st = PS_LOST;
+            g_peer[s].ready = false;
+            Logger::Warn("Coop: session - player %d LOST (%s/%u) - his place waits for the return; %s.", s, Net::ReasonText(static_cast<NetReason>(ev.a)),
+                         ev.b, g_ls->InEpoch() ? "the epoch's gate waits for his frames (the decision: WP-43)" : "no epoch runs");
+            break;
+        case NetEventKind::PeerLeft:
+            if (!slotOk) break;
+            g_peer[s] = Peer{};
+            Logger::Warn("Coop: session - player %d left (%s); his place is free.", s, Net::ReasonText(static_cast<NetReason>(ev.a)));
+            break;
+        case NetEventKind::Message:
+            ++g_nc.msgs;
+            if (ev.type == T_INPUT) { OnNetInput(ev); break; }
+            if (!slotOk) break;
+            if (ev.type == T_HELLO && ev.data.size() == kHelloLen) {
+                if (g_peer[s].st == PS_AUTHED || g_peer[s].st == PS_WELCOMED) HostHello(s, ev.data.data());
+                else NoteLimited(g_st.anomalies, 10, "HELLO from player %d in state %u - ignored.", s, g_peer[s].st);
+            } else if (ev.type == T_SYNC_READY && ev.data.size() == kReadyLen) {
+                HostReady(s, ev.data.data());
+            } else {
+                NoteLimited(g_st.anomalies, 10, "message 0x%02X (%u bytes) from player %d not expected - ignored.", ev.type,
+                            static_cast<unsigned>(ev.data.size()), s);
+            }
+            break;
+        default:
+            break;
+    }
+}
+
+void ClientEvent(const NetEvent& ev) {
+    switch (ev.kind) {
+        case NetEventKind::Joined:
+            g_me = ev.slot;
+            g_joined = true;
+            g_welcomed = false;
+            g_readySerial = 0;
+            Logger::Info("Coop: session - joined the host as player %u (session %08X, up to %u players).", ev.slot, ev.b, ev.a);
+            SendHello();
+            break;
+        case NetEventKind::LinkRestored:
+            ++g_nc.restored;
+            g_me = ev.slot;
+            g_joined = true;
+            g_welcomed = false;
+            g_readySerial = 0;
+            Logger::Warn("Coop: session - the link to the host is back (player %u) - HELLO again.", ev.slot);
+            SendHello();
+            break;
+        case NetEventKind::LinkLost:
+            ++g_nc.lost;
+            g_joined = false;
+            g_welcomed = false;
+            g_everLost = true;
+            g_readySerial = 0;
+            g_goHeldValid = false;
+            Logger::Warn("Coop: session - the link to the host LOST (%s/%u) - the transport tries to return.", Net::ReasonText(static_cast<NetReason>(ev.a)), ev.b);
+            EndEpochNow("the link to the host was lost (the window parks; the resync: WP-22)");
+            break;
+        case NetEventKind::JoinFailed:
+        case NetEventKind::Left: {
+            if (ev.kind == NetEventKind::JoinFailed) ++g_nc.joinFails;
+            const NetReason r = static_cast<NetReason>(ev.a);
+            std::snprintf(g_stopWhy, sizeof(g_stopWhy), "%s: %s/%u%s", ev.kind == NetEventKind::JoinFailed ? "joining failed" : "left the session",
+                          Net::ReasonText(r), ev.b, r == NetReason::AuthFailed ? " - zle haslo albo gospodarz odrzuca polaczenia" : "");
+            g_stopReq = true;
+            Logger::Warn("Coop: session - %s.", g_stopWhy);
+            break;
+        }
+        case NetEventKind::Message:
+            ++g_nc.msgs;
+            if (ev.type == T_INPUT) { OnNetInput(ev); break; }
+            if (ev.type == T_WELCOME && ev.data.size() == kWelcomeLen) {
+                const uint8_t* m = ev.data.data();
+                ++g_nc.welcomes;
+                g_hostD0 = m[3];
+                g_hostDeep = static_cast<uint16_t>(Get16(m + 4));
+                CopyName(g_hostName, sizeof(g_hostName), m + 8, 32);
+                if (Get16(m) != kSessionProto || m[2] != g_me) {
+                    Logger::Warn("Coop: session - WELCOME with protocol %u / player %u (this side %u / %u) - the session leaves.",
+                                 static_cast<unsigned>(Get16(m)), m[2], kSessionProto, g_me);
+                    std::snprintf(g_stopWhy, sizeof(g_stopWhy), "a WELCOME that does not fit");
+                    g_stopReq = true;
+                    break;
+                }
+                g_welcomed = true;
+                Logger::Info("Coop: session - WELCOME from the host '%s': player %u, D0=%u, the core every %u ticks.", g_hostName, g_me, g_hostD0, g_hostDeep);
+            } else if (ev.type == T_REJECT && ev.data.size() >= kRejectMin) {
+                ++g_nc.rejects;
+                char text[204];
+                CopyName(text, sizeof(text), ev.data.data() + 2, ev.data.size() - 2);
+                std::snprintf(g_stopWhy, sizeof(g_stopWhy), "REJECT %u: %.140s", ev.data[0], text);
+                g_stopReq = true;
+                Logger::Warn("Coop: session - the host REFUSED this machine (%u): %s", ev.data[0], text);
+            } else if (ev.type == T_SYNC_GO && ev.data.size() == kGoLen) {
+                ++g_nc.gos;
+                std::memcpy(g_goHeld, ev.data.data(), kGoLen);
+                g_goHeldValid = true;
+                if (ClientApplyGo()) g_goHeldValid = false;
+            } else if (ev.type == T_SYNC_ABORT && ev.data.size() == kAbortLen) {
+                ++g_nc.aborts;
+                Logger::Warn("Coop: session - SYNC_ABORT from the host: its H0 core %016llX camera %016llX (file CRC %08X) differs from this machine's - "
+                             "no epoch with this load (the retry: WP-22).", static_cast<unsigned long long>(Get64(ev.data.data() + 8)),
+                             static_cast<unsigned long long>(Get64(ev.data.data() + 16)), Get32(ev.data.data() + 4));
+            } else if (ev.type == T_PARK && ev.data.size() == kParkLen) {
+                ++g_nc.parks;
+                Logger::Warn("Coop: session - PARK: the host's epoch %u begins without this machine (the window stays parked).",
+                             static_cast<unsigned>(Get16(ev.data.data())));
+                EndEpochNow("PARK from the host");
+            } else {
+                NoteLimited(g_st.anomalies, 10, "message 0x%02X (%u bytes) from the host not expected - ignored.", ev.type,
+                            static_cast<unsigned>(ev.data.size()));
+            }
+            break;
+        default:
+            break;
+    }
+}
+
+// The transport's events, in their order. A held SYNC_GO stops the polling: what follows it (the host's frames of the
+// new epoch) must meet the new epoch and window, not the parked ones (they would be dropped as stale).
+void NetPump(int budget) {
+    if (!g_net || g_role == NR_OFF) return;
+    if (g_goHeldValid) {
+        if (!ClientApplyGo()) return;
+        g_goHeldValid = false;
+    }
+    NetEvent ev;
+    for (int k = 0; k < budget; ++k) {
+        if (!g_net->Poll(ev)) break;
+        ++g_nc.polled;
+        if (ev.kind == NetEventKind::Fatal) {
+            ++g_nc.fatal;
+            std::snprintf(g_stopWhy, sizeof(g_stopWhy), "the network thread stopped: %s", Net::ReasonText(static_cast<NetReason>(ev.a)));
+            g_stopReq = true;
+            Logger::Warn("Coop: session - %s.", g_stopWhy);
+            break;
+        }
+        if (ev.kind == NetEventKind::FileReceived || ev.kind == NetEventKind::FileSent) continue;   // no file kinds before WP-22
+        if (g_role == NR_HOST) HostEvent(ev);
+        else ClientEvent(ev);
+        if (g_goHeldValid || g_stopReq) break;
+    }
+}
+
+void NetStop(const char* why) {
+    if (!g_net || g_role == NR_OFF) return;
+    EndEpochNow(why);
+    NetStats s;
+    g_net->GetStats(s);
+    g_net->Shutdown(200);
+    Logger::Info("Coop: session - the network ends (%s): role %s, polled %u, messages %u (INPUT %u), %llu bytes in, %llu out; authenticated %u, wrong "
+                 "passwords %u.", why, RoleName(g_role), g_nc.polled, g_nc.msgs, g_nc.inputs, static_cast<unsigned long long>(s.bytesIn),
+                 static_cast<unsigned long long>(s.bytesOut), s.authOk, s.authBadMac);
+    std::snprintf(g_netEnd, sizeof(g_netEnd), "%s", why);
+    g_role = NR_OFF;
+    g_me = 0;
+    g_joined = g_welcomed = false;
+    g_readySerial = 0;
+    g_goHeldValid = false;
+    g_listening = false;
+    g_stopReq = false;
+    for (Peer& p : g_peer) p = Peer{};
+    SetOurWindow();
+}
+
+// "co host" / "co join" on the game thread: [Coop] (and the test variables), the window parked before Join
+void NetStart(LONG req) {
+    const bool host = req == REQ_HOST;
+    if (g_role != NR_OFF) {
+        Logger::Warn("Coop: session - co %s ignored: the network runs already as %s (co leave first).", host ? "host" : "join", RoleName(g_role));
+        return;
+    }
+    if (!g_net) {
+        g_net = new (std::nothrow) Net();
+        if (!g_net) { Logger::Warn("Coop: session - the transport could not be made (no memory)."); return; }
+        const NetResult tr = g_net->SetTypeRules(kRules, sizeof(kRules) / sizeof(kRules[0]));
+        if (tr != NetResult::Ok) Logger::Warn("Coop: session - SetTypeRules: %s.", Net::ResultText(tr));
+    }
+    ComputeIdentity();
+    const Settings& c = Config();
+    char password[136];
+    std::snprintf(password, sizeof(password), "%s%s", c.password, req == REQ_JOIN_BAD ? "#wrong" : "");
+    char addr[128];
+    {
+        Lock lock;
+        std::snprintf(addr, sizeof(addr), "%s", g_reqAddr[0] ? g_reqAddr : c.address);
+    }
+    if (!addr[0] && g_test) std::snprintf(addr, sizeof(addr), "127.0.0.1");
+    NetConfig nc;
+    nc.password = password;
+    nc.port = static_cast<uint16_t>(c.port);
+    nc.loopbackOnly = g_test;                   // the laboratory: 127.0.0.1 only - no firewall question on the player's screen
+    nc.allowElevated = c.allowElevated;
+    nc.log = &NetLog;
+    nc.bind = g_test ? "127.0.0.1" : c.bind;
+    nc.maxPlayers = c.maxPlayers;
+    nc.address = addr;
+    nc.autoReconnect = true;
+    // a running epoch of this instance alone ends: from now on the epochs are the network's
+    EndEpochNow("the network session starts");
+    for (Peer& p : g_peer) p = Peer{};
+    g_me = 0;
+    g_joined = g_welcomed = false;
+    g_readySerial = 0;
+    g_goHeldValid = false;
+    g_stopReq = false;
+    g_listening = false;
+    g_waitSig = 0;
+    g_role = host ? NR_HOST : NR_CLIENT;        // before the window: SetOurWindow parks the transport's window
+    SetOurWindow();                             // parked before Join / Host (WP-20 §6 item 1)
+    const NetResult r = host ? g_net->Host(nc) : g_net->Join(nc);
+    SecureZeroMemory(password, sizeof(password));
+    if (r != NetResult::Ok) {
+        g_role = NR_OFF;
+        std::snprintf(g_netEnd, sizeof(g_netEnd), "co %s refused: %s", host ? "host" : "join", Net::ResultText(r));
+        Logger::Warn("Coop: session - %s.", g_netEnd);
+        return;
+    }
+    std::snprintf(g_netEnd, sizeof(g_netEnd), "-");
+    Logger::Info("Coop: session - the network starts as the %s: %s %s:%u, up to %d players, password %s, %s; D0=%u, the core every %ld ticks%s.",
+                 host ? "HOST" : "CLIENT", host ? "listening on" : "joining", host ? (nc.bind[0] ? nc.bind : "*") : addr,
+                 host ? static_cast<unsigned>(g_net->ListenPort()) : static_cast<unsigned>(nc.port), nc.maxPlayers, c.password[0] ? "set" : "none",
+                 g_test ? "loopback only (test mode)" : "any address", g_d0, g_deepEvery, req == REQ_JOIN_BAD ? " - TEST: a WRONG password on purpose" : "");
 }
 
 // ---- the tick: close, gate, complete --------------------------------------------------------------------------------
@@ -729,7 +1517,8 @@ bool StageClose(Tick::Info& t) {
     if (!g_ls) return true;
     CheckEpochEnd(t.game);
     if (!g_ls->InEpoch()) return true;          // no epoch: the load gate (250) and the epoch's start (260) decide
-    Exchange();                                 // frames that came meanwhile, the peer's step
+    Exchange();                                 // frames that came meanwhile (the transport / the peer's step)
+    if (!g_ls->InEpoch()) return true;          // (a rejected frame of the host ended it)
     CloseAndAttempt(t.attempt);
     return true;
 }
@@ -743,11 +1532,24 @@ bool StageGate(Tick::Info& t) {
     return false;
 }
 
-// 260 kEpochStart: the load gate (250) let this attempt through and no epoch runs - one begins, and its tick 0 is asked
+// 260 kEpochStart: the load gate (250) let this attempt through and no epoch runs - one begins, and its tick 0 is asked.
+// With the network the epoch is the host's SYNC_GO: the host begins it when every client is ready with an equal H0, a
+// client when SYNC_GO is polled; until then tick 0 is held here.
 bool StageEpochStart(Tick::Info& t) {
     if (!g_ls || g_ls->InEpoch()) return true;
     if (!t.game || !t.engine || !Cmd::LevelActive()) return true;      // not a co-op level (no translator objects): as the game
-    if (!BeginEpochNow(t)) { ++g_st.noEpochAttempts; return false; }
+    if (g_role != NR_OFF) {
+        g_holdGame = t.game;
+        if (g_role == NR_CLIENT) {
+            ClientReady();
+            ++g_st.netHeld;
+            return false;
+        }
+        if (!HostTryStart(t)) { ++g_st.netHeld; return false; }
+    } else if (!BeginEpochNow(t.game, nullptr)) {
+        ++g_st.noEpochAttempts;
+        return false;
+    }
     CloseAndAttempt(t.attempt);
     if (static_cast<LsGate>(g_gateKind) == LsGate::Run) return true;
     ++g_st.held;
@@ -765,7 +1567,8 @@ void StageAfter(Tick::Info& t) {
     else NoteLimited(g_st.hashNoLight, 5, "no light hash of level tick %u (coop_hash has %u, valid %d) - 0 goes to the lockstep.", level,
                      Hash::LightTick(), Hash::Valid() ? 1 : 0);
     uint64_t h = light;
-    const LONG every = g_deepEvery;
+    // N: with the network the epoch's (the host's, the same on every machine - docs\coop\WP-21a.md §6 item 4)
+    const LONG every = g_role != NR_OFF ? static_cast<LONG>(g_epochDeep) : g_deepEvery;
     if (every > 0 && (T % static_cast<uint32_t>(every)) == 0 && Hash::DeepAvailable()) {
         const Hash::DeepInfo* d = Hash::DeepOfAttempt(t.engine, t.game, t.attempt);
         if (d && d->ok) {
@@ -787,7 +1590,7 @@ void StageAfter(Tick::Info& t) {
     g_framedSinceTick = false;
     ++g_st.ticks;
     Exchange();
-    const bool catchUp = g_ls->Hint() == LsPace::CatchUp;
+    const bool catchUp = g_ls->InEpoch() && g_ls->Hint() == LsPace::CatchUp;
     t.catchUp = catchUp;                        // the pacer: no waiting, no frames between ticks (Coop::PacerHint)
     uint32_t st = 0;
     LsSync(T, &st);
@@ -826,6 +1629,7 @@ void CatchUp(uint8_t* pGame) {
     }
     int budget = forced > 0 ? static_cast<int>(forced) : kMaxCatchUpPass;
     for (; budget > 0; --budget) {
+        if (!g_ls->InEpoch()) break;
         if (forced <= 0 && g_ls->Hint() != LsPace::CatchUp) break;
         if (!CanTickNow(pGame)) break;
         if (g_ls->Peek().gate != LsGate::Run) break;
@@ -853,19 +1657,21 @@ void UpdateDescription() {
     if (div) std::snprintf(divText, sizeof(divText), "%u(p%u)", divTick, divPlayer);
     else std::snprintf(divText, sizeof(divText), "-");
     const LsWindow w = g_ls->Window();
+    char players[16];
+    MaskText(g_ls->Members(), players, sizeof(players));
     std::snprintf(buf, sizeof(buf),
-                  "ls epoch=%u in=%d players=%s D=%u D0=%u next=%u closed=%u base=%u gate=%s wait=%ums ahead=%d hint=%s win=%u/%u+%u%s "
-                  "peer=%s(on=%d next=%u ticks=%u ref=%u echo=%u waitHash=%u frozen=%d lag=%ld) ticks=%u held=%u waitAttempts=%u "
+                  "ls epoch=%u in=%d players=%s me=%u net=%s D=%u D0=%u N=%u next=%u closed=%u base=%u gate=%s wait=%ums ahead=%d hint=%s win=%u/%u+%u%s "
+                  "peer=%s(on=%d next=%u ticks=%u ref=%u echo=%u waitHash=%u frozen=%d lag=%ld) ticks=%u held=%u netHeld=%u waitAttempts=%u "
                   "waitedTicks=%u maxWaitMs=%u catchUpTicks=%u bursts=%u+%u(held %u) noFrame=%u framesOut=%u(empty %u gaps %u) in=%u "
                   "rejected=%u/%u ignored=%u/%u linkDrops=%u stale=%u hashes=%u mismatches=%u firstDiv=%s delayChanges=%u "
                   "notices=%u/%u/%u/%u/%u peerNotices=%u/%u/%u/%u/%u deep=%u/%u every=%ld injected=%u events=%u ctl=%u decodeFail=%u "
                   "anomalies=%u epochs=%u",
-                  g_epochNo, g_ls->InEpoch() ? 1 : 0, g_peerOn ? "0,1" : "0", g_ls->Delay(), g_d0, g_ls->NextTick(), g_ls->ClosedFrames(), g_base,
-                  Lockstep::GateText(static_cast<LsGate>(g_gateKind)), g_gateWaitMs, g_gateAhead, Lockstep::PaceText(g_ls->Hint()), w.epoch,
-                  w.first, w.span, w.parked ? "(parked)" : "", PeerModeName(g_peerMode), g_peerOn ? 1 : 0, g_peerLs ? g_peerLs->NextTick() : 0u,
-                  g_peerTicks, g_peerRefUsed, g_peerEchoUsed, g_peerWaitHash, g_peerFrozen ? 1 : 0, g_lagMs, g_st.ticks, g_st.held,
-                  g_st.waitAttempts, s.waitedTicks, s.maxWaitMs, s.catchUpTicks, g_st.burstCatchUp, g_st.burstForced, g_st.burstHeld,
-                  g_st.noFrameTicks, s.framesClosed, g_st.closesEmpty, s.gapFrames, s.framesReceived, g_st.rejected, g_st.peerRejected,
+                  g_epochNo, g_ls->InEpoch() ? 1 : 0, players, g_ls->LocalPlayer(), RoleName(g_role), g_ls->Delay(), g_epochD0, g_epochDeep,
+                  g_ls->NextTick(), g_ls->ClosedFrames(), g_base, Lockstep::GateText(static_cast<LsGate>(g_gateKind)), g_gateWaitMs, g_gateAhead,
+                  Lockstep::PaceText(g_ls->Hint()), w.epoch, w.first, w.span, w.parked ? "(parked)" : "", PeerModeName(g_peerMode), g_peerOn ? 1 : 0,
+                  g_peerLs ? g_peerLs->NextTick() : 0u, g_peerTicks, g_peerRefUsed, g_peerEchoUsed, g_peerWaitHash, g_peerFrozen ? 1 : 0, g_lagMs,
+                  g_st.ticks, g_st.held, g_st.netHeld, g_st.waitAttempts, s.waitedTicks, s.maxWaitMs, s.catchUpTicks, g_st.burstCatchUp, g_st.burstForced,
+                  g_st.burstHeld, g_st.noFrameTicks, s.framesClosed, g_st.closesEmpty, s.gapFrames, s.framesReceived, g_st.rejected, g_st.peerRejected,
                   g_st.ignored, g_st.peerIgnored, g_st.linkDrops, g_st.stale, s.hashesCompared, s.hashMismatches, divText, s.delayChanges,
                   g_st.noticeKinds[0], g_st.noticeKinds[1], g_st.noticeKinds[2], g_st.noticeKinds[3], g_st.noticeKinds[4],
                   g_st.peerNoticeKinds[0], g_st.peerNoticeKinds[1], g_st.peerNoticeKinds[2], g_st.peerNoticeKinds[3], g_st.peerNoticeKinds[4],
@@ -873,6 +1679,54 @@ void UpdateDescription() {
                   g_st.epochs);
     Lock lock;
     std::memcpy(g_desc, buf, sizeof(g_desc));
+}
+
+const char* PeerStName(const Peer& p) {
+    switch (p.st) {
+        case PS_AUTHED:   return "authed";
+        case PS_WELCOMED: return p.ready ? "ready" : "welcomed";
+        case PS_LOST:     return "lost";
+        default:          return "free";
+    }
+}
+
+// "co net" - built on the game thread (the transport's counters are the game thread's to read)
+void UpdateNetDescription() {
+    char buf[sizeof(g_netDesc)];
+    NetStats s{};
+    if (g_net) g_net->GetStats(s);
+    char peers[300] = "";
+    size_t pos = 0;
+    if (g_role == NR_HOST) {
+        for (int k = 1; k < kMaxPlayers && pos + 80 < sizeof(peers); ++k) {
+            NetPeerStats ps{};
+            const bool have = g_net->GetPeerStats(k, ps);
+            pos += static_cast<size_t>(std::snprintf(peers + pos, sizeof(peers) - pos, " peer%d=%s:%s:rtt=%u", k, PeerStName(g_peer[k]),
+                                                     g_peer[k].name[0] ? g_peer[k].name : "-", have ? ps.rttAvgMs : 0u));
+        }
+    }
+    const char* state = "off";
+    if (g_role == NR_HOST) state = g_listening ? "listening" : "hosting";
+    else if (g_role == NR_CLIENT) state = g_welcomed ? "welcomed" : (g_joined ? "authed" : (g_everLost ? "lost" : "connecting"));
+    else if (g_net && std::strcmp(g_netEnd, "-") != 0) state = "ended";
+    uint32_t rtt = 0;
+    if (g_role == NR_CLIENT) {
+        NetPeerStats ps{};
+        if (g_net->GetPeerStats(0, ps)) rtt = ps.rttAvgMs;
+    }
+    std::snprintf(buf, sizeof(buf),
+                  "net role=%s state=%s me=%u port=%u%s epoch=%u in=%d readySent=%u goHeld=%d host='%s' D0=%u N=%u rtt=%u end='%s' polled=%u msgs=%u "
+                  "inputs=%u(ignored %u, rejected %u) hellos=%u welcomes=%u rejects=%u readies=%u gos=%u(refused %u) aborts=%u parks=%u sendFail=%u "
+                  "lost=%u restored=%u joinFails=%u fatal=%u | accepted=%u authOk=%u badMac=%u authTimeout=%u closedEarly=%u refused=%u banned=%u "
+                  "proto=%u stale=%u relayed=%u overflow=%u bytesIn=%llu bytesOut=%llu keyMs=%u",
+                  RoleName(g_role), state, g_me, g_net ? static_cast<unsigned>(g_net->ListenPort()) : 0u, peers, g_epochNo,
+                  g_ls->InEpoch() ? 1 : 0, g_readySerial, g_goHeldValid ? 1 : 0, g_hostName, g_hostD0, g_hostDeep, rtt, g_netEnd, g_nc.polled, g_nc.msgs,
+                  g_nc.inputs, g_nc.inputsIgnored, g_nc.rejectedFrames, g_nc.hellos, g_nc.welcomes, g_nc.rejects, g_nc.readies, g_nc.gos, g_nc.refusedGo,
+                  g_nc.aborts, g_nc.parks, g_nc.sendFail, g_nc.lost, g_nc.restored, g_nc.joinFails, g_nc.fatal, s.accepted, s.authOk, s.authBadMac,
+                  s.authTimeout, s.authClosedEarly, s.authRefused, s.refusedBanned, s.protoErrors, s.staleFrames, s.relayed, s.overflow,
+                  static_cast<unsigned long long>(s.bytesIn), static_cast<unsigned long long>(s.bytesOut), s.keyDeriveMs);
+    Lock lock;
+    std::memcpy(g_netDesc, buf, sizeof(g_netDesc));
 }
 
 // 680: the end of every pass of RHGame::Run (after its frame)
@@ -890,6 +1744,47 @@ void PassSession(void* pGameV) {
     UpdateDescription();
 }
 
+// pulse 100 kPulseNet: the verbs' requests, then the transport (throttled: the pulse comes up to ~730 000 times a second)
+void PulseNet() {
+    if (!g_ls) return;
+    const double now = NowMs();
+    if (now - g_lastNetPoll < 1.0) return;
+    g_lastNetPoll = now;
+    const LONG req = InterlockedExchange(&g_netReq, REQ_NONE);
+    if (req == REQ_HOST || req == REQ_JOIN || req == REQ_JOIN_BAD) NetStart(req);
+    else if (req == REQ_LEAVE) NetStop("co leave");
+    if (g_net && g_role != NR_OFF) {
+        const LONG lag = InterlockedExchange(&g_lagReqMean, -1);
+        if (lag >= 0) {
+            g_net->SetSimLag(static_cast<uint32_t>(lag), static_cast<uint32_t>(g_lagReqJitter));
+            Logger::Info("Coop: session - TEST: the transport delays what this side sends by %ld +- %ld ms.", lag, g_lagReqJitter);
+        }
+        const LONG fz = InterlockedExchange(&g_netFreezeReq, 0);
+        if (fz > 0) {
+            g_net->DebugStall(static_cast<uint32_t>(fz));
+            Logger::Info("Coop: session - TEST: the network thread plays dead for %ld ms.", fz);
+        }
+        NetPump(256);
+        if (g_role == NR_HOST) {
+            for (int s = 1; s < kMaxPlayers; ++s) {
+                if (g_peer[s].st != PS_AUTHED || now - g_peer[s].since < kHelloDeadlineMs) continue;
+                Logger::Warn("Coop: session - player %d sent no HELLO within %.0f s - the link is dropped.", s, kHelloDeadlineMs / 1000.0);
+                g_net->DropPeer(s, RJ_STATE);
+                g_peer[s] = Peer{};
+            }
+        }
+        if (g_stopReq) {
+            char why[sizeof(g_stopWhy)];
+            std::snprintf(why, sizeof(why), "%s", g_stopWhy);
+            NetStop(why);
+        }
+    }
+    if (now - g_lastNetDesc >= 250.0 || req) {
+        g_lastNetDesc = now;
+        if (g_net) UpdateNetDescription();
+    }
+}
+
 // pulse 200 kPulseSession: also in menus and dialog loops (the peer goes on meanwhile, as another player would)
 void PulseSession() {
     if (!g_ls || !g_ls->InEpoch()) return;
@@ -897,15 +1792,71 @@ void PulseSession() {
     if (now - g_lastPulse < 1.0) return;        // the pulse comes up to ~730 000 times a second (WP-00 §7.2)
     g_lastPulse = now;
     if (!Cmd::LevelActive()) { EndEpochNow("the level ended"); return; }
-    Exchange();
+    if (g_role == NR_OFF) Exchange();           // (the network's frames: pulse 100)
     PollNotices();
 }
 
 // ---- the verbs (harness thread) -------------------------------------------------------------------------------------
+bool NetVerbs(const char* verb, const char* args, char* out, size_t size) {
+    if (!std::strcmp(verb, "nethelp")) {
+        std::snprintf(out, size, "ok co host | co join [ADDR] [badpass] | co leave | co net | co lag MS [JITTER] | co freeze MS");
+        return true;
+    }
+    if (!std::strcmp(verb, "net")) {
+        Lock lock;
+        std::snprintf(out, size, "ok %s", g_netDesc);
+        return true;
+    }
+    if (!std::strcmp(verb, "host")) {
+        InterlockedExchange(&g_netReq, REQ_HOST);
+        std::snprintf(out, size, "ok the network as the host - see co net");
+        return true;
+    }
+    if (!std::strcmp(verb, "join")) {
+        char a[128] = {}, b[32] = {};
+        const int n = std::sscanf(args, "%127s %31s", a, b);
+        bool bad = false;
+        {
+            Lock lock;
+            g_reqAddr[0] = 0;
+            if (n >= 1 && !std::strcmp(a, "badpass")) bad = true;
+            else if (n >= 1) std::snprintf(g_reqAddr, sizeof(g_reqAddr), "%s", a);
+            if (n >= 2 && !std::strcmp(b, "badpass")) bad = true;
+        }
+        if (bad && !g_test) { std::snprintf(out, size, "err badpass: test mode only"); return true; }
+        InterlockedExchange(&g_netReq, bad ? REQ_JOIN_BAD : REQ_JOIN);
+        std::snprintf(out, size, "ok the network as a client%s - see co net", bad ? " (a WRONG password on purpose)" : "");
+        return true;
+    }
+    if (!std::strcmp(verb, "leave")) {
+        InterlockedExchange(&g_netReq, REQ_LEAVE);
+        std::snprintf(out, size, "ok the network session ends - see co net");
+        return true;
+    }
+    if (!std::strcmp(verb, "lag") || !std::strcmp(verb, "freeze")) {
+        if (!g_test) { std::snprintf(out, size, "err test mode only"); return true; }
+        long ms = -1, jitter = 0;
+        if (std::sscanf(args, "%ld %ld", &ms, &jitter) < 1 || ms < 0 || ms > 60000 || jitter < 0) {
+            std::snprintf(out, size, "err usage: co lag MS [JITTER] | co freeze MS (0..60000)");
+            return true;
+        }
+        if (verb[0] == 'l') {
+            InterlockedExchange(&g_lagReqJitter, jitter > ms ? ms : jitter);
+            InterlockedExchange(&g_lagReqMean, ms);
+        } else {
+            InterlockedExchange(&g_netFreezeReq, ms);
+        }
+        std::snprintf(out, size, "ok %s %ld ms", verb, ms);
+        return true;
+    }
+    return false;
+}
+
 bool Verbs(const char* verb, const char* args, char* out, size_t size) {
+    if (NetVerbs(verb, args, out, size)) return true;
     if (!std::strcmp(verb, "lshelp")) {
         std::snprintf(out, size, "ok co ls | co ls peer echo|off|ref NAME TAG (next epoch) | co ls peer freeze MS | co ls peer lag MS | "
-                                 "co ls delay D [at T] | co ls inject T | co ls burst K [PASSES] | co ls deep N");
+                                 "co ls delay D [at T] | co ls inject T | co ls burst K [PASSES] | co ls deep N | co nethelp");
         return true;
     }
     if (std::strcmp(verb, "ls")) return false;
@@ -975,9 +1926,10 @@ bool Verbs(const char* verb, const char* args, char* out, size_t size) {
     }
     if (!std::strcmp(a, "deep")) {
         const long k = std::strtol(b, nullptr, 10);
-        if (!b[0] || k < 0) { std::snprintf(out, size, "err usage: co ls deep N (0 = the light hash only)"); return true; }
+        if (!b[0] || k < 0 || k > 0xFFFF) { std::snprintf(out, size, "err usage: co ls deep N (0 = the light hash only)"); return true; }
         InterlockedExchange(&g_deepEvery, k);
-        std::snprintf(out, size, "ok the core of the full hash in the lockstep hash every %ld ticks", k);
+        std::snprintf(out, size, "ok the core of the full hash in the lockstep hash every %ld ticks%s", k,
+                      g_role != NR_OFF ? " (with the network: the host's next epoch)" : "");
         return true;
     }
     std::snprintf(out, size, "err unknown: co ls %s (co lshelp)", a);
@@ -1057,6 +2009,13 @@ void Describe(char* out, size_t size) {
     std::snprintf(out, size, "%s", g_desc);
 }
 
+int LocalPlayer() { return (g_role == NR_CLIENT && g_joined) ? g_me : 0; }
+
+void Shutdown(const char* why) {
+    if (!g_installed || !Coop::OnMainThread()) return;
+    NetStop(why && why[0] ? why : "the session ends");
+}
+
 bool Install() {
     if (g_installed) return true;
     const Settings& cfg = Config();
@@ -1112,20 +2071,22 @@ bool Install() {
     }
     bool ok = Tick::AddStage(Tick::kCloseFrame, "session: the frame T+D closed (Lockstep::Attempt), INPUT out", &StageClose, nullptr);
     ok = Tick::AddStage(Tick::kGate, "session: the lockstep gate (the frames of T from every player)", &StageGate, nullptr) && ok;
-    ok = Tick::AddStage(Tick::kEpochStart, "session: an epoch begins when the load gate opened", &StageEpochStart, nullptr) && ok;
+    ok = Tick::AddStage(Tick::kEpochStart, "session: an epoch begins when the load gate opened (network: SYNC_READY / SYNC_GO)", &StageEpochStart, nullptr) && ok;
     ok = Tick::AddStage(Tick::kFlowAfter, "session: Complete(hash), notices, the pacer's hint", nullptr, &StageAfter) && ok;
-    const bool pulse = Tick::AddPulse(Tick::kPulseSession, "session: frames in, the virtual peer, notices", &PulseSession);
+    const bool pulseNet = Tick::AddPulse(Tick::kPulseNet, "session: the network (co host / co join, Net::Poll every 1 ms)", &PulseNet);
+    const bool pulse = Tick::AddPulse(Tick::kPulseSession, "session: the virtual peer, notices", &PulseSession);
     const bool pass = Tick::AddPass(kPassPriority, "session: catch-up ticks without a frame", &PassSession);
     AddCommands("coop_session", &Verbs);
-    if (!ok || !pulse || !pass) {
-        Logger::Error("Coop: session - not every stage / pulse / pass could be registered (stages %d, pulse %d, pass %d) - see the lines above.",
-                      ok ? 1 : 0, pulse ? 1 : 0, pass ? 1 : 0);
+    if (!ok || !pulse || !pass || !pulseNet) {
+        Logger::Error("Coop: session - not every stage / pulse / pass could be registered (stages %d, pulses %d/%d, pass %d) - see the lines above.",
+                      ok ? 1 : 0, pulseNet ? 1 : 0, pulse ? 1 : 0, pass ? 1 : 0);
     }
     g_installed = true;
     UpdateDescription();
     Logger::Info("Coop: session - installed: the lockstep core (WP-20) in place of the local queue, D0=%u (InputDelay %d), the core of the full "
-                 "hash in the lockstep hash every %ld ticks%s%s%s.", g_d0, cfg.inputDelay, g_deepEvery, g_test ? "; test mode: the virtual peer " : "",
-                 g_test ? PeerModeName(g_peerModeNext) : "", (g_test && g_peerModeNext == P_REF) ? " (reference at the epoch's start)" : "");
+                 "hash in the lockstep hash every %ld ticks%s%s%s; the network (coop_net) starts on co host / co join only.", g_d0, cfg.inputDelay,
+                 g_deepEvery, g_test ? "; test mode: the virtual peer " : "", g_test ? PeerModeName(g_peerModeNext) : "",
+                 (g_test && g_peerModeNext == P_REF) ? " (reference at the epoch's start)" : "");
     return true;
 }
 

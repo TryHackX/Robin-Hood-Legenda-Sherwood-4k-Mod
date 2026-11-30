@@ -71,6 +71,20 @@
 #   -Verdict -Coop 1 -Session s -Names A[,B] -Tags rec,play
 #                                            the two execution logs line by line over the ticks both played: X lines (the
 #                                            commands executed) decide PASS / FAIL, R (results) and N (trials) reported
+# Two instances in lockstep over the network (WP-21b, docs\coop\WP-21b.md): the first name is the HOST, the second the CLIENT
+#   -Pair -Names A,B -Session s -Tag t [-RecFrom A] [-SessionB s2] [-Fixture F1] [-LoadSlot Continue] [-Ticks 2000]
+#         [-CoopPort 28100] [-Password p] [-BadPassword] [-Stalls "T:NAME:MS,..."] [-KillClient] [-HostEnv "K=V;.."] [-ClientEnv "K=V;.."]
+#                                            both start with co-op on (SHERWOODFIX_COOP_ROLE / _PORT / _PASSWORD, the client
+#                                            _ADDR=127.0.0.1); in the main menu the host arms "co play s t" (its replay feeds
+#                                            the lockstep), the client "co rec s2" (default "s-c": its hash files, no input);
+#                                            "co host"; -BadPassword: first "co join badpass" (must be refused), then "co join";
+#                                            both "co load <slot> hold", then "co go" - the epoch begins with SYNC_READY /
+#                                            SYNC_GO (H0 core + camera); -Stalls: "co stall MS" in NAME at its session tick T;
+#                                            -KillClient: at the end the client's process is ended by its id and the host
+#                                            must live on. Network on 127.0.0.1 only. Report: tools\out\coop\lab\pair_*.txt
+#   -Verdict -Session s -SessionB s2 -Names A,B -Tags t,rec [-Fields all,humans,holdrand,logic,n,ctr,light] -Strict
+#                                            run B of another session name; with both runs' coop_<s>_<tag>_deep.txt (the full
+#                                            hash every tick, SHERWOODFIX_COOP_DEEPEVERY=1) also the core of it, tick by tick
 # Entering the mission (Enter-FromMenu): after the load the tick counter has to STAND (the pause menu) before
 # "Kontynuuj" is clicked, and to grow after it (WP-00 section 8 item 1: once in ~15 entries the first tick fell
 # between two reads and the instance stayed in the menu).
@@ -86,13 +100,19 @@ param(
     [string]$Tag = 'play', [string]$Tags = '', [string]$Busy = '', [string]$RecFrom = '', [string]$Camera = '',
     [int]$Isolate = 64, [int]$DumpEvery = 50, [int]$MinTicks = 1500, [string]$Fields = '', [int]$Seconds = 20,
     [string]$Note = '', [string]$CampaignFrom = '', [string]$Out = '', [string]$Against = '', [switch]$Strict,
-    [ValidateSet('0', '1')][string]$Coop = '', [string]$CoopAddr = '', [int]$CoopPort = 0, [string]$SaveRoot = '', [int]$TickMs = 0
+    [ValidateSet('0', '1')][string]$Coop = '', [string]$CoopAddr = '', [int]$CoopPort = 0, [string]$SaveRoot = '', [int]$TickMs = 0,
+    [switch]$Pair, [string]$SessionB = '', [string]$LoadSlot = 'Continue', [string]$Password = '', [switch]$BadPassword, [string]$Stalls = '',
+    [switch]$KillClient, [string]$HostEnv = '', [string]$ClientEnv = ''
 )
 $dumpEveryGiven = $PSBoundParameters.ContainsKey('DumpEvery')
 # -Coop 1: the instances run with co-op on - the probe is not installed (WP-00), -Run records and replays through the
 # co-op module ("co rec|play", coop_test of WP-10a), the scenario's world clicks, camera moves and hero keys use
 # "co wclick", "co cam", "co hero", and -Verdict compares the execution logs
 $script:CoopMode = ($Coop -eq '1')
+# WP-21b: variables for one instance only (name -> @{ VAR = value or $null }), set by -Pair before Start-Instance
+$script:InstanceEnv = @{}
+# the laboratory's session password (a test value of this script; -Password gives another)
+$labPassword = 'sherwood-lab-21b'
 
 $ErrorActionPreference = 'Stop'
 $project    = Split-Path -Parent $PSScriptRoot
@@ -489,7 +509,11 @@ function Start-Instance([string]$name, [string]$workDir = '') {
         'SHERWOODFIX_COOP_PORT'     = $(if ($CoopPort -gt 0) { "$CoopPort" } else { $null })
         'SHERWOODFIX_SAVEROOT'      = $(if ($SaveRoot) { $SaveRoot } else { $null })
         'SHERWOODFIX_TICKMS'        = $(if ($TickMs -gt 0) { "$TickMs" } else { $null })
+        # WP-21b: the network's role and password - only for the instances -Pair names
+        'SHERWOODFIX_COOP_ROLE'     = $null
+        'SHERWOODFIX_COOP_PASSWORD' = $null
     }
+    if ($script:InstanceEnv.ContainsKey($name)) { foreach ($k in @($script:InstanceEnv[$name].Keys)) { $vars[$k] = $script:InstanceEnv[$name][$k] } }
     $saved = @{}
     try {
         foreach ($k in @($vars.Keys)) {
@@ -1280,6 +1304,7 @@ function Get-Verdict([string]$nameA, [string]$nameB, [string]$session, [string]$
     $py = Get-Command python -ErrorAction SilentlyContinue
     if (-not $py) { throw 'python is not in PATH (tools\coop_compare.py needs it)' }
     $argList = @($compare, $session, $tagA, $tagB, '--dir-a', (Get-HarnessDir $nameA), '--dir-b', (Get-HarnessDir $nameB), '--verdict', '--min-ticks', "$minTicks")
+    if ($SessionB) { $argList += @('--name-b', $SessionB) }
     if ($Fields) { $argList += @('--keys', $Fields) }
     if (-not $Strict) { $argList += '--cosmetic-ok' }
     $text = @(& $py.Source @argList | ForEach-Object { "$_" })
@@ -1291,8 +1316,8 @@ function Get-Verdict([string]$nameA, [string]$nameB, [string]$session, [string]$
     elseif ($last -match '^SHORT (\d+)$') {
         $have = [int]$matches[1]
         $slow = @()
-        foreach ($side in @(@($nameA, $tagA), @($nameB, $tagB))) {
-            $info = Read-RunInfo $side[0] $session $side[1]
+        foreach ($side in @(@($nameA, $tagA, $session), @($nameB, $tagB, $(if ($SessionB) { $SessionB } else { $session })))) {
+            $info = Read-RunInfo $side[0] $side[2] $side[1]
             if ($info['slow'] -eq '1') { $slow += "$($side[0])/$($side[1]) $($info['tempo']) ticks/s" }
         }
         $verdict = if ($slow.Count) { "DEFERRED ($have of $minTicks ticks; the tempo was below the threshold: $($slow -join ', '))" } else { "FAIL only $have of $minTicks ticks" }
@@ -1375,15 +1400,312 @@ function Invoke-Verdict {
         return
     }
     $v = Get-Verdict $nameA $nameB $Session $tagA $tagB $MinTicks
+    # WP-21b: the core of the full hash, tick by tick, when both runs wrote it (SHERWOODFIX_COOP_DEEPEVERY / co deepevery)
+    $sessB = if ($SessionB) { $SessionB } else { $Session }
+    $dc = Compare-DeepCore (Join-Path (Get-HarnessDir $nameA) "coop_${Session}_${tagA}_deep.txt") (Join-Path (Get-HarnessDir $nameB) "coop_${sessB}_${tagB}_deep.txt")
+    $body = @($v.Text | Select-Object -SkipLast 1)
+    $lc = Compare-HashColumn (Join-Path (Get-HarnessDir $nameA) "coop_${Session}_${tagA}_hash.txt") (Join-Path (Get-HarnessDir $nameB) "coop_${sessB}_${tagB}_hash.txt") 'light'
+    if ($lc) {
+        $body += 'the light hash (light=, the lockstep hash of every tick without the core):'
+        $body += $lc.Text
+        if ($lc.Fail -and $v.Verdict -like 'PASS*') { $v.Verdict = "FAIL light tick $($lc.First)" }
+        elseif ($v.Verdict -like 'PASS*') { $v.Verdict += "; the light hash equal in $($lc.Common) ticks" }
+    }
+    if ($dc) {
+        $body += $dc.Text
+        if ($dc.Fail -and $v.Verdict -like 'PASS*') { $v.Verdict = "FAIL core tick $($dc.First)" }
+        elseif ($v.Verdict -like 'PASS*') { $v.Verdict += "; the core of the full hash equal in $($dc.Common) ticks" }
+    }
     New-Item -ItemType Directory -Force $labOut | Out-Null
-    $file = Join-Path $labOut ("verdict_{0}_{1}_{2}{3}-{4}{5}.txt" -f (Get-Date -Format 'yyyyMMdd_HHmmss'), $Session, $nameA, $tagA, $nameB, $tagB)
-    $head = "coop_lab verdict: session '$Session', $nameA/$tagA against $nameB/$tagB, at least $MinTicks ticks"
-    Set-Content -LiteralPath $file -Value (@($head) + @($v.Text | Select-Object -SkipLast 1) + @("VERDICT: $($v.Verdict)")) -Encoding utf8
+    $file = Join-Path $labOut ("verdict_{0}_{1}_{2}{3}-{4}{5}{6}.txt" -f (Get-Date -Format 'yyyyMMdd_HHmmss'), $Session, $nameA, $tagA, $nameB, $(if ($SessionB) { "$SessionB-" } else { '' }), $tagB)
+    $head = "coop_lab verdict: session '$Session'$(if ($SessionB) { " (B: '$SessionB')" }), $nameA/$tagA against $nameB/$tagB, at least $MinTicks ticks"
+    Set-Content -LiteralPath $file -Value (@($head) + $body + @("VERDICT: $($v.Verdict)")) -Encoding utf8
     Write-Output $head
-    foreach ($l in @($v.Text | Select-Object -SkipLast 1)) { Write-Output $l }
+    foreach ($l in $body) { Write-Output $l }
     Write-Output "  ($file)"
     Write-Output $v.Verdict
     if ($v.Verdict -like 'FAIL*') { $script:exitCode = 1 } elseif ($v.Verdict -like 'DEFERRED*') { $script:exitCode = 3 }
+}
+
+# ---------------------------------------------------------------- two instances in lockstep over the network (WP-21b)
+# The core of the full hash of two runs (coop_<s>_<tag>_deep.txt of coop_hash: "<tick> <total> core=..."), tick by tick.
+# $null when a file is missing; else @{ Text; Fail; First; Common }.
+function Compare-DeepCore([string]$fa, [string]$fb) {
+    if (-not (Test-Path -LiteralPath $fa) -or -not (Test-Path -LiteralPath $fb)) { return $null }
+    $read = {
+        param($f)
+        $h = @{}
+        foreach ($l in [IO.File]::ReadLines($f)) { if ($l -match '^(\d+) [0-9A-F]+ core=([0-9A-F]+)') { $h[[int]$matches[1]] = $matches[2] } }
+        return $h
+    }
+    $a = & $read $fa; $b = & $read $fb
+    $common = @($a.Keys | Where-Object { $b.ContainsKey($_) } | Sort-Object)
+    $first = -1; $diff = 0
+    foreach ($t in $common) { if ($a[$t] -ne $b[$t]) { $diff++; if ($first -lt 0) { $first = $t } } }
+    $text = @("core of the full hash: $fa ($($a.Count) ticks) / $fb ($($b.Count) ticks), common $($common.Count)" + $(if ($common.Count) { " ($($common[0])..$($common[-1]))" } else { '' }))
+    if ($common.Count -eq 0) { $text += '  core: no common tick'; return @{ Text = $text; Fail = $true; First = -1; Common = 0 } }
+    if ($diff) { $text += "  core: $diff of $($common.Count) common ticks DIFFER, the first at tick $first ($($a[$first]) vs $($b[$first]))" }
+    else { $text += "  core: identical in all $($common.Count) common ticks" }
+    return @{ Text = $text; Fail = ($diff -gt 0); First = $first; Common = $common.Count }
+}
+# One "key=value" column of two hash files (coop_<s>_<tag>_hash.txt), tick by tick - the light hash (light=) is not among
+# the keys tools\coop_compare.py computes (its --keys only selects from its own list). $null when a file is missing.
+function Compare-HashColumn([string]$fa, [string]$fb, [string]$key) {
+    if (-not (Test-Path -LiteralPath $fa) -or -not (Test-Path -LiteralPath $fb)) { return $null }
+    $read = {
+        param($f)
+        $h = @{}
+        foreach ($l in [IO.File]::ReadLines($f)) { if ($l -match "^(\d+) .* $key=(\S+)") { $h[[int]$matches[1]] = $matches[2] } }
+        return $h
+    }
+    $a = & $read $fa; $b = & $read $fb
+    if ($a.Count -eq 0 -or $b.Count -eq 0) { return $null }      # a file without that column (the probe's): not compared
+    $common = @($a.Keys | Where-Object { $b.ContainsKey($_) } | Sort-Object)
+    $first = -1; $diff = 0
+    foreach ($t in $common) { if ($a[$t] -ne $b[$t]) { $diff++; if ($first -lt 0) { $first = $t } } }
+    $text = @("  ${key}: " + $(if ($common.Count -eq 0) { 'no common tick' } elseif ($diff) { "$diff of $($common.Count) common ticks DIFFER, the first at tick $first ($($a[$first]) vs $($b[$first]))" } else { "identical in all $($common.Count) common ticks ($($common[0])..$($common[-1]))" }))
+    return @{ Text = $text; Fail = ($diff -gt 0 -or $common.Count -eq 0); First = $first; Common = $common.Count }
+}
+function Get-CoField([string]$text, [string]$key) {
+    if ($text -match "(?:^| )$key=(\S+)") { return $matches[1] }
+    return ''
+}
+# Sends $cmd to $name until $ok says yes or $seconds pass. Returns @{ Ok; Text }.
+function Wait-Answer([string]$name, [string]$cmd, [scriptblock]$ok, [int]$seconds) {
+    $sw = [Diagnostics.Stopwatch]::StartNew(); $last = ''
+    while ($sw.Elapsed.TotalSeconds -lt $seconds) {
+        $last = Send-Lab $name $cmd 5000
+        if (& $ok $last) { return @{ Ok = $true; Text = $last } }
+        Start-Sleep -Milliseconds 300
+    }
+    return @{ Ok = $false; Text = $last }
+}
+function ConvertTo-EnvTable([string]$text) {
+    $t = @{}
+    foreach ($kv in @($text -split ';' | Where-Object { $_.Trim() })) {
+        $k, $v = $kv.Split('=', 2)
+        if ($k.Trim() -notmatch '^SHERWOODFIX_[A-Z0-9_]+$') { throw "not a SHERWOODFIX_ variable: '$kv'" }
+        $t[$k.Trim()] = $(if ($null -eq $v -or $v -eq '') { $null } else { $v })
+    }
+    return $t
+}
+# A2.1 (docs\COOP_PLAN.md section 7, WP-21b): the host replays a recording, the client executes the host's commands from the
+# lockstep's frames; both load the same slot from the main menu with "co load <slot> hold" and "co go"; the epoch begins with
+# SYNC_READY / SYNC_GO. Optional: a wrong password first (-BadPassword), stalls (-Stalls), the client's process ended at the
+# end (-KillClient). One report: tools\out\coop\lab\pair_<stamp>_<session>_<tag>.txt.
+function Invoke-Pair {
+    $names = @(Get-NameList)
+    if ($names.Count -ne 2) { throw '-Pair needs two instances: -Names HOST,CLIENT' }
+    $hn = $names[0]; $cn = $names[1]
+    if ($Session -notmatch '^[A-Za-z0-9-]{1,24}$') { throw '-Pair needs -Session (the recording the host replays)' }
+    if ($Tag -notmatch '^[A-Za-z0-9-]{1,24}$' -or $Tag -eq 'rec' -or $Tag -eq 'events') { throw "-Tag: letters, digits and '-' only, not 'rec'" }
+    $sessC = if ($SessionB) { $SessionB } else { "$Session-c" }
+    if ($sessC -notmatch '^[A-Za-z0-9-]{1,24}$') { throw "-SessionB: letters, digits and '-' only" }
+    if ($LoadSlot -notmatch '^[A-Za-z0-9_-]{1,40}$' -or $LoadSlot -eq 'Restart') { throw '-LoadSlot: a slot name of the profile, not Restart' }
+    $port = if ($CoopPort -gt 0) { $CoopPort } else { 28100 }
+    $pw = if ($Password) { $Password } else { $labPassword }
+    $inUse = @(Get-NetTCPConnection -LocalPort $port -ErrorAction SilentlyContinue)
+    if ($inUse.Count) { throw "port $port is in use (PID $($inUse[0].OwningProcess)) - another -CoopPort" }
+    $script:Coop = '1'; $script:CoopMode = $true
+    $hostVars = @{ 'SHERWOODFIX_COOP_ROLE' = 'host'; 'SHERWOODFIX_COOP_PORT' = "$port"; 'SHERWOODFIX_COOP_PASSWORD' = $pw; 'SHERWOODFIX_COOP_ADDR' = $null }
+    $clientVars = @{ 'SHERWOODFIX_COOP_ROLE' = 'join'; 'SHERWOODFIX_COOP_PORT' = "$port"; 'SHERWOODFIX_COOP_PASSWORD' = $pw; 'SHERWOODFIX_COOP_ADDR' = '127.0.0.1' }
+    $he = ConvertTo-EnvTable $HostEnv; foreach ($k in $he.Keys) { $hostVars[$k] = $he[$k] }
+    $ce = ConvertTo-EnvTable $ClientEnv; foreach ($k in $ce.Keys) { $clientVars[$k] = $ce[$k] }
+    $script:InstanceEnv[$hn] = $hostVars
+    $script:InstanceEnv[$cn] = $clientVars
+    $stallList = @()
+    foreach ($x in @($Stalls -split ',' | Where-Object { $_.Trim() })) {
+        if ($x.Trim() -notmatch '^(\d+):([A-Za-z0-9_-]+):(\d+)$' -or @($hn, $cn) -notcontains $matches[2]) { throw "-Stalls: T:NAME:MS with NAME $hn or $cn ('$x')" }
+        $stallList += [pscustomobject]@{ At = [int]$matches[1]; Who = $matches[2]; Ms = [int]$matches[3]; Done = $false }
+    }
+    New-Item -ItemType Directory -Force $labOut | Out-Null
+    $stamp = Get-Date -Format 'yyyyMMdd_HHmmss'
+    $report = New-Object System.Collections.Generic.List[string]
+    $report.Add("coop_lab pair ${stamp}: host $hn replays '$Session' (tag $Tag), client $cn records '$sessC' (no input of its own); fixture $Fixture; both 'co load $LoadSlot hold' from the main menu, then 'co go'; 127.0.0.1:$port; $Ticks ticks" +
+                $(if ($stallList.Count) { "; stalls $Stalls" } else { '' }) + $(if ($BadPassword) { '; a wrong password first' } else { '' }) + $(if ($KillClient) { "; the client's process ended at the end" } else { '' }) +
+                $(if ($HostEnv) { "; host env $HostEnv" } else { '' }) + $(if ($ClientEnv) { "; client env $ClientEnv" } else { '' }))
+    $state = @{}
+    foreach ($n in @($hn, $cn)) { $state[$n] = @{ Pid = 0; Fail = @(); Ticks = -1; Tempo = -1.0; Slow = $false; End = '' } }
+    $started = @(); $checks = [ordered]@{}
+    try {
+        foreach ($n in @($hn, $cn)) { if (-not $NoReset) { $report.Add((Reset-Saves $n $Fixture)) } }
+        $hdH = Assert-Inside (Get-HarnessDir $hn); $hdC = Assert-Inside (Get-HarnessDir $cn)
+        New-Item -ItemType Directory -Force $hdH, $hdC | Out-Null
+        # an earlier run's files under these names would be compared if this run never started
+        Remove-Listed @('hash', 'dump', 'rand', 'run', 'exec', 'deep', 'ls', 'census', 'view', 'trap', 'cam' | ForEach-Object { Join-Path $hdH "coop_${Session}_${Tag}_$_.txt" })
+        Remove-Listed (@('hash', 'dump', 'rand', 'run', 'exec', 'deep', 'ls', 'census', 'view', 'trap', 'cam' | ForEach-Object { Join-Path $hdC "coop_${sessC}_rec_$_.txt" }) + @(Join-Path $hdC "coop_${sessC}_cmds.txt"))
+        $recLeaves = @("coop_${Session}_cmds.txt", "coop_${Session}_rec_exec.txt")
+        if ($RecFrom -and $RecFrom -ne $hn) {
+            foreach ($leaf in $recLeaves) {
+                $srcFile = Join-Path (Get-HarnessDir $RecFrom) $leaf
+                if (-not (Test-Path -LiteralPath $srcFile)) { throw "no recording '$Session' in instance $RecFrom ($srcFile)" }
+                Copy-Item -LiteralPath $srcFile -Destination (Assert-Inside (Join-Path $hdH $leaf)) -Force
+            }
+            $report.Add("$hn replays the recording made in ${RecFrom}: copied")
+        }
+        if (-not (Test-Path -LiteralPath (Join-Path $hdH $recLeaves[0]))) { throw "no recording '$Session' in instance $hn ($hdH)" }
+        foreach ($n in @($hn, $cn)) {
+            $p = Start-Instance $n; $started += $n; $state[$n].Pid = $p.Id
+            $report.Add("started $n PID=$($p.Id) as the $(if ($n -eq $hn) { 'host' } else { 'client' })")
+        }
+        foreach ($n in @($hn, $cn)) { $err = Wait-MainMenu $n; if ($err) { throw "${n}: $err" } }
+        # the test sessions armed in the main menu: their tick 0 is the first tick of the loaded level = epoch tick 0
+        $a = Send-Lab $hn "co play $Session $Tag"; $report.Add("$hn $a"); if ($a -notmatch '^ok armed') { throw "the host's replay did not arm: $a" }
+        $a = Send-Lab $cn "co rec $sessC"; $report.Add("$cn $a"); if ($a -notmatch '^ok armed') { throw "the client's session did not arm: $a" }
+        # the network
+        $report.Add("$hn $(Send-Lab $hn 'co host')")
+        $w = Wait-Answer $hn 'co net' { param($t) (Get-CoField $t 'state') -eq 'listening' } 20
+        $report.Add("$hn co net: $($w.Text)")
+        if (-not $w.Ok) { throw 'the host does not listen' }
+        $listen = @(Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue | ForEach-Object { "$($_.LocalAddress):$($_.LocalPort) PID $($_.OwningProcess)" })
+        $report.Add("listening sockets on port ${port}: $($listen -join ', ')")
+        $checks['listen127'] = ($listen.Count -ge 1 -and @($listen | Where-Object { $_ -notlike '127.0.0.1:*' }).Count -eq 0)
+        if ($BadPassword) {
+            $report.Add("$cn $(Send-Lab $cn 'co join badpass')")
+            $w = Wait-Answer $cn 'co net' { param($t) $t -match "role=off state=ended .*end='joining failed" } 25
+            $report.Add("$cn co net (wrong password): $($w.Text)")
+            $hnet = Send-Lab $hn 'co net'
+            $report.Add("$hn co net (after the wrong password): $hnet")
+            $checks['badPassword'] = ($w.Ok -and $w.Text -match 'AuthFailed' -and (Get-CoField $hnet 'badMac') -eq '1' -and (Get-CoField $hnet 'authOk') -eq '0')
+        }
+        $report.Add("$cn $(Send-Lab $cn 'co join')")
+        $w = Wait-Answer $cn 'co net' { param($t) (Get-CoField $t 'state') -eq 'welcomed' } 30
+        $report.Add("$cn co net: $($w.Text)")
+        if (-not $w.Ok) { throw 'the client was not welcomed' }
+        $report.Add("$hn co net: $(Send-Lab $hn 'co net')")
+        # both load the same slot from the main menu and hold; then co go at both - the epoch: SYNC_READY / SYNC_GO
+        foreach ($n in @($hn, $cn)) {
+            $r = Send-Lab $n "co load $LoadSlot hold"; $report.Add("$n co load $LoadSlot hold: $r")
+            if ($r -notmatch '^ok') { throw "co load at ${n}: $r" }
+        }
+        foreach ($n in @($hn, $cn)) {
+            $w = Wait-Answer $n 'co sync' { param($t) $t -match 'level=1 ' -and $t -match 'last load [1-9]' } 90
+            $report.Add("$n loaded: $($w.Text)")
+            if (-not $w.Ok) { throw "${n}: the load did not happen" }
+        }
+        # the F1 Continue point opens the game's pause menu after the load (its loop holds the game before the first tick
+        # attempt): "Kontynuuj" clicked as Enter-FromMenu does - before tick 0 a click elsewhere is dropped with the open frame
+        $pauseClick = ($LoadSlot -eq 'Continue')
+        $clickPause = {
+            param($n)
+            $st = Send-Lab $n 'stat' 5000
+            if ($st -notmatch 'internal=(\d+)x(\d+)') { return "no frame size ($st)" }
+            $x = [int]([int]$matches[1] / 2) + 236; $y = [int]([int]$matches[2] / 2) + 14
+            return "moveto $x $y -> $(Send-Lab $n "moveto $x $y"); click -> $(Send-Lab $n 'click')"
+        }
+        Start-Sleep -Milliseconds 2000
+        if ($pauseClick) { foreach ($n in @($hn, $cn)) { $report.Add("$n the pause menu's 'Kontynuuj': $(& $clickPause $n)") } }
+        Start-Sleep -Milliseconds 500
+        foreach ($n in @($hn, $cn)) { $report.Add("$n co go: $(Send-Lab $n 'co go')") }
+        # H0 is taken when the load gate opens (after co go and the pause menu); one more click where it does not come
+        foreach ($n in @($hn, $cn)) {
+            $w = Wait-Answer $n 'co sync' { param($t) $t -match ' h0=1 ' } 12
+            if (-not $w.Ok -and $pauseClick) {
+                $report.Add("$n no H0 after 12 s - the pause menu's 'Kontynuuj' again: $(& $clickPause $n)")
+                $w = Wait-Answer $n 'co sync' { param($t) $t -match ' h0=1 ' } 15
+            }
+            $report.Add("$n H0: $($w.Text)")
+            if (-not $w.Ok) { throw "${n}: no H0 (the load gate did not open)" }
+        }
+        foreach ($n in @($hn, $cn)) {
+            $w = Wait-Answer $n 'co ls' { param($t) (Get-CoField $t 'in') -eq '1' } 60
+            $report.Add("$n co ls: $($w.Text)")
+            if (-not $w.Ok) { throw "${n}: no epoch began" }
+        }
+        $rates = Measure-TickRate @($hn, $cn) 3
+        foreach ($n in @($hn, $cn)) {
+            $state[$n].Tempo = $rates[$n]; $state[$n].Slow = ($rates[$n] -lt $MinTickRate)
+            $report.Add(('{0} tempo at the start: {1} ticks/s{2}' -f $n, (Format-Num $rates[$n]), $(if ($state[$n].Slow) { " - BELOW the threshold $MinTickRate" } else { '' })))
+        }
+        # the run: both session ticks to -Ticks; the stalls at their ticks
+        $limit = [Diagnostics.Stopwatch]::StartNew()
+        $limitSec = [int]($Ticks / $nominalTickRate * 3 + 120 + (($stallList | Measure-Object -Property Ms -Sum).Sum / 1000))
+        $quiet = [Diagnostics.Stopwatch]::StartNew(); $lastSum = -1
+        while ($true) {
+            foreach ($n in @($hn, $cn)) {
+                if (-not (Get-Process -Id $state[$n].Pid -ErrorAction SilentlyContinue)) { throw "the process of $n ended at its tick $($state[$n].Ticks)" }
+                $t = Get-RunTick $n $(if ($n -eq $hn) { 'play' } else { 'rec' }) 0
+                if ($t -ge 0) { $state[$n].Ticks = $t }
+            }
+            foreach ($s in $stallList) {
+                if ($s.Done -or $state[$s.Who].Ticks -lt $s.At) { continue }
+                $other = if ($s.Who -eq $hn) { $cn } else { $hn }
+                $r = Send-Lab $s.Who "co stall $($s.Ms)"
+                $s.Done = $true
+                $report.Add("stall: $($s.Who) 'co stall $($s.Ms)' at its session tick $($state[$s.Who].Ticks) ($other at $($state[$other].Ticks)) -> $r")
+            }
+            if ($state[$hn].Ticks -ge $Ticks -and $state[$cn].Ticks -ge $Ticks) { break }
+            $sum = $state[$hn].Ticks + $state[$cn].Ticks
+            if ($sum -ne $lastSum) { $lastSum = $sum; $quiet.Restart() }
+            elseif ($quiet.Elapsed.TotalSeconds -gt 40) { throw "no tick for 40 s (host $($state[$hn].Ticks), client $($state[$cn].Ticks))" }
+            if ($limit.Elapsed.TotalSeconds -gt $limitSec) { throw "only $($state[$hn].Ticks) / $($state[$cn].Ticks) of $Ticks ticks in $limitSec s" }
+            Start-Sleep -Milliseconds 500
+        }
+        foreach ($n in @($hn, $cn)) {
+            $state[$n].End = Send-Lab $n 'co ls' 5000
+            $report.Add("$n end co ls: $($state[$n].End)")
+            $report.Add("$n end co net: $(Send-Lab $n 'co net' 5000)")
+            $report.Add("$n end co session: $(Send-Lab $n 'co session' 5000)")
+        }
+        foreach ($n in @($hn, $cn)) { if ((Get-CoField $state[$n].End 'mismatches') -ne '0') { $state[$n].Fail += "the lockstep reports $(Get-CoField $state[$n].End 'mismatches') differing hashes (first $(Get-CoField $state[$n].End 'firstDiv'))" } }
+        foreach ($n in @($hn, $cn)) {
+            # silence (docs\COOP_PLAN.md section 9.4): checked while both run, never muted
+            $audio = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'audio_check.ps1') -ProcessId $state[$n].Pid -Seconds 2 | Out-String).Trim()
+            $report.Add("$n audio: $audio")
+            if ($audio -notmatch 'no audio session') { $state[$n].Fail += "audio: $audio" }
+        }
+        if ($KillClient) {
+            # the client's process ended by its id (as a crash would): the host must live on, see the link lost and wait
+            $report.Add("$cn KILLED by process id $($state[$cn].Pid) (host at tick $($state[$hn].Ticks))")
+            Stop-Process -Id $state[$cn].Pid -Force -ErrorAction SilentlyContinue
+            Start-Sleep -Seconds 9
+            $alive = [bool](Get-Process -Id $state[$hn].Pid -ErrorAction SilentlyContinue)
+            $st = Send-Lab $hn 'stat' 5000
+            $hnet = Send-Lab $hn 'co net' 5000
+            $hls = Send-Lab $hn 'co ls' 5000
+            $report.Add("$hn after the kill: alive=$alive; stat: $st")
+            $report.Add("$hn after the kill: co net: $hnet")
+            $report.Add("$hn after the kill: co ls: $hls")
+            $t1 = Get-Tick $hn; Start-Sleep -Seconds 2; $t2 = Get-Tick $hn
+            $report.Add("$hn engine tick $t1 -> $t2 in 2 s (the gate holds: the client's frames do not come)")
+            $checks['killClient'] = ($alive -and $st -match '^ok' -and (Get-CoField $hnet 'peer1') -like 'lost*' -and $hls -match 'notices=\d+/[1-9]')
+        }
+        foreach ($n in @($hn, $cn)) {
+            if ($state[$n].Pid -and (Get-Process -Id $state[$n].Pid -ErrorAction SilentlyContinue)) { $report.Add("$n $(Send-Lab $n 'co stop' 8000)") }
+        }
+    } catch {
+        $report.Add("ERROR: $($_.Exception.Message)")
+        foreach ($n in @($hn, $cn)) { $state[$n].Fail += "script error: $($_.Exception.Message)" }
+    } finally {
+        if (-not $Keep) { foreach ($n in $started) { $report.Add((Stop-Instance $n)) } }
+        $script:InstanceEnv = @{}
+    }
+    foreach ($n in @($hn, $cn)) {
+        $log = @(Read-MirrorLog $n)
+        foreach ($pattern in @('File open FAILED', 'EXCEPTION ', 'LAB path OUTSIDE', '\[ERROR\]')) {
+            $hits = @($log | Where-Object { $_ -match $pattern })
+            if ($hits.Count -gt 0) { $state[$n].Fail += "log: $($hits.Count) x '$pattern' (first: $($hits[0]))" }
+        }
+        foreach ($l in @($log | Where-Object { $_ -match 'Coop: (session - (HELLO|WELCOME|SYNC_|the host (holds|listens)|epoch \d+ (begins|ends)|player \d+ (joined|LOST|REFUSED|left)|joined the host|joining failed|the network (starts|ends)|the link|this machine|H0 of)|net - |test - (record|replay) session)' } | Select-Object -First 80)) { $report.Add("  $n| $l") }
+        Copy-Item -LiteralPath (Join-Path (Get-MirrorDir $n) 'SherwoodFix.log') -Destination (Join-Path $labOut "pair_${stamp}_$n.log") -Force -ErrorAction SilentlyContinue
+    }
+    foreach ($k in $checks.Keys) { $report.Add("CHECK ${k}: $(if ($checks[$k]) { 'PASS' } else { 'FAIL' })") }
+    foreach ($n in @($hn, $cn)) {
+        $s = $state[$n]
+        $sess = if ($n -eq $hn) { $Session } else { $sessC }; $tg = if ($n -eq $hn) { $Tag } else { 'rec' }
+        $report.Add(('PAIR {0} ({1} {2}/{3}): {4} - {5} ticks, tempo at the start {6} ticks/s{7}' -f $n, $(if ($n -eq $hn) { 'host' } else { 'client' }), $sess, $tg,
+                     $(if ($s.Fail.Count) { 'NOT DONE' } else { 'done' }), $s.Ticks, (Format-Num $s.Tempo), $(if ($s.Fail.Count) { ': ' + ($s.Fail -join '; ') } else { '' })))
+        $info = @("session=$sess", "tag=$tg", "mode=$(if ($n -eq $hn) { 'play' } else { 'rec' })", "instance=$n", "fixture=$Fixture", "scenario=", "ticks=$($s.Ticks)", "wanted=$Ticks",
+                  "tempo=$(Format-Num $s.Tempo)", "min_tick_rate=$MinTickRate", "slow=$(if ($s.Slow) { 1 } else { 0 })", "busy=", "pair=$hn,$cn",
+                  "date=$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')", "fail=$($s.Fail -join '; ')", "end=$($s.End)")
+        $hd = Get-HarnessDir $n
+        if (Test-Path -LiteralPath $hd) { Set-Content -LiteralPath (Assert-Inside (Join-Path $hd "coop_${sess}_${tg}_run.txt")) -Value $info -Encoding ascii }
+    }
+    $file = Join-Path $labOut "pair_${stamp}_${Session}_$Tag.txt"
+    Set-Content -LiteralPath $file -Value $report -Encoding utf8
+    foreach ($l in @($report | Where-Object { $_ -match '^(PAIR|CHECK|ERROR)' })) { Write-Output $l }
+    Write-Output "  ($file)"
+    if (@($state.Values | Where-Object { $_.Fail.Count }).Count -or @($checks.Values | Where-Object { -not $_ }).Count) { $script:exitCode = 1 }
 }
 
 # ---------------------------------------------------------------- A0.3: mutual influence, the player's priority
@@ -1553,6 +1875,7 @@ try {
     if ($Tempo)        { Invoke-Tempo }
     if ($Run)          { Write-RunSummary (Invoke-RunCore @(Get-NameList) @(Get-ListOf $Busy) $Mode $Tag $Scenario $RecFrom) }
     if ($Mutual)       { Invoke-Mutual }
+    if ($Pair)         { Invoke-Pair }
     if ($PriorityTest) { Invoke-PriorityTest }
     if ($Verdict)      { Invoke-Verdict }
     if ($Stop)   { foreach ($n in @(Get-NameList)) { Write-Output (Stop-Instance $n) } }

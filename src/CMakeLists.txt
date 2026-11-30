@@ -18,7 +18,8 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 # Co-op (lockstep, docs\COOP_PLAN.md D2 and section 3.8): its code goes into the DLL only with this option - off by
 # default and in every public release, then src\coop\coop.h is a set of inline stubs and no co-op code is built.
 # Built with it, co-op still runs only with [Coop] Enabled=1. The laboratory builds in tools\out\coop\build (ON) and
-# tools\out\coop\build_off (OFF). Files of the code lane that are not in the DLL yet: coop_net.* (WP-21b).
+# tools\out\coop\build_off (OFF). The transport coop_net (WP-02) is in since WP-21b: ws2_32.dll and bcrypt.dll are
+# delay-loaded (Winsock starts only on "co host" / "co join"; nothing of it in the OFF build).
 option(SHERWOODFIX_COOP "Build the co-op (lockstep) code into winmm.dll" OFF)
 
 include(FetchContent)
@@ -108,8 +109,12 @@ if(SHERWOODFIX_COOP)
         coop/coop_saveroot.cpp
         coop/coop_lockstep.cpp
         coop/coop_session.cpp
+        coop/coop_net.cpp
     )
     target_compile_definitions(winmm PRIVATE SHERWOODFIX_COOP=1)
+    # WP-21b: the transport's system DLLs load only when the network starts (never at the game's start, never in DllMain)
+    target_link_libraries(winmm PRIVATE ws2_32 bcrypt delayimp)
+    target_link_options(winmm PRIVATE /DELAYLOAD:ws2_32.dll /DELAYLOAD:bcrypt.dll)
 else()
     target_compile_definitions(winmm PRIVATE SHERWOODFIX_COOP=0)
 endif()

@@ -4,29 +4,44 @@
 #if SHERWOODFIX_COOP
 #include "coop_cmd.h"
 
-// The session (docs\COOP_PLAN.md §3.4, §3.5, §3.8; WP-21a; notes docs\coop\WP-21a.md). WP-21a puts the lockstep core
-// (coop_lockstep, WP-20) into the DLL in ONE instance, instead of WP-10a's local queue:
+// The session (docs\COOP_PLAN.md §3.4 - §3.7, §4.7, §3.8; WP-21a, WP-21b; notes docs\coop\WP-21a.md, docs\coop\WP-21b.md).
+// WP-21a put the lockstep core (coop_lockstep, WP-20) into the DLL in ONE instance, instead of WP-10a's local queue;
+// WP-21b gives it the real transport (coop_net, WP-02): two (up to four) instances over TCP.
 //   * an EPOCH begins when the load gate opens (tick stage 260, right after coop_sync's gate 250: PostInitialize done,
 //     "co load ... hold" released, H0 taken) - epoch tick 0 is the first tick after the load; it ends at a load (in
-//     WP-22: SYNC), at the level's end, at another RHGame or when the core failed. Players of the epoch: the host (0,
-//     this instance) and - test mode only - a VIRTUAL PEER (player 1, a second Lockstep object in this process, frames
-//     through an in-memory wire with the transport's frame-window check), so that the game plays against itself;
+//     WP-22: SYNC), at the level's end, at another RHGame or when the core failed. Alone (no "co host" / "co join"):
+//     the host (0, this instance) and - test mode only - a VIRTUAL PEER (player 1, a second Lockstep object in this
+//     process, frames through an in-memory wire with the transport's frame-window check), as in WP-21a;
+//   * WITH THE NETWORK (WP-21b): "co host" / "co join" start coop_net (a pointer made then - never a static object;
+//     ws2_32 / bcrypt delay-loaded, Winsock starts in Host() / Join()). In test mode the host listens on 127.0.0.1 only
+//     and the client joins loopback addresses only. After the transport's PBKDF2 / AUTH_OK handshake the client sends
+//     HELLO (session protocol, the build of winmm.dll, Game.exe, x87 word, CPU, name), the host answers WELCOME (D0, N
+//     of the hash) or REJECT (reason in Polish) and drops the link. Stage 260 never begins an epoch alone then: the
+//     client sends SYNC_READY with H0 (core + session camera, from Sync::LastLoad()) once its load gate opened, and
+//     holds tick 0; the host holds tick 0 until every connected client is ready with ITS H0 core and camera, then
+//     BeginEpoch (members, D0, N), SYNC_GO to every member (SYNC_ABORT to a client whose H0 differs) and its tick 0;
+//     the client begins the same epoch when SYNC_GO is polled, before the next message is polled. Frames: INPUT to
+//     every member (the host) / to the host (a client), received INPUT -> Lockstep::OnInput(slot), Rejected -> the host
+//     drops that client, a client ends its epoch; the transport's frame window = Lockstep::Window(), set before
+//     anything closed goes out, after Complete, BeginEpoch, EndEpoch, and parked before Join;
 //   * stage 100 kCloseFrame: the first attempt of tick T closes the local frame T + D (Lockstep::Attempt): the local input
 //     of that frame - the live open frame of coop_cmd or the replay's recorded commands (co play) - goes in with
 //     AddEvent (CmdEvent bytes, coop_proto_cmd.h) / AddSessionCommand; the frame window is set before what was closed
 //     goes out (WP-20 §6 item 1);
 //   * stage 200 kGate: the tick runs only with the frames of T from every player of the epoch (Wait / NoEpoch: held);
 //   * stage 400 (coop_cmd): the items of T in the core's order (session commands, then the players rotated) executed in
-//     the command context - TickItems();
+//     the command context - TickItems(); a player without a translator object here (a client's, until WP-31a) is
+//     skipped on every machine the same way;
 //   * stage 900 (after the tick): Complete(hash) - the light hash of the tick (coop_hash, stage 800), every N-th tick
-//     mixed with the full hash's CORE (never the total: G0 §6 item 1); notices polled and logged; the pacer's hint
-//     (Lockstep::Hint -> Tick::Info::catchUp -> Coop::PacerHint);
+//     mixed with the full hash's CORE (never the total: G0 §6 item 1); N is the host's (WELCOME / SYNC_GO) - the same
+//     on every machine; notices polled and logged; the pacer's hint (Lockstep::Hint -> Tick::Info::catchUp);
 //   * loop pass 680: CATCH-UP - while another player is >= 2 ticks ahead (Hint() == CatchUp) the next ticks run at once,
 //     in this pass, WITHOUT a frame drawn between them (the engine's tick called through its hook: the whole pipeline);
 //     test: "co ls burst K" forces K such ticks per pass;
-//   * pulse 200 kPulseSession: frames delivered, the virtual peer stepped, notices.
-// No game hook of its own. Nothing here is made before DllMain: the cores are pointers made in Install() (never static
-// objects, docs\COOP_PLAN.md §9 item 10).
+//   * pulse 100 kPulseNet: the verbs' requests, Net::Poll (throttled to 1 ms - the pulse comes up to ~730 000 times a
+//     second), the host's HELLO deadline; pulse 200 kPulseSession: the virtual peer, notices.
+// No game hook of its own. Nothing here is made before DllMain: the cores and the transport are pointers made in
+// Install() / on "co host" / "co join" (never static objects, docs\COOP_PLAN.md §9 item 10).
 //
 // Test verbs (any co-op run; the virtual peer only in test mode):
 //   co ls                        the state: epoch, D, ticks, waits, catch-up, frames, hashes, notices, the peer
@@ -38,9 +53,19 @@
 //   co ls delay D [at T]         SET_DELAY: D from epoch tick T on (the frame T carries it; T omitted: the next frame)
 //   co ls inject T               the peer's hash of epoch tick T flipped: the divergence must be reported at T
 //   co ls burst K [PASSES]       K extra ticks without a frame per loop pass (0 = off)
-//   co ls deep N                 the core of the full hash mixed into the lockstep hash every N ticks (0 = light only)
-//   co lshelp
-// Test mode: SHERWOODFIX_COOP_PEER=echo|ref:NAME:TAG, SHERWOODFIX_COOP_LSDEEP=N, SHERWOODFIX_COOP_LSLAG=MS.
+//   co ls deep N                 the core of the full hash mixed into the lockstep hash every N ticks (0 = light only);
+//                                with the network: the host's value for its next epoch
+//   co host                      the network session as the host ([Coop] Port, Bind, Password, MaxPlayers; test mode:
+//                                127.0.0.1 only)
+//   co join [ADDR] [badpass]     ... as a client ([Coop] Address / ADDR; test mode: 127.0.0.1 by default, loopback only);
+//                                badpass (test): a wrong password on purpose
+//   co leave                     the network session ends (BYE, the network thread stops)
+//   co net                       the network's state: role, players, handshake, SYNC, counters, RTT
+//   co lag MS [JITTER]           the transport delays what this side sends (Net::SetSimLag); co freeze MS - its thread
+//                                plays dead (Net::DebugStall)
+//   co lshelp, co nethelp
+// Test mode: SHERWOODFIX_COOP_PEER=echo|ref:NAME:TAG, SHERWOODFIX_COOP_LSDEEP=N, SHERWOODFIX_COOP_LSLAG=MS; the network's
+// settings: SHERWOODFIX_COOP_ADDR, _PORT, _PASSWORD (coop.cpp).
 // During a test session (co rec / co play, coop_hash's) every tick goes into <game>\tools\out\harness\
 // coop_<s>_<tag>_ls.txt: "<epoch tick> <lockstep hash> light= core= lt= st= D= w= a= nf= b= cu=", notices "N ...", events "E ...".
 namespace Coop::Session {
@@ -54,5 +79,14 @@ namespace Coop::Session {
     bool LocalSeqWaitingAfter(uint32_t seq);        // a newer local command is in a closed frame not executed yet
     int  QueuedLocal();                             // local commands in closed frames not executed yet
     void Describe(char* out, size_t size);          // "co ls"
+
+    // WP-21b
+    int  LocalPlayer();                             // this machine's player: 0 alone and at the host, a client's number
+                                                    // from AUTH_OK (Cmd::LocalPlayer)
+    // The network session ends now: BYE, the queue flushed (200 ms), the network thread stopped; the epoch ends. Game
+    // thread only, never from DllMain (docs\COOP_PLAN.md §3.6). "co leave" asks for it; the game's exit has no point
+    // of its own yet (the process ends through watchdog's ExitProcess hook - the system closes the sockets, the other
+    // side sees the link lost): one call from there is WP-INT.
+    void Shutdown(const char* why);
 }
 #endif

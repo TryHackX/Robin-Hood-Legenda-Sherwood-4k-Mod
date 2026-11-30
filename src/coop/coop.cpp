@@ -112,6 +112,13 @@ namespace {
             }
             if (Env("SHERWOODFIX_COOP_ADDR", v, sizeof(v))) std::snprintf(c.address, sizeof(c.address), "%s", v);
             if (Env("SHERWOODFIX_COOP_PORT", v, sizeof(v))) c.port = std::atoi(v);
+            // WP-21b (WP-INT): the laboratory's host / client (co host / co join) - the role and the session password
+            // (a test value; never logged, the buffer wiped)
+            if (Env("SHERWOODFIX_COOP_ROLE", v, sizeof(v))) c.host = _stricmp(v, "join") != 0;
+            if (Env("SHERWOODFIX_COOP_PASSWORD", v, sizeof(v))) {
+                std::snprintf(c.password, sizeof(c.password), "%s", v);
+                SecureZeroMemory(v, sizeof(v));
+            }
             if (Env("SHERWOODFIX_SAVEROOT", v, sizeof(v))) std::snprintf(c.saveRoot, sizeof(c.saveRoot), "%s", v);
             if (Env("SHERWOODFIX_TICKMS", v, sizeof(v))) {
                 const int ms = std::atoi(v);
@@ -221,7 +228,8 @@ void Install() {
     SaveRoot::Install();             // WP-13 (WP-INT): the co-op save folder - six operands of WinMain (coop_saveroot)
     Sync::Install();                 // WP-13 (WP-INT): loads, PostInitialize, SAVE_POINT as phases (coop_sync) - before cmd: its stage 400 first
     Cmd::Install();                 // WP-10a (WP-INT): the command core and its test verbs (coop_cmd, coop_test)
-    Session::Install();             // WP-21a (WP-INT): the lockstep core in place of the local queue, epochs (coop_session) - after cmd
+    Session::Install();             // WP-21a (WP-INT): the lockstep core in place of the local queue, epochs (coop_session) - after cmd;
+                                    // WP-21b: its transport (coop_net) starts on co host / co join only
     Logger::Info("Coop: installed - %d hooks.", g_hooks.load());
 }
 

@@ -1,0 +1,70 @@
+SherwoodCoopKit - test komputera przed wspólną grą (co-op) w "Robin Hood: Legenda Sherwood"
+==========================================================================================
+
+Po co to jest
+-------------
+We wspólnej grze oba komputery liczą świat gry osobno i muszą dojść dokładnie do tego samego,
+co do ostatniego bitu. Ten zestaw odtwarza u Ciebie kilka krótkich nagranych fragmentów gry
+i zapisuje "odciski" stanu gry po każdym kroku. Porównamy je z wynikami z komputera, na którym nagrania powstały -
+wtedy będzie wiadomo, czy Twój procesor liczy grę tak samo.
+
+Potrzebne: gra "Robin Hood: Legenda Sherwood" z GOG (polska wersja), około 1,5 GB wolnego
+miejsca, około 15-20 minut. Internet nie jest potrzebny.
+
+Co zrobić
+---------
+1. Zamknij grę, jeśli jest uruchomiona.
+
+2. Wypakuj CAŁE archiwum: prawy klik na SherwoodCoopKit.zip -> "Wyodrębnij wszystkie..."
+   (np. na Pulpit). Nie uruchamiaj niczego prosto z podglądu archiwum.
+
+3. W wypakowanym folderze SherwoodCoopKit kliknij dwa razy  URUCHOM_TEST.cmd
+   Windows może pokazać niebieskie okno "System Windows ochronił ten komputer" (SmartScreen),
+   bo plik nie ma podpisu cyfrowego. Kliknij:  Więcej informacji  ->  Uruchom mimo to.
+   Zestaw nie prosi o uprawnienia administratora.
+
+4. Otworzy się czarne okno. Zestaw sam znajdzie grę (jeśli nie znajdzie - poprosi, żebyś
+   wskazał jej folder, ten z plikiem Game.exe). Potem 6 razy uruchomi grę W TLE - bez okna
+   i bez dźwięku - i pokaże postęp ("Przebieg 1/6 ...", "takt 1500 / 3000").
+   - W tym czasie możesz normalnie korzystać z komputera, ale NIE uruchamiaj gry.
+   - W Menedżerze zadań będzie widać proces Game.exe - to test, nie zamykaj go.
+   - Nie blokuj komputera i nie usypiaj go w trakcie (zestaw sam nie pozwala mu zasnąć).
+   - Napis "Invalid arguments on command line" po każdym przebiegu pisze sama gra przy
+     zamykaniu - to normalne.
+
+5. Na końcu pojawi się napis "Gotowe. Odeślij ten plik:" i otworzy się folder z plikiem
+   WYNIK_<data>.zip  (zwykle kilka MB). Odeślij ten jeden plik. To wszystko.
+   Naciśnij Enter, okno się zamknie.
+
+Co zestaw robi z Twoją grą
+--------------------------
+- Na czas testu wkłada do folderu gry swój plik winmm.dll (testowa wersja moda
+  SherwoodEngineFix). Przed testem robi kopię tego, co tam było (winmm.dll, SherwoodFix.ini,
+  SherwoodFix.log, dxcfg.ini, Campaign.bck, pliki z DATA\Configuration), a po teście wszystko
+  odkłada z powrotem i sprawdza, czy pliki są identyczne jak przed testem.
+- Twoje zapisy gry (DATA\Savegame) są tylko czytane - test zapisuje stan gry we własnym
+  folderze Data\Savegame_coop, który na końcu usuwa. Dla pewności zestaw trzyma do końca
+  testu kopię Twoich zapisów i sprawdza je przed i po.
+- Jeśli gra jest zainstalowana w "Program Files" albo ma ustawione "uruchom jako
+  administrator", zestaw w ogóle nie zmienia folderu gry: kopiuje grę (około 1 GB) do swojego
+  folderu, robi test na kopii i kopię potem kasuje.
+- Nie łączy się z internetem i nie otwiera żadnych portów sieciowych. Niczego nie instaluje.
+
+Co jest w pliku wyniku
+----------------------
+Odciski stanu gry z każdego przebiegu, dziennik moda, model procesora, wersja Windows,
+nazwa karty graficznej, ilość pamięci oraz lista plików gry z ich sumami kontrolnymi
+(żeby sprawdzić, czy mamy te same pliki gry). Ścieżki do folderów, nazwa użytkownika
+i nazwa komputera są z niego usunięte. Nie ma w nim Twoich zapisów gry ani innych plików.
+Plik WYNIK_....zip możesz rozpakować i przejrzeć w Notatniku.
+
+Gdyby coś poszło nie tak
+------------------------
+- Okno zamknęło się w trakcie testu albo komputer się wyłączył: uruchom  PRZYWROC.cmd
+  (albo jeszcze raz URUCHOM_TEST.cmd - najpierw sam wszystko przywróci). Jeśli w Menedżerze
+  zadań nadal widać Game.exe z testu, PRZYWROC.cmd go zamknie.
+- Komunikat "Gra jest uruchomiona": zamknij grę i uruchom test jeszcze raz.
+- Program antywirusowy zablokował plik: napisz o tym, nie trzeba niczego wyłączać na siłę.
+- W każdym innym przypadku: zrób zrzut czarnego okna i wyślij go z krótkim opisem. Jeśli
+  powstał plik WYNIK_....zip, odeślij go też - przyda się nawet z nieudanego testu.
+- Po odesłaniu wyniku cały folder SherwoodCoopKit można skasować.

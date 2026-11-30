@@ -23,4 +23,6 @@ __pycache__/
 *.pyc
 *.log
 /release/hdpack/
+# co-op test packages for the partner (a test DLL, saves made from the user's game) - never in the repo
+/release/coop/
 /tools/gh/

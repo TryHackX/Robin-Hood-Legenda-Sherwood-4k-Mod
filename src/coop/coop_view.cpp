@@ -322,9 +322,217 @@ void StagePoke(Tick::Info& t) {
     }
 }
 
+// ---- player views (WP-31a; see coop_view.h) ------------------------------------------------------------------------
+constexpr uintptr_t kAddrDelete = 0x0064158F;          // operator delete, cdecl(p): the list's nodes (0x0046EB30, 0x0044E8B0)
+using PFN_Delete = void(__cdecl*)(void*);
+// the selection list E+0x49F8 (docs\coop\WP-30a.md §6.2; 0x004DC190, 0x004C785D): +4 head, +8 count, +0xC cursor node,
+// +0x10 "dirty" (the cursor recomputed from the head), +0x14 the cursor's index, +0x1C the last search's index
+constexpr int L_Head = 0x49FC, L_Count = 0x4A00, L_Cursor = 0x4A04, L_Dirty = 0x4A08, L_CursorIndex = 0x4A0C, L_Found = 0x4A14;
+constexpr int kPlayers = Cmd::kMaxPlayers, kOwnNobody = kPlayers, kOwners = kPlayers + 1, kMaxSel = 32, kUnion = 100;
+struct Node { Node* next; Node* prev; uint32_t hero; };
+struct Owner { int n; Node* node[kMaxSel]; uint32_t hero[kMaxSel]; };
+struct FRange { uint16_t off, size; };
+// F (docs\COOP_PLAN.md §3.2; the full hash's mask kEMask in coop_hash.cpp): without E+0x6C (coop_cmd's, LOCAL between the
+// ticks), +0x6D..+0x70 (the scroll, LOCAL), +0xD8 and +0x4719 (the session camera block, coop_cam)
+constexpr FRange kF[] = { {0x71, 4}, {0x78, 16}, {0x88, 12}, {0xC4, 12}, {0xD4, 4}, {0x4718, 1}, {0x471A, 14}, {0x4D85, 1}, {0x4D88, 16} };
+constexpr int kFBytes = 80;
+// canonical after a load: zero where the load derives it from the local pointer (the zone) or the drawing writes it
+// (+0x4718 = 1, +0x471A = 0 every frame), and the frame / drag state the load does not carry; the rest is the file's
+constexpr FRange kFZero[] = { {0x71, 4}, {0x78, 16}, {0x88, 12}, {0xC4, 12}, {0x4718, 1}, {0x471A, 1} };
+
+uint8_t* g_pe = nullptr;              // the engine the views belong to (PlayersBegin .. PlayersEnd)
+int      g_cur = kNone;               // the view in the engine
+int      g_linked = -1;               // linked into the head: kUnion or a player's list (-1: not adopted)
+int      g_fIn = -1;                  // whose F is in E: a player, kWorld, kLive (a working copy - never stored), -1 none
+Owner    g_own[kOwners];
+uint8_t  g_F[kPlayers + 1][kFBytes];  // the players' and (last) the world's
+uint8_t  g_fStack[8][kFBytes];        // a dialog loop inside a phase: the phase's F aside (its frames draw)
+int      g_fDepth = 0;
+uint32_t g_shown[kOwners][kMaxSel];   // ViewsChanged: the ids last reported
+int      g_shownN[kOwners] = {};
+bool     g_shownValid = false;
+struct PCounters { uint32_t enters, adoptions, resets, relinks, taken, conflicts, lost, badList, dialogF; };
+PCounters g_pn{};
+
+void CopyFOut(const uint8_t* E, uint8_t* dst) {
+    int k = 0;
+    for (const FRange& r : kF) { std::memcpy(dst + k, E + r.off, r.size); k += r.size; }
+}
+void CopyFIn(uint8_t* E, const uint8_t* src) {
+    int k = 0;
+    for (const FRange& r : kF) { std::memcpy(E + r.off, src + k, r.size); k += r.size; }
+}
+uint8_t* FStore(int view) {
+    if (view == kWorld || view == kNobody) return g_F[kPlayers];   // nobody's view works with the world's F
+    return (view >= 0 && view < kPlayers) ? g_F[view] : nullptr;
+}
+int LocalP() { const int p = Cmd::LocalPlayer(); return (p >= 0 && p < kPlayers) ? p : 0; }
+
+// the engine's list: its nodes in order; -1 = not a list to trust (the count, the links)
+int Walk(uint8_t* E, Node** out, int max) {
+    Node* head = *reinterpret_cast<Node**>(E + L_Head);
+    const uint32_t count = *reinterpret_cast<uint32_t*>(E + L_Count);
+    if (!head || count > static_cast<uint32_t>(max)) return -1;
+    int n = 0;
+    for (Node* nd = head->next; nd != head; nd = nd->next) {
+        if (!nd || n >= max) return -1;
+        out[n++] = nd;
+    }
+    return n == static_cast<int>(count) ? n : -1;
+}
+void Link(uint8_t* E, Node* const* nodes, int n) {
+    Node* head = *reinterpret_cast<Node**>(E + L_Head);
+    Node* prev = head;
+    for (int i = 0; i < n; ++i) { prev->next = nodes[i]; nodes[i]->prev = prev; prev = nodes[i]; }
+    prev->next = head;
+    head->prev = prev;
+    *reinterpret_cast<uint32_t*>(E + L_Count) = static_cast<uint32_t>(n);
+    *reinterpret_cast<Node**>(E + L_Cursor) = head->next;
+    E[L_Dirty] = 1;
+    *reinterpret_cast<int32_t*>(E + L_CursorIndex) = 0;
+    *reinterpret_cast<int32_t*>(E + L_Found) = -1;
+    ++g_pn.relinks;
+}
+void LinkLinked(uint8_t* E) {
+    Node* nodes[kOwners * kMaxSel];
+    int n = 0;
+    if (g_linked == kUnion) {
+        for (int o = 0; o < kOwners; ++o) for (int k = 0; k < g_own[o].n; ++k) nodes[n++] = g_own[o].node[k];
+    } else if (g_linked >= 0 && g_linked < kOwners) {   // one owner's: a player's or nobody's
+        for (int k = 0; k < g_own[g_linked].n; ++k) nodes[n++] = g_own[g_linked].node[k];
+    } else {
+        return;
+    }
+    Link(E, nodes, n > kMaxSel ? kMaxSel : n);
+}
+int Find(const Owner& w, uint32_t hero) {
+    for (int k = 0; k < w.n; ++k) if (w.hero[k] == hero) return k;
+    return -1;
+}
+void RemoveAt(Owner& w, int k) {
+    for (int i = k; i + 1 < w.n; ++i) { w.node[i] = w.node[i + 1]; w.hero[i] = w.hero[i + 1]; }
+    --w.n;
+}
+uint32_t IdOf(uint32_t hero) { uint32_t id = 0; return (hero && ReadMem(hero + 0x0C, &id, 4)) ? id : 0; }
+
+// every hero the engine's list holds now is nobody's, every F the canonical one from E (a load, a level's first view)
+void Adopt(uint8_t* E) {
+    for (Owner& w : g_own) w.n = 0;
+    Node* walked[kMaxSel];
+    const int n = Walk(E, walked, kMaxSel);
+    if (n < 0) {
+        ++g_pn.badList;
+        Logger::Error("Coop: view - the selection list E+0x49F8 is not one the player views can take (count %u) - left as it is.",
+                      *reinterpret_cast<uint32_t*>(E + L_Count));
+    }
+    Owner& nb = g_own[kOwnNobody];
+    for (int j = 0; j < n; ++j) { nb.node[nb.n] = walked[j]; nb.hero[nb.n] = walked[j]->hero; ++nb.n; }
+    uint8_t canon[kFBytes];
+    CopyFOut(E, canon);
+    int k = 0;
+    for (const FRange& r : kF) {
+        for (const FRange& z : kFZero) if (z.off == r.off) std::memset(canon + k, 0, z.size);
+        k += r.size;
+    }
+    for (auto& f : g_F) std::memcpy(f, canon, kFBytes);
+    g_linked = kUnion;
+    g_cur = kNone;
+    g_fIn = -1;
+    g_fDepth = 0;
+    ++g_pn.adoptions;
+}
+
+// the engine's list read back into its owner(s)
+void Capture(uint8_t* E) {
+    Node* walked[kMaxSel];
+    const int n = Walk(E, walked, kMaxSel);
+    if (n < 0) {
+        if (++g_pn.badList <= 5) Logger::Error("Coop: view - the selection list E+0x49F8 cannot be read back (count %u) - the views keep what they had.",
+                                               *reinterpret_cast<uint32_t*>(E + L_Count));
+        return;
+    }
+    if (g_linked == kUnion) {
+        // the union after a phase of the world: every owner keeps the heroes still in it (by hero - the game may have made
+        // a new node), the logic's additions are nobody's
+        bool used[kMaxSel] = {};
+        for (int o = 0; o < kOwners; ++o) {
+            Owner& w = g_own[o];
+            int m = 0;
+            for (int k = 0; k < w.n; ++k) {
+                for (int j = 0; j < n; ++j) {
+                    if (used[j] || walked[j]->hero != w.hero[k]) continue;
+                    used[j] = true;
+                    w.node[m] = walked[j];
+                    w.hero[m] = w.hero[k];
+                    ++m;
+                    break;
+                }
+            }
+            g_pn.lost += static_cast<uint32_t>(w.n - m);
+            w.n = m;
+        }
+        Owner& nb = g_own[kOwnNobody];
+        for (int j = 0; j < n; ++j) {
+            if (used[j] || nb.n >= kMaxSel) continue;
+            nb.node[nb.n] = walked[j];
+            nb.hero[nb.n] = walked[j]->hero;
+            ++nb.n;
+        }
+        return;
+    }
+    if (g_linked < 0 || g_linked >= kOwners) return;
+    // one owner's view (a player's, or nobody's): his selection is what the engine holds now
+    const int p = g_linked;
+    Owner& w = g_own[p];
+    w.n = 0;
+    bool relink = false;
+    for (int j = 0; j < n; ++j) {
+        const uint32_t h = walked[j]->hero;
+        int other = -1, at = -1;
+        for (int o = 0; o < kOwners && other < 0; ++o) {
+            if (o == p) continue;
+            const int k = Find(g_own[o], h);
+            if (k >= 0) { other = o; at = k; }
+        }
+        if (other == kOwnNobody) {
+            // a player took a free hero: nobody's (parked) node goes
+            reinterpret_cast<PFN_Delete>(kAddrDelete)(g_own[kOwnNobody].node[at]);
+            RemoveAt(g_own[kOwnNobody], at);
+            ++g_pn.taken;
+        } else if (other >= 0) {
+            // held by a player: stays his - this owner's new node goes (the lock filter itself is WP-32's)
+            ++g_pn.conflicts;
+            if (g_pn.conflicts <= 20) Logger::Warn("Coop: view - %s%d selected hero id %u, which player %d holds - he stays player %d's "
+                                                  "(the lock filter: WP-32).", p == kOwnNobody ? "the logic (nobody's view) " : "player ",
+                                                  p == kOwnNobody ? -1 : p, IdOf(h), other, other);
+            reinterpret_cast<PFN_Delete>(kAddrDelete)(walked[j]);
+            relink = true;
+            continue;
+        }
+        if (w.n < kMaxSel) { w.node[w.n] = walked[j]; w.hero[w.n] = h; ++w.n; }
+    }
+    if (relink) Link(E, w.node, w.n);
+}
+
+// a dialog loop inside a phase: its frames draw (+0x4718, +0x471A, the zone ...) - the phase's F aside and back after it
+void DialogF(bool entering) {
+    uint8_t* E = Engine();
+    if (!E || E != g_pe || g_linked < 0) return;
+    if (entering) {
+        if (g_fDepth < 8) CopyFOut(E, g_fStack[g_fDepth]);
+        ++g_fDepth;
+        ++g_pn.dialogF;
+        return;
+    }
+    if (g_fDepth <= 0) return;
+    --g_fDepth;
+    if (g_fDepth < 8) CopyFIn(E, g_fStack[g_fDepth]);
+}
+
 // a dialog loop inside a phase is over: its frames rebuilt the list from the state in the middle of the phase - built
 // again from that same state on every machine (also where the dialog drew no frame)
 void OnDialogLoop(bool entering, Ctx phase) {
+    if (phase != Ctx::Live) DialogF(entering);
     if (entering || phase == Ctx::Live || !g_fixDrawList) return;
     uint8_t* E = Engine();
     if (!E || !Cmd::LevelActive()) return;
@@ -453,6 +661,7 @@ bool Verbs(const char* verb, const char* args, char* out, size_t size) {
                                  "co view poke T|off ; test sessions: coop_<s>_<tag>_view.txt");
         return true;
     }
+    if (!std::strcmp(verb, "views")) { DescribePlayers(out, size); return true; }
     if (std::strcmp(verb, "view")) return false;
     char key[16] = {}, value[64] = {};
     const int got = std::sscanf(args, "%15s %63s", key, value);
@@ -483,6 +692,165 @@ void Describe(char* out, size_t size) {
                   g_tag[0] ? g_tag : "-", g_n.phases, g_n.rebuilt, g_n.stale, g_n.staleMembers, g_n.staleLost, g_n.staleOrder, g_n.guardPhases,
                   g_n.guardSprites, g_n.faults, g_n.faultDrawList, g_n.faultFlags, g_n.faultCut, g_n.cutSprites, g_n.pokes, g_n.dialogRebuilds,
                   g_n.notBuilt, MotionSmooth::IsEnabled() ? "on" : "off");
+}
+
+// ---- player views (WP-31a) ------------------------------------------------------------------------------------------
+void PlayersBegin(uint8_t* engine) {
+    g_pe = engine;
+    for (Owner& w : g_own) w.n = 0;
+    g_linked = -1;
+    g_cur = kNone;
+    g_fIn = -1;
+    g_fDepth = 0;
+    g_shownValid = false;
+}
+
+void PlayersEnd(uint8_t* engine) {
+    if (engine && engine == g_pe && g_linked >= 0 && OnMainThread()) {
+        Enter(engine, kWorld);          // every node linked: the engine's destructor frees them all
+        Logger::Info("Coop: view - the level ends: the union of the player views back in the engine's list (%u view changes, %u relinks, "
+                     "%u heroes taken from nobody, %u lock conflicts, %u lost by the logic).", g_pn.enters, g_pn.relinks, g_pn.taken,
+                     g_pn.conflicts, g_pn.lost);
+    }
+    g_pe = nullptr;
+    g_linked = -1;
+    g_cur = kNone;
+    g_fIn = -1;
+}
+
+void PlayersReset(uint8_t* engine, const char* why) {
+    if (!engine || engine != g_pe || !OnMainThread()) return;
+    Adopt(engine);
+    CopyFIn(engine, g_F[kPlayers]);    // the canonical F in the engine at once (the world's view is the one in)
+    g_cur = kWorld;
+    g_fIn = kWorld;
+    ++g_pn.resets;
+    if (g_pn.resets <= 40) Logger::Info("Coop: view - %s: the player views anew - %d selected hero(es) nobody's, every F the file's (canonical).",
+                                        why ? why : "a load", g_own[kOwnNobody].n);
+}
+
+int Current() { return g_cur; }
+
+void Enter(uint8_t* engine, int view) {
+    if (!engine || engine != g_pe || !OnMainThread()) return;
+    if (view != kWorld && view != kLive && view != kNobody && (view < 0 || view >= kPlayers)) return;
+    if (g_linked < 0) Adopt(engine);
+    if (view == g_cur) return;
+    if (uint8_t* store = FStore(g_fIn)) CopyFOut(engine, store);      // the live working copy is never taken back
+    Capture(engine);
+    const int sel = view == kWorld ? kUnion : (view == kLive ? LocalP() : (view == kNobody ? kOwnNobody : view));
+    g_linked = sel;
+    LinkLinked(engine);
+    const int fv = view == kLive ? LocalP() : view;
+    if (const uint8_t* store = FStore(fv)) CopyFIn(engine, store);
+    g_fIn = view;
+    g_cur = view;
+    ++g_pn.enters;
+}
+
+int HolderOf(uint8_t* engine, uint32_t hero) {
+    if (!engine || engine != g_pe || g_linked < 0 || !hero) return -1;
+    Node* walked[kMaxSel];
+    const int n = Walk(engine, walked, kMaxSel);
+    bool inEngine = false;
+    for (int j = 0; j < n; ++j) if (walked[j]->hero == hero) inEngine = true;
+    if (g_linked != kUnion) {
+        // one owner's list is in (a player's, or nobody's): his selection is the engine's (perhaps not captured yet)
+        if (inEngine) return g_linked == kOwnNobody ? -1 : g_linked;
+        for (int o = 0; o < kPlayers; ++o) if (o != g_linked && Find(g_own[o], hero) >= 0) return o;
+        return -1;
+    }
+    if (!inEngine) return -1;          // the union does not hold him (any more)
+    for (int o = 0; o < kPlayers; ++o) if (Find(g_own[o], hero) >= 0) return o;
+    return -1;
+}
+
+int Held(int player, uint32_t* heroes, int max) {
+    if (player < 0 || player >= kOwners || !heroes) return 0;
+    const Owner& w = g_own[player];
+    int n = 0;
+    for (int k = 0; k < w.n && n < max; ++k) heroes[n++] = w.hero[k];
+    return n;
+}
+
+Scope::Scope(uint8_t* engine, int view) : e_(engine), prev_(kNone) {
+    if (!e_ || e_ != g_pe || !OnMainThread()) { e_ = nullptr; return; }
+    prev_ = g_cur;
+    Enter(e_, view);
+}
+
+Scope::~Scope() {
+    if (!e_ || e_ != g_pe) return;     // the level ended meanwhile
+    Enter(e_, prev_ == kNone ? kLive : prev_);
+}
+
+unsigned FrameEffect(uint8_t* engine, bool (*fighting)(uint8_t* engine)) {
+    if (!engine || engine != g_pe || g_linked < 0 || !fighting || !OnMainThread()) return 0;
+    // the blob offsets of +0x72 and +0x73 (kF[0] = +0x71..+0x74)
+    constexpr int b72 = 1, b73 = 2;
+    float threshold = 0.0f;
+    std::memcpy(&threshold, reinterpret_cast<const void*>(0x006775C4), 4);   // the game's constant (.rdata), read where it is
+    unsigned changed = 0;
+    for (int p = 0; p < kPlayers; ++p) {
+        const uint8_t* f = g_F[p];
+        if (!f[b72] && !f[b73]) continue;            // the drawing calls 0x004D0400 only then (0x004C93F5 .. 0x004C9407)
+        Scope view(engine, p);
+        uint8_t* E = engine;
+        if (fighting(E)) {
+            E[0x72] = 0;
+            E[0x73] = 0;
+            changed |= 1u << p;
+        } else if (!E[0x74]) {
+            // 0x005FC110: the difference of the two points as floats; 0x005FC6D0(.., 1.0): x*x + y*y (x87, 53 bits - the
+            // products of floats are exact in a double, the sum rounded once: the same in SSE2 doubles)
+            float a[2], b[2];
+            std::memcpy(a, E + 0x78, 8);
+            std::memcpy(b, E + 0x80, 8);
+            const float dx = a[0] - b[0], dy = a[1] - b[1];
+            const double len2 = static_cast<double>(dx) * dx + static_cast<double>(dy) * dy;
+            if (len2 > static_cast<double>(threshold)) { E[0x74] = 1; changed |= 1u << p; }
+        }
+    }
+    return changed;
+}
+
+bool ViewsChanged(char* out, size_t size) {
+    if (!g_pe || g_linked < 0) return false;
+    uint32_t ids[kOwners][kMaxSel];
+    int n[kOwners];
+    bool changed = !g_shownValid;
+    for (int o = 0; o < kOwners; ++o) {
+        n[o] = g_own[o].n;
+        for (int k = 0; k < n[o]; ++k) ids[o][k] = IdOf(g_own[o].hero[k]);
+        if (n[o] != g_shownN[o] || std::memcmp(ids[o], g_shown[o], sizeof(uint32_t) * static_cast<size_t>(n[o])) != 0) changed = true;
+    }
+    if (!changed) return false;
+    size_t pos = 0;
+    out[0] = 0;
+    for (int o = 0; o < kOwners; ++o) {
+        pos += static_cast<size_t>(std::snprintf(out + pos, size > pos ? size - pos : 0, "%s%s=", o ? " " : "", o == kOwnNobody ? "none" : (o == 0 ? "p0" : (o == 1 ? "p1" : (o == 2 ? "p2" : "p3")))));
+        for (int k = 0; k < n[o]; ++k) pos += static_cast<size_t>(std::snprintf(out + pos, size > pos ? size - pos : 0, "%s%u", k ? "," : "", ids[o][k]));
+        if (!n[o]) pos += static_cast<size_t>(std::snprintf(out + pos, size > pos ? size - pos : 0, "-"));
+        g_shownN[o] = n[o];
+        std::memcpy(g_shown[o], ids[o], sizeof(uint32_t) * static_cast<size_t>(n[o]));
+        if (pos >= size) break;
+    }
+    g_shownValid = true;
+    return true;
+}
+
+void DescribePlayers(char* out, size_t size) {
+    // the harness's thread: the owners as last captured (element ids read guarded)
+    size_t pos = static_cast<size_t>(std::snprintf(out, size, "ok views engine=%08X cur=%d linked=%d fIn=%d",
+                                                   static_cast<unsigned>(reinterpret_cast<uintptr_t>(g_pe)), g_cur, g_linked, g_fIn));
+    for (int o = 0; o < kOwners && pos < size; ++o) {
+        pos += static_cast<size_t>(std::snprintf(out + pos, size - pos, " %s=", o == kOwnNobody ? "none" : (o == 0 ? "p0" : (o == 1 ? "p1" : (o == 2 ? "p2" : "p3")))));
+        const int n = g_own[o].n;
+        for (int k = 0; k < n && k < kMaxSel && pos < size; ++k) pos += static_cast<size_t>(std::snprintf(out + pos, size - pos, "%s%u", k ? "," : "", IdOf(g_own[o].hero[k])));
+        if (!n && pos < size) pos += static_cast<size_t>(std::snprintf(out + pos, size - pos, "-"));
+    }
+    if (pos < size) std::snprintf(out + pos, size - pos, " enters=%u relinks=%u adoptions=%u resets=%u taken=%u conflicts=%u lost=%u badList=%u dialogF=%u",
+                                  g_pn.enters, g_pn.relinks, g_pn.adoptions, g_pn.resets, g_pn.taken, g_pn.conflicts, g_pn.lost, g_pn.badList, g_pn.dialogF);
 }
 
 bool Install() {

@@ -7,6 +7,7 @@
 #include "coop_sync.h"
 #include "coop_session.h"
 #include "coop_valid.h"
+#include "coop_view.h"
 #include "../logger.h"
 
 #include <windows.h>
@@ -104,8 +105,8 @@ int       g_delay = 3;                 // [Coop] InputDelay (1..15) - the lockst
 uint8_t*  g_game = nullptr;            // the RHGame the objects were made for
 uint8_t*  g_live = nullptr;            // its live translator (the one RHGame::Run keeps in its frame)
 uint8_t*  g_world = nullptr;           // the world's translator: in the tick, at loading, in PostInitialize
-uint8_t*  g_player[kMaxPlayers] = {};  // a translator per player (only the local player 0 until WP-21b)
-int       g_nPlayers = 1;
+uint8_t*  g_player[kMaxPlayers] = {};  // a translator per player on every machine (WP-31a: all four, whoever plays)
+int       g_nPlayers = kMaxPlayers;
 bool      g_ok = false;                // the objects of this level exist
 uint32_t  g_levelTick = 0;             // the next tick of the level (the command stage counts)
 bool      g_levelStarted = false;
@@ -115,8 +116,9 @@ int       g_hideDepth = 0;             // inside a call with hidden listeners
 bool      g_dropLive = false;          // replay: live simulation input is not executed
 FeedFn    g_feed = nullptr;
 const Observer* g_obs = nullptr;
-bool      g_tickBlockReplay = false;
+bool      g_tickBlockReplay = true;       // WP-31a: the Tick block 0x004C7633 replayed per player by default (§12 default 8)
 bool      g_fightBefore = false;
+bool      g_fightBeforeP[kMaxPlayers] = {};   // per player, in his view: one of his selected heroes fought at the command stage
 volatile bool g_fightLast = false;
 
 ExecInfo* g_exec = nullptr;            // the command being executed (the hooks write into it)
@@ -149,10 +151,11 @@ int       g_dialogDepth = 0;
 struct Counters {
     uint32_t captured, merged, overflow, notSent, local, internal, block, unknown, argDrop, postInit, replayDrop,
              sessionTaken, saves, loads, executed, skipped, routed, hidden, injected, dialogs, dialogsInPhase,
-             tickBlocks, swings, s2w, evEngine, evGame, liveSimAtListener, anomalies, made, freed, backdrops;
+             tickBlocks, swings, s2w, evEngine, evGame, liveSimAtListener, anomalies, made, freed, backdrops, kept0, viewRoutes;
 };
 Counters  g_n;
 uint32_t  g_noteBudget = 0;            // log lines of the kinds that can repeat
+uint32_t  g_kept0Notes = 0;            // WP-31a: arg-0 events kept in a player's view
 
 void NoteLimited(uint32_t& counter, uint32_t first, const char* fmt, ...) {
     ++counter;
@@ -240,15 +243,10 @@ int ReadSelection(uint8_t* E, uint32_t* ids, int max, uint32_t* ptrs = nullptr) 
     }
     return n;
 }
-bool IsSelected(uint8_t* E, uint32_t hero) {
-    uint32_t ids[16], ptrs[16];
-    const int n = ReadSelection(E, ids, 16, ptrs);
-    for (int i = 0; i < n; ++i) if (ptrs[i] == hero) return true;
-    return false;
-}
-// Who holds a hero (§3.2): the player whose selection has it. WP-10a has one player and no lock table yet, so the
-// engine's selection list is the local player's (per-player selection views: WP-31a; the lock table: WP-32).
-int HolderOf(uint8_t* E, uint32_t hero) { return IsSelected(E, hero) ? 0 : -1; }
+// Who holds a hero (§3.2): the player whose selection has him - the player views (coop_view, WP-31a); the lock table
+// (exclusive selection, its filter) is WP-32's.
+int HolderOf(uint8_t* E, uint32_t hero) { return View::HolderOf(E, hero); }
+bool IsPlayerView(int v) { return v >= 0 && v < kMaxPlayers; }
 
 bool HeroArgCode(uint32_t code) {
     switch (code) {
@@ -395,6 +393,9 @@ void Execute(const Item& it, uint8_t* E) {
         if (g_obs && g_obs->executed) g_obs->executed(x);
         return;
     }
+    // WP-31a: the player's view - his selection in E+0x49F8 and his F - for the whole command (§3.2, §3.3 step 2); the
+    // world's view (the union, the world's F) back at its end
+    View::Scope playerView(E, it.player);
     // LOCAL aside, the command's view in (§3.3 "Wykonanie zdarzenia gracza p", steps 1-2)
     float cam[2], view[2], zoom;
     std::memcpy(cam, E + E_Camera, 8);
@@ -517,10 +518,26 @@ bool StageCommands(Tick::Info& t) {
     }
     const uint32_t T = g_levelTick;
     if (!g_levelStarted) LevelStart(E);
+    // WP-31a: the simulation's view in - the union of the players' selections and the world's F (the live view's working
+    // copy of F, which the drawing may have changed, is dropped); every command then runs in its player's view
+    View::Enter(E, View::kWorld);
     if (g_obs && g_obs->phaseStart) g_obs->phaseStart(T, E);
     Valid::NoteParty(E);                    // WP-21c: the party's ids join this level's set (a hero who leaves stays known)
     RunFrame(T, E);                         // the frame of T+D was closed at stage 100 (coop_session, WP-21a)
-    g_fightBefore = Fighting(E);            // the condition of the Tick block 0x004C7633 (trial, see StageTickEnd)
+    // the condition of the Tick block 0x004C7633 per player, in his view (his selection): only players whose button is
+    // held (+0x1F of their translator) - see StageTickEnd
+    for (int p = 0; p < kMaxPlayers; ++p) {
+        g_fightBeforeP[p] = false;
+        if (!g_player[p] || !g_player[p][TR_Held]) continue;
+        View::Scope pv(E, p);
+        g_fightBeforeP[p] = Fighting(E);
+    }
+    View::Enter(E, View::kWorld);
+    g_fightBefore = Fighting(E);            // the union's (co session "fight=", coop_test's untilfight)
+    {
+        char line[320];
+        if (View::ViewsChanged(line, sizeof(line))) ObsNote(T, "V %s", line);
+    }
     g_levelTick = T + 1;
     // the tick runs with the world's translator (§3.2 TICK VIEW); the mod asks LiveTranslator() for the live one
     SetPair(E, g_world);
@@ -539,23 +556,36 @@ void StageTickEnd(Tick::Info& t) {
     // The Tick block 0x004C7633 (docs\COOP_PLAN.md §3.2, §12 default 8): when the selected hero stopped fighting in
     // the tick and the button is still held (+0x1F of the translator in E+0x68), the game calls 0x004DE170(E, 1, 1, 1)
     // - the next release is swallowed. In the tick E+0x68 holds the world's translator, whose +0x1F is 0, so the block
-    // does not run; here it is seen per player, and with "co tickblock replay" run for him after the tick.
+    // does not run; here it is seen per player - in HIS view: one of his selected heroes fought at the command stage,
+    // none of them fights now, his button held - and (WP-31a: by default; "co tickblock skip" = off) replayed for him
+    // after the tick, with his translator and his F (0x004DE170 writes E+0x88..0x8A and the translator's +0xAA ...).
+    View::Enter(E, View::kWorld);
     const bool after = Fighting(E);
     g_fightLast = after;
-    if (g_fightBefore && !after) {
-        for (int p = 0; p < g_nPlayers; ++p) {
-            uint8_t* o = g_player[p];
-            if (!o || !o[TR_Held]) continue;
-            ++g_n.tickBlocks;
-            if (g_tickBlockReplay) {
-                PairScope pair(o);
-                GameFn<PFN_FightEnd>(kAddrFightEnd)(E, nullptr, 1, 1, 1);
-            }
-            Logger::Info("Coop: cmd - tick %u: the fight ended with player %d's button held - the Tick block 0x004C7633 %s.", T, p,
-                         g_tickBlockReplay ? "replayed for him (co tickblock replay)" : "skipped (the world's translator has +0x1F = 0)");
-            ObsNote(T, "B tickblock player=%d %s", p, g_tickBlockReplay ? "replayed" : "skipped");
+    for (int p = 0; p < kMaxPlayers; ++p) {
+        uint8_t* o = g_player[p];
+        if (!g_fightBeforeP[p] || !o || !o[TR_Held]) continue;
+        View::Scope pv(E, p);
+        if (Fighting(E)) continue;
+        ++g_n.tickBlocks;
+        if (g_tickBlockReplay) {
+            PairScope pair(o);
+            GameFn<PFN_FightEnd>(kAddrFightEnd)(E, nullptr, 1, 1, 1);
         }
+        Logger::Info("Coop: cmd - tick %u: the fight ended with player %d's button held - the Tick block 0x004C7633 %s.", T, p,
+                     g_tickBlockReplay ? "replayed for him in his view" : "skipped (co tickblock skip)");
+        ObsNote(T, "B tickblock player=%d %s", p, g_tickBlockReplay ? "replayed" : "skipped");
     }
+    // §9 item 18 (WP-31a): the drawing's selection-frame function 0x004D0400 as after one frame, on every player's F (the
+    // drawing itself only reaches the live view's working copy): the frame cancelled while his hero fights, or marked big
+    // enough (+0x74) - else a release after a drag would not select by the frame (N1, tick 1085)
+    if (const unsigned fx = View::FrameEffect(E, static_cast<bool (*)(uint8_t*)>(&Fighting))) ObsNote(T, "F frame players=%X", fx);
+    {
+        char line[320];
+        if (View::ViewsChanged(line, sizeof(line))) ObsNote(T, "V %s", line);
+    }
+    // between the ticks: the local player's view (his selection, a working copy of his F) - drawing and live input
+    View::Enter(E, View::kLive);
     if (g_obs && g_obs->tickDone) g_obs->tickDone(T, E);
 }
 
@@ -570,12 +600,24 @@ uint32_t Route(uint8_t* tr, uint8_t* ev) {
     uint8_t orig[0x18];
     std::memcpy(orig, ev, sizeof(orig));
     if (cat == 2 && arg != 0 && HeroArgCode(code) && E && TeamIndexOf(E, arg) >= 0) {
-        // about a hero of the party: in the view of the player who holds him, else of the world
+        // about a hero of the party: in the view of the player who holds him (his translator, his selection, his F -
+        // WP-31a). A hero nobody holds: inside a player's view (his command, or an event routed to him) the event stays
+        // there - his own handler acts (his frame's 16(pc), "all" 15(pc) ...: a free hero he selects becomes his);
+        // in the world's phases it goes to nobody's view (the world's translator and F, only the heroes nobody holds
+        // linked - its 22(pc, id) with "more than one selected" can no longer deselect the players through the union)
         const int p = HolderOf(E, arg);
-        uint8_t* h = (p >= 0 && p < g_nPlayers && g_player[p]) ? g_player[p] : g_world;
-        if (h && h != tr) {
+        const int cur = View::Current();
+        const bool player = p >= 0 && p < g_nPlayers && g_player[p];
+        int target = View::kNobody;
+        uint8_t* h = g_world;
+        if (player) { target = p; h = g_player[p]; }
+        else if (IsPlayerView(cur) && g_player[cur]) { target = cur; h = g_player[cur]; }
+        const bool sameView = cur == target || cur == View::kNone;
+        if (h && (h != tr || !sameView)) {
             ++g_n.routed;
             if (g_exec) ++g_exec->routed;
+            if (!sameView) ++g_n.viewRoutes;
+            View::Scope view(E, target);
             PairScope pair(h);
             return o_Translator(h, nullptr, ev);
         }
@@ -603,12 +645,29 @@ uint32_t Route(uint8_t* tr, uint8_t* ev) {
         return r;
     }
     if (cat == 2 && arg == 0 && ZeroArgCode(code)) {
-        // "everyone" from the logic (13, 18, 22, 32, 33 with argument 0): the other translator objects first, with
-        // the listeners hidden (their conditions still see the old selection), then this one with the listeners
+        if (IsPlayerView(View::Current()) || View::Current() == View::kNobody) {
+            // WP-31a (§3.2, §5.3; docs\coop\WP-30c.md §2, §10 item 10): an event with argument 0 sent from player p's handler
+            // (the engine's 13 / 14 sends 18(0) before SelectPC at 0x004DC331, SelectPC 22(0, 0), the listener of 28 ...)
+            // stays in p's view - his translator, his selection: his replace-select never deselects another player's heroes.
+            // The same in nobody's view (a handler acting on the heroes nobody holds)
+            ++g_n.kept0;
+            ++g_n.routed;                    // (counted as WP-10a's rule did: the R lines' rt= stay comparable)
+            if (g_exec) ++g_exec->routed;
+            NoteLimited(g_kept0Notes, 40, "category 2 code %u with argument 0 from the handler of view %d (0-3 a player's, 6 nobody's; %s "
+                        "phase) - kept in that view.", code, View::Current(),
+                        Context() == Ctx::Tick ? "tick" : (Context() == Ctx::Command ? "command" : "load"));
+            return o_Translator(tr, nullptr, ev);
+        }
+        // "everyone" from the logic (13, 18, 22, 32, 33 with argument 0) in the world's view: every player's translator
+        // first, with the listeners hidden and in his own view (his conditions see his selection, still the old one),
+        // then this one with the listeners on the union
         for (uint8_t* o : { g_world, g_player[0], g_player[1], g_player[2], g_player[3] }) {
             if (!o || o == tr || !IsOwn(o)) continue;
+            int pv = View::kWorld;
+            for (int p = 0; p < kMaxPlayers; ++p) if (o == g_player[p]) pv = p;
             uint8_t copy[0x20]{};
             std::memcpy(copy, orig, sizeof(orig));
+            View::Scope view(E, pv);
             CallHidden(o, copy, false);
         }
         ++g_n.routed;
@@ -870,6 +929,7 @@ void MakeObjects(uint8_t* game) {
     Valid::LevelReset();                // WP-21c: a new RHGame - the set of its party's ids starts anew
     g_ok = ok;
     if (ok) SetLiveTranslator(live);     // LiveTranslator() = the live object for the whole level
+    if (ok) View::PlayersBegin(Engine());   // WP-31a: the player views of this level (adopted at its first load / tick)
     Logger::Info("Coop: cmd - RHGame %p: translator objects %s - live %p, world %p, player 0 %p; listeners %d (copied %d); the swing "
                  "trail's tables (image 0x46 through our DirectDraw, width %u) %s.", game, ok ? "made" : "NOT all made", live, g_world,
                  g_player[0], listeners, ownListeners, w, sameTables ? "equal to the live one's" : "DIFFERENT from the live one's");
@@ -887,6 +947,7 @@ void FreeObjects(uint8_t* game) {
         Logger::Error("Coop: cmd - at the end of the level the pair [0x006C0C4C] / E+0x68 did not hold the live translator - put back.");
         SetPair(E, g_live);
     }
+    View::PlayersEnd(E);                 // WP-31a: the union back in the engine's list (its destructor frees every node)
     SetLiveTranslator(nullptr);
     g_ok = false;
     FreeTranslator(g_world);
@@ -1083,21 +1144,21 @@ void Describe(char* out, size_t size) {
                   "objects=%d live=%08X world=%08X p0=%08X levelTick=%u D=%d open=%d queued=%d captured=%u merged=%u notSent=%u "
                   "local=%u internal=%u block=%u unknown=%u argDrop=%u postInit=%u replayDrop=%u session=%u saves=%u loads=%u "
                   "executed=%u skipped=%u routed=%u hidden=%u injected=%u evEngine=%u evGame=%u liveSimAtListener=%u swings=%u "
-                  "s2w=%u dialogs=%u inPhase=%u tickBlocks=%u(%s) fight=%d anomalies=%u made=%u freed=%u",
+                  "s2w=%u dialogs=%u inPhase=%u tickBlocks=%u(%s) fight=%d anomalies=%u made=%u freed=%u kept0=%u viewRoutes=%u",
                   g_ok ? 1 : 0, static_cast<unsigned>(reinterpret_cast<uintptr_t>(g_live)),
                   static_cast<unsigned>(reinterpret_cast<uintptr_t>(g_world)), static_cast<unsigned>(reinterpret_cast<uintptr_t>(g_player[0])),
                   g_levelTick, Delay(), g_open.n, queued, g_n.captured, g_n.merged, g_n.notSent, g_n.local, g_n.internal, g_n.block,
                   g_n.unknown, g_n.argDrop, g_n.postInit, g_n.replayDrop, g_n.sessionTaken, g_n.saves, g_n.loads, g_n.executed,
                   g_n.skipped, g_n.routed, g_n.hidden, g_n.injected, g_n.evEngine, g_n.evGame, g_n.liveSimAtListener, g_n.swings,
                   g_n.s2w, g_n.dialogs, g_n.dialogsInPhase, g_n.tickBlocks, g_tickBlockReplay ? "replay" : "skip", g_fightLast ? 1 : 0,
-                  g_n.anomalies, g_n.made, g_n.freed);
+                  g_n.anomalies, g_n.made, g_n.freed, g_n.kept0, g_n.viewRoutes);
 }
 
 void DescribeTranslators(char* out, size_t size) {
     // harness thread: guarded reads
     size_t pos = 0;
     out[0] = 0;
-    const struct { const char* name; uint8_t* obj; } list[] = { { "live", g_live }, { "world", g_world }, { "p0", g_player[0] } };
+    const struct { const char* name; uint8_t* obj; } list[] = { { "live", g_live }, { "world", g_world }, { "p0", g_player[0] }, { "p1", g_player[1] } };
     pos += static_cast<size_t>(std::snprintf(out, size, "ok"));
     for (const auto& l : list) {
         uint8_t b[kTranslatorSize];

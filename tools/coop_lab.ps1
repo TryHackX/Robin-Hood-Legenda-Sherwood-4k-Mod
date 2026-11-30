@@ -115,6 +115,13 @@
 #                                            closed at each instance by itself after the epoch began (host first): click,
 #                                            Enter, click at the middle of the frame - as G0's probe and WP-22's syncrun did
 #   -Actions may hold "co resync" (the host's SYNC now), "co load SLOT" (the host's level change), "co syncbad" (client)
+# WP-31a (docs\coop\WP-31a.md): two players acting
+#   -Pair ... [-PairScenario name]           tools\coop_scn\<name>.pscn: lines "T host|client co ..." - joined to -Actions (each
+#                                            fires when that instance's session tick reaches T); e.g. f2_two.pscn
+#   -Pair ... [-ClientPlay]                  the client replays ITS recording (co play <s2> <tag>: coop_<s2>_cmds.txt in its
+#                                            harness folder) instead of recording - with the host's replay (-Session of a
+#                                            -HostRec run) the run is the replay of a two-player recording; its files
+#                                            coop_<s2>_<tag>_*
 # Entering the mission (Enter-FromMenu): after the load the tick counter has to STAND (the pause menu) before
 # "Kontynuuj" is clicked, and to grow after it (WP-00 section 8 item 1: once in ~15 entries the first tick fell
 # between two reads and the instance stayed in the menu).
@@ -134,7 +141,8 @@ param(
     [switch]$Pair, [string]$SessionB = '', [string]$LoadSlot = 'Continue', [string]$Password = '', [switch]$BadPassword, [string]$Stalls = '',
     [switch]$KillClient, [string]$HostEnv = '', [string]$ClientEnv = '',
     [string]$Actions = '', [string]$Attack = '', [int]$AttackAt = 300, [string]$CorruptClient = '', [switch]$Handshake, [string]$Cases = '',
-    [switch]$HostRec, [int]$JoinAt = 0, [int]$RestartClientAt = 0, [switch]$ExpectDivergence, [switch]$CloseDialog
+    [switch]$HostRec, [int]$JoinAt = 0, [int]$RestartClientAt = 0, [switch]$ExpectDivergence, [switch]$CloseDialog,
+    [switch]$ClientPlay, [string]$PairScenario = ''
 )
 $dumpEveryGiven = $PSBoundParameters.ContainsKey('DumpEvery')
 # -Coop 1: the instances run with co-op on - the probe is not installed (WP-00), -Run records and replays through the
@@ -1567,6 +1575,9 @@ function Invoke-Pair {
     # WP-22: the host records instead of replaying (-HostRec): its files are coop_<s>_rec_*
     $hostMode = if ($HostRec) { 'rec' } else { 'play' }
     $hostTag = if ($HostRec) { 'rec' } else { $Tag }
+    # WP-31a: the client replays its own recording (-ClientPlay) instead of recording
+    $clientMode = if ($ClientPlay) { 'play' } else { 'rec' }
+    $clientTag = if ($ClientPlay) { $Tag } else { 'rec' }
     $clientNow = $sessC
     if ($sessC -notmatch '^[A-Za-z0-9-]{1,24}$') { throw "-SessionB: letters, digits and '-' only" }
     if ($LoadSlot -notmatch '^[A-Za-z0-9_-]{1,40}$' -or $LoadSlot -eq 'Restart') { throw '-LoadSlot: a slot name of the profile, not Restart' }
@@ -1593,6 +1604,19 @@ function Invoke-Pair {
         $actionList += [pscustomobject]@{ At = [int]$matches[1]; Who = $matches[2]; Cmd = $matches[3].Trim(); Done = $false; Ms = 0 }
         if ($matches[3] -match '^co (?:stall|freeze) (\d+)') { $actionList[-1].Ms = [int]$matches[1] }
     }
+    # WP-31a: a two-player scenario file - "T host|client co ..." per line (# comments)
+    if ($PairScenario) {
+        $scnFile = Join-Path $PSScriptRoot "coop_scn\$PairScenario.pscn"
+        if (-not (Test-Path -LiteralPath $scnFile)) { throw "-PairScenario: $scnFile is missing" }
+        foreach ($line in @(Get-Content -LiteralPath $scnFile)) {
+            $l = ($line -replace '#.*$', '').Trim()
+            if (-not $l) { continue }
+            if ($l -notmatch '^(\d+)\s+(host|client)\s+(co [A-Za-z0-9 ._-]+)$') { throw "-PairScenario ${PairScenario}: not 'T host|client co ...': '$line'" }
+            $who = if ($matches[2] -eq 'host') { $hn } else { $cn }
+            $actionList += [pscustomobject]@{ At = [int]$matches[1]; Who = $who; Cmd = $matches[3].Trim(); Done = $false; Ms = 0 }
+        }
+        # (the file is in tick order: actions due together fire in its order)
+    }
     $attackExe = Join-Path $project 'tools\out\coop\ut_net\Release\coop_attack.exe'
     if ($Attack) {
         if (-not (Test-Path -LiteralPath $attackExe)) { throw "-Attack: $attackExe is missing (cmake --build tools\out\coop\ut_net --target coop_attack)" }
@@ -1603,7 +1627,7 @@ function Invoke-Pair {
     New-Item -ItemType Directory -Force $labOut | Out-Null
     $stamp = Get-Date -Format 'yyyyMMdd_HHmmss'
     $report = New-Object System.Collections.Generic.List[string]
-    $report.Add("coop_lab pair ${stamp}: host $hn replays '$Session' (tag $Tag), client $cn records '$sessC' (no input of its own); fixture $Fixture; both 'co load $LoadSlot hold' from the main menu, then 'co go'; 127.0.0.1:$port; $Ticks ticks" +
+    $report.Add("coop_lab pair ${stamp}: host $hn $(if ($HostRec) { "records '$Session'" } else { "replays '$Session' (tag $Tag)" }), client $cn $(if ($ClientPlay) { "replays '$sessC' (tag $Tag)" } else { "records '$sessC'" })$(if ($PairScenario) { ", scenario $PairScenario" }); fixture $Fixture; both 'co load $LoadSlot hold' from the main menu, then 'co go'; 127.0.0.1:$port; $Ticks ticks" +
                 $(if ($stallList.Count) { "; stalls $Stalls" } else { '' }) + $(if ($BadPassword) { '; a wrong password first' } else { '' }) + $(if ($KillClient) { "; the client's process ended at the end" } else { '' }) +
                 $(if ($HostEnv) { "; host env $HostEnv" } else { '' }) + $(if ($ClientEnv) { "; client env $ClientEnv" } else { '' }))
     $state = @{}
@@ -1616,7 +1640,13 @@ function Invoke-Pair {
         # an earlier run's files under these names would be compared if this run never started
         Remove-Listed @('hash', 'dump', 'rand', 'run', 'exec', 'deep', 'ls', 'census', 'view', 'trap', 'cam' | ForEach-Object { Join-Path $hdH "coop_${Session}_${hostTag}_$_.txt" })
         Remove-Listed @('coop_sync.txt' | ForEach-Object { Join-Path $hdH $_; Join-Path $hdC $_ })
-        Remove-Listed (@('hash', 'dump', 'rand', 'run', 'exec', 'deep', 'ls', 'census', 'view', 'trap', 'cam' | ForEach-Object { Join-Path $hdC "coop_${sessC}_rec_$_.txt" }) + @(Join-Path $hdC "coop_${sessC}_cmds.txt"))
+        if ($ClientPlay) {
+            # WP-31a: the client's recording stays (it is replayed); only this replay's files go
+            Remove-Listed @('hash', 'dump', 'rand', 'run', 'exec', 'deep', 'ls', 'census', 'view', 'trap', 'cam' | ForEach-Object { Join-Path $hdC "coop_${sessC}_${clientTag}_$_.txt" })
+            if (-not (Test-Path -LiteralPath (Join-Path $hdC "coop_${sessC}_cmds.txt"))) { throw "-ClientPlay: no recording '$sessC' in instance $cn ($hdC)" }
+        } else {
+            Remove-Listed (@('hash', 'dump', 'rand', 'run', 'exec', 'deep', 'ls', 'census', 'view', 'trap', 'cam' | ForEach-Object { Join-Path $hdC "coop_${sessC}_rec_$_.txt" }) + @(Join-Path $hdC "coop_${sessC}_cmds.txt"))
+        }
         $recLeaves = @("coop_${Session}_cmds.txt", "coop_${Session}_rec_exec.txt")
         if ($RecFrom -and $RecFrom -ne $hn) {
             foreach ($leaf in $recLeaves) {
@@ -1635,7 +1665,8 @@ function Invoke-Pair {
         # the test sessions armed in the main menu: their tick 0 is the first tick of the loaded level = epoch tick 0
         $a = if ($HostRec) { Send-Lab $hn "co rec $Session" } else { Send-Lab $hn "co play $Session $Tag" }
         $report.Add("$hn $a"); if ($a -notmatch '^ok armed') { throw "the host's session did not arm: $a" }
-        $a = Send-Lab $cn "co rec $sessC"; $report.Add("$cn $a"); if ($a -notmatch '^ok armed') { throw "the client's session did not arm: $a" }
+        $a = if ($ClientPlay) { Send-Lab $cn "co play $sessC $Tag" } else { Send-Lab $cn "co rec $sessC" }
+        $report.Add("$cn $a"); if ($a -notmatch '^ok armed') { throw "the client's session did not arm: $a" }
         # the network
         $report.Add("$hn $(Send-Lab $hn 'co host')")
         $w = Wait-Answer $hn 'co net' { param($t) (Get-CoField $t 'state') -eq 'listening' } 20
@@ -1739,7 +1770,7 @@ function Invoke-Pair {
         while ($true) {
             foreach ($n in @($hn, $cn)) {
                 if (-not (Get-Process -Id $state[$n].Pid -ErrorAction SilentlyContinue)) { throw "the process of $n ended at its tick $($state[$n].Ticks)" }
-                $t = Get-RunTick $n $(if ($n -eq $hn) { $hostMode } else { 'rec' }) 0
+                $t = Get-RunTick $n $(if ($n -eq $hn) { $hostMode } else { $clientMode }) 0
                 if ($t -ge 0) { $state[$n].Ticks = $t }
             }
             if ($JoinAt -gt 0 -and -not $joined -and $state[$hn].Ticks -ge $JoinAt) {
@@ -1887,16 +1918,16 @@ function Invoke-Pair {
     foreach ($s in $stallList) { $events += [pscustomobject]@{ At = $s.At; Ms = $s.Ms; Name = "co stall $($s.Ms) in $($s.Who)" } }
     foreach ($act in $actionList) { if ($act.Ms -gt 0) { $events += [pscustomobject]@{ At = $act.At; Ms = $act.Ms; Name = "$($act.Cmd) in $($act.Who)" } } }
     $wsH = Get-WaitStats (Join-Path (Get-HarnessDir $hn) "coop_${Session}_${hostTag}_ls.txt") $events $hn
-    $wsC = Get-WaitStats (Join-Path (Get-HarnessDir $cn) "coop_${clientNow}_rec_ls.txt") $events $cn
+    $wsC = Get-WaitStats (Join-Path (Get-HarnessDir $cn) "coop_${clientNow}_${clientTag}_ls.txt") $events $cn
     foreach ($n in @($hn, $cn)) { $sf = Join-Path (Get-HarnessDir $n) 'coop_sync.txt'; if (Test-Path -LiteralPath $sf) { Copy-Item -LiteralPath $sf -Destination (Join-Path $labOut "pair_${stamp}_${n}_sync.txt") -Force } }
     foreach ($l in @($wsH) + @($wsC)) { $report.Add("WAITS $l") }
     foreach ($k in $checks.Keys) { $report.Add("CHECK ${k}: $(if ($checks[$k]) { 'PASS' } else { 'FAIL' })") }
     foreach ($n in @($hn, $cn)) {
         $s = $state[$n]
-        $sess = if ($n -eq $hn) { $Session } else { $clientNow }; $tg = if ($n -eq $hn) { $hostTag } else { 'rec' }
+        $sess = if ($n -eq $hn) { $Session } else { $clientNow }; $tg = if ($n -eq $hn) { $hostTag } else { $clientTag }
         $report.Add(('PAIR {0} ({1} {2}/{3}): {4} - {5} ticks, tempo at the start {6} ticks/s{7}' -f $n, $(if ($n -eq $hn) { 'host' } else { 'client' }), $sess, $tg,
                      $(if ($s.Fail.Count) { 'NOT DONE' } else { 'done' }), $s.Ticks, (Format-Num $s.Tempo), $(if ($s.Fail.Count) { ': ' + ($s.Fail -join '; ') } else { '' })))
-        $info = @("session=$sess", "tag=$tg", "mode=$(if ($n -eq $hn) { $hostMode } else { 'rec' })", "instance=$n", "fixture=$Fixture", "scenario=", "ticks=$($s.Ticks)", "wanted=$Ticks",
+        $info = @("session=$sess", "tag=$tg", "mode=$(if ($n -eq $hn) { $hostMode } else { $clientMode })", "instance=$n", "fixture=$Fixture", "scenario=$PairScenario", "ticks=$($s.Ticks)", "wanted=$Ticks",
                   "tempo=$(Format-Num $s.Tempo)", "min_tick_rate=$MinTickRate", "slow=$(if ($s.Slow) { 1 } else { 0 })", "busy=", "pair=$hn,$cn",
                   "date=$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')", "fail=$($s.Fail -join '; ')", "end=$($s.End)")
         $hd = Get-HarnessDir $n

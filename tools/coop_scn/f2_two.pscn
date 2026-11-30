@@ -1,0 +1,65 @@
+# f2_two.pscn - WP-31a (docs\coop\WP-31a.md): two players acting at once on fixture F2 (Nottingham at night, four heroes
+# together at world ~980,3310: 1 Robin, 2 Stuteley, 3 Sly, 4 Merlin). The host (player 0) takes heroes 1 and 2, the client
+# (player 1) heroes 3 and 4. Both select (a key, then "add" with the modifier held), walk, replace their selection (the
+# engine's 18(0) at 0x004DC331 - it must stay in the player's view), right-click, and draw a selection frame around their
+# own group - mostly in the same ticks. Targets are offsets from a hero,
+# level with the heroes or above them (the interface strip is below). "co views" writes both players' selections into
+# the pair's report. A line: session tick, host|client, a "co ..." command (tools\coop_lab.ps1 -Pair -PairScenario).
+#   tools\coop_lab.ps1 -Pair -Names A,B -Fixture F2 -LoadSlot Continue -HostRec -Session t2 -PairScenario f2_two -Ticks 2600
+30   host   co hero 1
+30   client co hero 3
+42   host   co hero 2 add
+42   client co hero 4 add
+60   host   co views
+60   client co views
+70   host   co hclick 1 -130 -40
+70   client co hclick 3 130 -40
+260  host   co views
+# the host replaces his selection by hero 2 alone: the client keeps 3 and 4
+280  host   co hero 2
+300  client co views
+# the client replaces his by hero 4 alone: the host keeps 2
+320  client co hero 4
+340  host   co views
+360  host   co hclick 2 -40 -100
+360  client co hclick 4 40 -100
+# a right click each (0x004DE840: the right button's path - an order at the point), in the same ticks. NOT here: an
+# action armed with its key ("co act 0") - the first run (pair_20261130_230730) crashed both machines' drawing / HUD
+# right after a remote player armed one (docs\coop\WP-31a.md - WP-31b / WP-32)
+560  host   co hclick 2 -30 -60 R
+560  client co hclick 4 30 -60 R
+590  host   co views
+# the second hero added again, both groups walk back
+700  host   co hero 1 add
+700  client co hero 3 add
+720  host   co hclick 1 30 60
+720  client co hclick 3 -30 60
+# a selection frame around each one's own group (press, three moves, release - a step per tick), in the same ticks
+950  host   co hdrag 1 -60 -70 60 40
+950  client co hdrag 3 -60 -70 60 40
+1000 host   co views
+1000 client co views
+1050 host   co hclick 1 -120 -80
+1050 client co hclick 3 120 -80
+1300 host   co hero 1
+1300 client co hero 4
+1320 host   co hclick 1 20 -90
+1320 client co hclick 4 -20 -90
+1500 host   co hero 2 add
+1500 client co hero 3 add
+1520 host   co hclick 2 90 50
+1520 client co hclick 3 -90 50
+1800 host   co views
+1800 client co views
+1900 host   co hdrag 2 -60 -70 60 40
+1900 client co hdrag 3 -60 -70 60 40
+1960 host   co views
+1960 client co views
+2100 host   co hclick 2 40 -40
+2100 client co hclick 3 -40 -40
+2300 host   co views
+2300 client co views
+2450 host   co hero 1
+2450 client co hero 4
+2500 host   co views
+2500 client co views

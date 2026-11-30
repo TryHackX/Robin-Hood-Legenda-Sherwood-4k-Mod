@@ -61,10 +61,14 @@ int      g_firstMisX = -1, g_firstMisR = -1;
 uint32_t g_playSkipped = 0;
 
 // requests of the verbs, applied on the game's thread
-struct Request { int kind; float x, y; uint32_t a; bool right; };
-enum : int { R_WCLICK = 1, R_HERO = 2 };
+struct Request { int kind; float x, y; uint32_t a; bool right; float x1, y1; };
+enum : int { R_WCLICK = 1, R_HERO = 2, R_HCLICK = 3, R_ACT = 4, R_DRAG = 5 };
 Request  g_req[16];
 int      g_reqCount = 0;
+// WP-31a: a drag (a frame of the selection, or a sword stroke while a hero fights) - one step per level tick, so every
+// pointer position goes into a frame of its own (moves in one frame are merged): press, three moves, release
+struct Drag { bool on; float from[2], to[2]; int step; uint32_t lastTick; };
+Drag     g_drag{};
 volatile bool g_camReq = false;
 float    g_camReqXY[2] = {};
 volatile bool g_wander = false;
@@ -423,10 +427,47 @@ void OnPass(void*) {
                      Cmd::InjectLive(1, 3, r.right ? 0x80u : 0x40u, 0, pos, world) &&
                      Cmd::InjectLive(1, 3, r.right ? 0x02u : 0x01u, 0, pos, world);
             } else if (r.kind == R_HERO) {
-                ok = r.a != 0 && Cmd::InjectLive(2, 14, 0, r.a, nullptr, nullptr);
+                // r.right = "add" (WP-31a): the add modifier held around the key (category 0 codes 13 / 16, +0x14 of the
+                // player's translator) - the translator makes 14 a 16 (SelectPC with "add")
+                if (r.right) ok = r.a != 0 && Cmd::InjectLive(0, 13, 0, 0, nullptr, nullptr) && Cmd::InjectLive(2, 14, 0, r.a, nullptr, nullptr) &&
+                                  Cmd::InjectLive(0, 16, 0, 0, nullptr, nullptr);
+                else ok = r.a != 0 && Cmd::InjectLive(2, 14, 0, r.a, nullptr, nullptr);
+            } else if (r.kind == R_HCLICK) {
+                // a click at hero r.a's position + (x, y) - as "co wclick" (WP-31a)
+                float hp[2] = {}, cam[2], zoom;
+                if (Cmd::HeroPosition(r.a, hp)) {
+                    std::memcpy(cam, E + 0x4738, 8);
+                    std::memcpy(&zoom, E + 0x475C, 4);
+                    const float world[2] = { hp[0] + r.x, hp[1] + r.y };
+                    const float pos[2] = { (world[0] - cam[0]) * zoom, (world[1] - cam[1]) * zoom };
+                    ok = Cmd::InjectLive(1, 1, 0, 0, pos, world) && Cmd::InjectLive(1, 3, r.right ? 0x80u : 0x40u, 0, pos, world) &&
+                         Cmd::InjectLive(1, 3, r.right ? 0x02u : 0x01u, 0, pos, world);
+                }
+            } else if (r.kind == R_ACT) {
+                ok = Cmd::InjectLive(2, 21, r.a, 0, nullptr, nullptr);     // the action key of slot r.a (needs one hero selected)
+            } else if (r.kind == R_DRAG) {
+                if (!g_drag.on) {
+                    g_drag.on = true; g_drag.step = 0; g_drag.lastTick = Cmd::LevelTick() - 1;
+                    g_drag.from[0] = r.x; g_drag.from[1] = r.y; g_drag.to[0] = r.x1; g_drag.to[1] = r.y1;
+                    ok = true;
+                }
             }
         }
         if (ok) ++g_requestsDone; else ++g_requestsFailed;
+    }
+    if (g_drag.on && E && Cmd::LevelActive() && Cmd::LevelTick() != g_drag.lastTick) {
+        // one step per level tick: 0 press at `from`, 1..3 moves (held), 4 release at `to`
+        g_drag.lastTick = Cmd::LevelTick();
+        const float f = g_drag.step <= 0 ? 0.0f : (g_drag.step >= 4 ? 1.0f : static_cast<float>(g_drag.step) / 4.0f);
+        const float world[2] = { g_drag.from[0] + (g_drag.to[0] - g_drag.from[0]) * f, g_drag.from[1] + (g_drag.to[1] - g_drag.from[1]) * f };
+        float cam[2], zoom;
+        std::memcpy(cam, E + 0x4738, 8);
+        std::memcpy(&zoom, E + 0x475C, 4);
+        const float pos[2] = { (world[0] - cam[0]) * zoom, (world[1] - cam[1]) * zoom };
+        bool ok = Cmd::InjectLive(1, 1, 0, 0, pos, world);
+        ok = ok && Cmd::InjectLive(1, 3, g_drag.step >= 4 ? 0x01u : 0x40u, 0, pos, world);
+        if (!ok) ++g_requestsFailed;
+        if (++g_drag.step > 4) g_drag.on = false;
     }
     if (g_wander && E && Cmd::LevelActive() && (++g_wanderPass % 3) == 0) {
         float cam[2], view[2], zoom;
@@ -461,7 +502,8 @@ uint32_t ReadHero(int index) {
 bool Verbs(const char* verb, const char* args, char* out, size_t size) {
     if (!std::strcmp(verb, "testhelp")) {
         std::snprintf(out, size, "ok co rec NAME | co play NAME [TAG] [cam=rec|local] | co stop | co session | co wclick X Y [R] | "
-                                 "co cam X Y | co hero N | co wander on|off [SEED] | co tr | co tickblock replay|skip");
+                                 "co cam X Y | co hero N [add] | co hclick N DX DY [R] | co act SLOT | co drag X0 Y0 X1 Y1 | "
+                                 "co hdrag N DX0 DY0 DX1 DY1 | co wander on|off [SEED] | co tr | co tickblock replay|skip | co views");
         return true;
     }
     if (!std::strcmp(verb, "rec") || !std::strcmp(verb, "play")) {
@@ -548,15 +590,71 @@ bool Verbs(const char* verb, const char* args, char* out, size_t size) {
         std::snprintf(out, size, "ok the camera to %.1f,%.1f (inside the map) at the next tick", x, y);
         return true;
     }
+    if (!std::strcmp(verb, "hclick")) {
+        int n = 0;
+        float dx = 0, dy = 0;
+        char b[8] = {};
+        const int got = std::sscanf(args, "%d %f %f %7s", &n, &dx, &dy, b);
+        if (got < 3 || n < 1 || n > 16 || !SaneFloat(dx) || !SaneFloat(dy)) { std::snprintf(out, size, "err usage: co hclick N DX DY [R]"); return true; }
+        const uint32_t h = ReadHero(n - 1);
+        if (!h) { std::snprintf(out, size, "err no hero %d in the party", n); return true; }
+        Request r{};
+        r.kind = R_HCLICK; r.a = h; r.x = dx; r.y = dy; r.right = got > 3 && (b[0] == 'R' || b[0] == 'r');
+        if (!AddRequest(r)) { std::snprintf(out, size, "err too many requests waiting"); return true; }
+        std::snprintf(out, size, "ok %s click at hero %d id=%u + %.1f,%.1f at the end of this loop pass", r.right ? "right" : "left", n, Cmd::ElementId(h), dx, dy);
+        return true;
+    }
+    if (!std::strcmp(verb, "act")) {
+        int slot = -1;
+        if (std::sscanf(args, "%d", &slot) != 1 || slot < 0 || slot > 2) { std::snprintf(out, size, "err usage: co act SLOT (0..2)"); return true; }
+        Request r{};
+        r.kind = R_ACT; r.a = static_cast<uint32_t>(slot);
+        if (!AddRequest(r)) { std::snprintf(out, size, "err too many requests waiting"); return true; }
+        std::snprintf(out, size, "ok the action key of slot %d at the end of this loop pass", slot);
+        return true;
+    }
+    if (!std::strcmp(verb, "drag")) {
+        float x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+        if (std::sscanf(args, "%f %f %f %f", &x0, &y0, &x1, &y1) != 4 || !SaneFloat(x0) || !SaneFloat(y0) || !SaneFloat(x1) || !SaneFloat(y1)) {
+            std::snprintf(out, size, "err usage: co drag X0 Y0 X1 Y1 (world points)");
+            return true;
+        }
+        if (g_drag.on) { std::snprintf(out, size, "err a drag runs"); return true; }
+        Request r{};
+        r.kind = R_DRAG; r.x = x0; r.y = y0; r.x1 = x1; r.y1 = y1;
+        if (!AddRequest(r)) { std::snprintf(out, size, "err too many requests waiting"); return true; }
+        std::snprintf(out, size, "ok a drag %.1f,%.1f -> %.1f,%.1f over the next 5 level ticks", x0, y0, x1, y1);
+        return true;
+    }
+    if (!std::strcmp(verb, "hdrag")) {
+        // a drag between two points given relative to hero N (the frame around his group, or a stroke through him)
+        int n = 0;
+        float dx0 = 0, dy0 = 0, dx1 = 0, dy1 = 0;
+        if (std::sscanf(args, "%d %f %f %f %f", &n, &dx0, &dy0, &dx1, &dy1) != 5 || n < 1 || n > 16) {
+            std::snprintf(out, size, "err usage: co hdrag N DX0 DY0 DX1 DY1");
+            return true;
+        }
+        const uint32_t h = ReadHero(n - 1);
+        float xy[2] = {};
+        if (!h || !Cmd::HeroPosition(h, xy)) { std::snprintf(out, size, "err no hero %d in the party", n); return true; }
+        if (g_drag.on) { std::snprintf(out, size, "err a drag runs"); return true; }
+        Request r{};
+        r.kind = R_DRAG; r.x = xy[0] + dx0; r.y = xy[1] + dy0; r.x1 = xy[0] + dx1; r.y1 = xy[1] + dy1;
+        if (!AddRequest(r)) { std::snprintf(out, size, "err too many requests waiting"); return true; }
+        std::snprintf(out, size, "ok a drag %.1f,%.1f -> %.1f,%.1f (hero %d) over the next 5 level ticks", r.x, r.y, r.x1, r.y1, n);
+        return true;
+    }
     if (!std::strcmp(verb, "hero")) {
         int n = 0;
-        if (std::sscanf(args, "%d", &n) != 1 || n < 1 || n > 16) { std::snprintf(out, size, "err usage: co hero N (1..)"); return true; }
+        char addw[8] = {};
+        const int got = std::sscanf(args, "%d %7s", &n, addw);
+        if (got < 1 || n < 1 || n > 16) { std::snprintf(out, size, "err usage: co hero N [add] (1..)"); return true; }
         const uint32_t h = ReadHero(n - 1);
         if (!h) { std::snprintf(out, size, "err no hero %d in the party", n); return true; }
         float xy[2] = {};
         const bool pos = Cmd::HeroPosition(h, xy);
         Request r{};
-        r.kind = R_HERO; r.a = h;
+        r.kind = R_HERO; r.a = h; r.right = got > 1 && !std::strcmp(addw, "add");
         if (!AddRequest(r)) { std::snprintf(out, size, "err too many requests waiting"); return true; }
         std::snprintf(out, size, "ok hero %d id=%u pos=%s%.2f,%.2f (selected D=%d ticks after this loop pass)", n, Cmd::ElementId(h), pos ? "" : "?",
                       xy[0], xy[1], Cmd::Delay());

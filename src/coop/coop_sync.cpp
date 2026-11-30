@@ -537,6 +537,9 @@ uint8_t DoLoad(uint8_t* game, void* edx, uint32_t level, uint8_t* save, uint32_t
     uint32_t seedBefore = 0;
     std::memset(g_fileSeen, 0, sizeof(g_fileSeen));
     {
+        // WP-31a: the world's view (every player's selection linked: the load clears the list and frees its nodes), after
+        // the load the player views anew - every selected hero nobody's, every F the file's; the live view back at the end
+        View::Scope worldView(E, View::kWorld);
         ContextScope context(Ctx::Load);
         Det::PhaseEnter(Ctx::Load);
         seedBefore = Det::SharedState();
@@ -554,6 +557,7 @@ uint8_t DoLoad(uint8_t* game, void* edx, uint32_t level, uint8_t* save, uint32_t
             g_watchE = nullptr;
         }
         Det::PhaseLeave(Ctx::Load);
+        View::PlayersReset(E, mine ? "co load / SYNC" : "a load of the game");
     }
     ShareSixBytes(world);
     // the session camera from the file's bytes (canonical view), the local one as the game's load made it
@@ -650,6 +654,7 @@ uint8_t DoSave(uint8_t* game, void* edx, uint32_t level, uint8_t* save, uint32_t
     Note(g_notes, 40, "a save of the game outside SAVE_POINT: '%s' from %08X (%s context) - as the game does (in a session WP-41 / WP-60).", key,
          static_cast<unsigned>(reinterpret_cast<uintptr_t>(_ReturnAddress())), Context() == Ctx::Live ? "live" : "a phase's");
     FileLine("save-foreign file=%s", key);
+    View::Scope worldView(Engine(), View::kWorld);   // WP-31a: the session's selection (the union) and the world's F into the file
     return o_SaveLoad(game, edx, level, save, isSave);
 }
 
@@ -680,6 +685,7 @@ void __fastcall Hook_PostInit(uint8_t* script, void* edx) {
     ++g_n.postInits;
     const uint64_t shared0 = Det::Counters().shared[3];
     {
+        View::Scope worldView(E, View::kWorld);   // WP-31a: the union and the world's F for the phase
         ContextScope context(Ctx::PostInit);
         Det::PhaseEnter(Ctx::PostInit);
         {
@@ -736,6 +742,7 @@ void __fastcall Hook_Init(uint8_t* E, void* edx) {
     ++g_n.inits;
     const uint64_t shared0 = Det::Counters().shared[2];
     {
+        View::Scope worldView(E, View::kWorld);   // WP-31a
         ContextScope context(Ctx::Load);
         Det::PhaseEnter(Ctx::Load);
         Det::SetSessionSeed(crc);
@@ -760,6 +767,7 @@ uint32_t __cdecl Hook_Msg(uint32_t a, uint32_t msg) {
     const uint64_t shared0 = Det::Counters().shared[2];
     uint32_t r;
     {
+        View::Scope worldView(E, View::kWorld);   // WP-31a
         ContextScope context(Ctx::Load);
         Det::PhaseEnter(Ctx::Load);
         {
@@ -1098,6 +1106,7 @@ bool SavePoint(const char* name, uint32_t tick, int player) {
     const uint32_t idBefore = *idCounter;
     bool ok = false, animating = false;
     {
+        View::Scope worldView(E, View::kWorld);  // WP-31a: the union and the world's F into the file (also between the ticks)
         GateCanon gate(E);                    // no deferral by the local zoom animation, the same save everywhere
         animating = gate.wasAnimating;
         ContextScope context(Ctx::Command, player);

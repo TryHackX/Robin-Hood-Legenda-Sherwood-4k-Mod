@@ -44,6 +44,23 @@
 // No hook. Tick stages: 300 kDrawList "before" (guard, draw list; faults first), 450 "before" (the command phase's
 // log line: what coop_det put back), 690 "after" (the poke, before coop_det's snapshot at 700). Dialog observer
 // (coop_cmd): the draw list rebuilt after a dialog loop inside a phase. Loop pass 610: the session's file.
+//
+// PLAYER VIEWS (WP-31a, docs\COOP_PLAN.md §3.2 "WIDOK GRACZA p", §5.3): every player has his own SELECTION and his own
+// copy of the engine's input fields F; the simulation's selection (E+0x49F8, in the hash and in the save) is their UNION.
+//   * the selection list E+0x49F8 is the game's std::list (+4 the head node {next, prev, hero}, +8 the count; +0xC .. +0x20
+//     its cursor and last search). Its nodes are the game's (12 bytes, operator new 0x006428B5 / delete 0x0064158F); a view
+//     LINKS a subset of them into the head: player p's view his nodes in his order, the world's (the tick, a load,
+//     PostInitialize, a save, a full hash) every owner's in the order players 0..3, then "nobody's" (heroes selected by the
+//     logic or by a load - free for every player, §12 to confirm item 4). Nothing is allocated here; a relink sets the
+//     cursor dirty (+0x10 = 1), so an index walk of the game recomputes it from the head. A hero belongs to one owner; a
+//     player who selected a hero another player holds loses him again after the command (the lock filter: WP-32) - logged;
+//   * F (§3.2: +0x71..+0x74, the frame +0x78..+0x87, dragging +0x88..+0x93, the zone +0xC4..+0xCF, the cone +0xD4,
+//     +0x4718, the armed action +0x471A..+0x4727, the two-click action +0x4D85, +0x4D88..+0x4D97; not E+0x6C, which coop_cmd
+//     sets for a command, and not the session camera's +0xD8 / +0x4719) is kept per player and for the world; the LIVE
+//     view (between the ticks: drawing, live input) has the local player's selection and a working copy of his F, which
+//     the drawing may change - never taken back. After a load every F is the file's, canonical (the fields the load
+//     derives from the local pointer, and those the drawing writes, zero) and every selected hero is nobody's.
+// The translator objects (the pair [0x006C0C4C] / E+0x68) stay coop_cmd's; a view is the selection and F only.
 namespace Coop::View {
     bool Install();     // from Coop::Install() (the WP-INT line in coop.cpp), after Trap::Install, BEFORE Cmd::Install
 
@@ -51,5 +68,39 @@ namespace Coop::View {
     // function's bytes not the expected ones). WP-13: after a load / PostInitialize.
     bool RebuildDrawList(const char* why);
     void Describe(char* out, size_t size);   // "co view"
+
+    // ---- player views (WP-31a; game thread) -------------------------------------------------------------------------
+    constexpr int kNone = -1, kWorld = 4, kLive = 5, kNobody = 6;
+                                                       // view ids: 0..3 a player's, kWorld the union + the world's F,
+                                                       // kLive the local player's selection + the working copy of his F,
+                                                       // kNobody the heroes nobody holds + the world's F (the logic's
+                                                       // events about such a hero in the world's phases)
+    void PlayersBegin(uint8_t* engine);                // coop_cmd: a new RHGame's engine - the views wait for adoption
+    void PlayersEnd(uint8_t* engine);                  // coop_cmd: RHGame ends - the union back (the game frees its nodes)
+    void PlayersReset(uint8_t* engine, const char* why);   // coop_sync, after a load (the world's view in): all anew
+    int  Current();                                    // the view in the engine now (kNone: none adopted yet)
+    void Enter(uint8_t* engine, int view);             // the current view captured into its store, `view` in
+    int  HolderOf(uint8_t* engine, uint32_t hero);     // the player who holds the hero now (-1: nobody)
+    int  Held(int player, uint32_t* heroes, int max);  // a player's heroes (pointers) in his order, as last captured
+    // a view for a scope - the previous one back at its end (nested scopes; one already in changes nothing)
+    class Scope {
+    public:
+        Scope(uint8_t* engine, int view);
+        ~Scope();
+        Scope(const Scope&) = delete;
+        Scope& operator=(const Scope&) = delete;
+    private:
+        uint8_t* e_;
+        int prev_;
+    };
+    // §9 item 18: the drawing's selection-frame function 0x004D0400 (called by the drawing while E+0x72 / +0x73 is set)
+    // is a one-frame effect on F that the next command reads - a selected hero fights: the frame cancelled (+0x72 = +0x73
+    // = 0); else the frame big enough (|+0x80 - +0x78|^2 > [0x006775C4]): +0x74 = 1, which makes the release a frame
+    // selection. After every tick it is applied here to every player's F, in his view (`fighting` = 0x004E1890 on the
+    // selection in the engine). Returns the players it changed (a bit each).
+    unsigned FrameEffect(uint8_t* engine, bool (*fighting)(uint8_t* engine));
+    // test / evidence: the owners' selections (element ids) when they changed since the last call -> true and a line
+    bool ViewsChanged(char* out, size_t size);
+    void DescribePlayers(char* out, size_t size);      // "co views"
 }
 #endif

@@ -5,6 +5,7 @@
 #include "coop_cmd.h"
 #include "coop_det.h"
 #include "coop_tick.h"
+#include "coop_view.h"
 #include "../logger.h"
 #include "../test_harness.h"
 
@@ -1321,6 +1322,9 @@ char  g_censusNext[64] = {};    // CensusNext(): the next Deep() writes its cens
 bool DeepImpl(uint8_t* E, uint8_t* game, int slot, DeepInfo& o, const char* why) {
     std::memset(&o, 0, sizeof(o));
     if (!g_deepOk || !E || g_running || !OnMainThread()) return false;
+    // WP-31a: the session's state - the union of the player views' selections and the world's F - also when it is taken
+    // between the ticks (H0, the barrier, co deephash) or inside a player's command; the view before it back after it
+    View::Scope worldView(E, View::kWorld);
     bool ownCensus = false;
     if (g_censusNext[0] && !g_censusFile) {
         char path[MAX_PATH];

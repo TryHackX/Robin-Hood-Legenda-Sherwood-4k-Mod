@@ -24,6 +24,10 @@
 //                                       in the HD mode the facade's point Coop::OnScreenToWorld (view_zoom.cpp)
 //   0x00547600  swing recognition       thiscall(tr, Vec2*, Vec2*), ret 8 - the same rule (ui_scale.cpp in HD)
 // Facade points: OnScreenToWorld, OnSwingRecognised (HD mode), OnDialog (every configuration).
+// WP-31a: a translator object for each of the four players on every machine, and the PLAYER VIEWS (coop_view: the
+// selection E+0x49F8 and F per player, their union for the world): every command runs in its player's view; the
+// logic's events are routed by the hero's holder (a hero nobody holds: inside a player's view his, in the world's phases
+// nobody's view); an event with argument 0 sent from a handler stays in that view (the replace-select's 18(0)).
 // Tick stages: 400 kCommands (the commands of T run, then the WORLD translator goes into [0x006C0C4C] / E+0x68 for the
 // tick) and 990 (after every other "after" part: the live translator back).
 namespace Coop::Cmd {
@@ -121,8 +125,8 @@ namespace Coop::Cmd {
     uint32_t ElementId(uint32_t element);
     bool  HeroPosition(uint32_t hero, float* xy);   // [hero+0x50]+0x24
     bool  SetCamera(float x, float y);          // 0x004DB7F0 with the point inside the map; game thread
-    void  SetTickBlockReplay(bool on);          // trial: the Tick block 0x004C7633 replayed per player after the tick
-    bool  TickBlockReplay();
+    void  SetTickBlockReplay(bool on);          // the Tick block 0x004C7633 replayed per player after the tick, in his
+    bool  TickBlockReplay();                    // view - on by default since WP-31a (§12 default 8); co tickblock skip = off
 
     // ---- for later modules: the dialog loop opened inside a phase (§3.3; det / cam / view put their part aside) ----
     using DialogFn = void (*)(bool entering, Ctx phase);

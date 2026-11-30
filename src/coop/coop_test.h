@@ -19,10 +19,17 @@
 //                                    translator as input, the pointer from ScreenToWorld reversed; no camera move,
 //                                    no Windows cursor
 //   co cam X Y                       the camera (the frame's top left corner, world pixels) at the next tick
-//   co hero N                        hero N of the party selected (as his key does); the answer: his id and position
+//   co hero N [add]                  hero N of the party selected (as his key does); the answer: his id and position;
+//                                    add (WP-31a): with the add modifier held (category 0 codes 13 / 16 around it)
+//   co hclick N DX DY [R]            (WP-31a) a click at hero N's position + DX, DY (world pixels), as co wclick
+//   co act SLOT                      (WP-31a) the action key of slot 0..2 (category 2 code 21: one hero selected)
+//   co drag X0 Y0 X1 Y1              (WP-31a) a left drag between two world points, one step per level tick (press,
+//                                    three moves, release): a selection frame, or a sword stroke while a hero fights
+//   co hdrag N DX0 DY0 DX1 DY1       the same, both points relative to hero N
 //   co wander on|off [SEED]          the local camera and the pointer move at random (a local generator)
 //   co tr                            the translator objects' fields (live, world, player 0)
-//   co tickblock replay|skip         trial: the Tick block 0x004C7633 replayed per player after the tick, or not
+//   co tickblock replay|skip         the Tick block 0x004C7633 replayed per player after the tick (default since WP-31a),
+//                                    or not
 //   co testhelp                      this list
 namespace Coop::Test {
     bool Install();     // from Coop::Cmd::Install

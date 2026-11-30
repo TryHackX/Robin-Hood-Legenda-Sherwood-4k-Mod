@@ -9,6 +9,7 @@
 #include "coop_view.h"
 #include "coop_cam.h"
 #include "coop_barrier.h"
+#include "coop_contest.h"
 #include "../config.h"
 #include "../logger.h"
 #include "../test_harness.h"
@@ -213,6 +214,7 @@ void Install() {
     View::Install();                 // WP-11b (WP-INT): the command phase's view of the world (coop_view) - before cmd: it sees co rec / play / stop
     Cam::Install();                  // WP-11c (WP-INT): the session camera block (coop_cam) - before cmd: it sees co rec / play / stop
     Barrier::Install();              // WP-12 (WP-INT): the write barrier and the HUD control test (coop_barrier) - before cmd
+    Contest::Install();              // WP-12b (WP-INT): the contested state - sprites, titbits (coop_contest) - before cmd
     Cmd::Install();                 // WP-10a (WP-INT): the command core and its test verbs (coop_cmd, coop_test)
     Logger::Info("Coop: installed - %d hooks.", g_hooks.load());
 }

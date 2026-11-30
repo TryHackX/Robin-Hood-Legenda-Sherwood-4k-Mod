@@ -104,6 +104,7 @@ if(SHERWOODFIX_COOP)
         coop/coop_view.cpp
         coop/coop_cam.cpp
         coop/coop_barrier.cpp
+        coop/coop_contest.cpp
     )
     target_compile_definitions(winmm PRIVATE SHERWOODFIX_COOP=1)
 else()

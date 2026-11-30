@@ -619,7 +619,20 @@ struct SiteCut { uint32_t ret; uint32_t a, b; };
 constexpr SiteCut kSiteCuts[] = {
     { 0x0048B93E, 8, 12 }, { 0x0056DF86, 8, 12 }, { 0x0040F1A8, 8, 12 }, { 0x004B7620, 8, 12 }, { 0x00479FDC, 8, 12 },
     { 0x00585050, 0, 4 },  { 0x0058994A, 0, 4 },  { 0x00589981, 0, 4 },  { 0x005899B8, 0, 2 },  { 0x00589A23, 0, 2 },
-    { 0x00585081, 0, 4 },  { 0x00586B44, 4, 12 }, { 0x0041500D, 6, 8 },
+    { 0x00585081, 0, 4 },  { 0x00586B44, 0, 12 }, { 0x0041500D, 6, 8 },   // 0x00586B3F: three pointers (WP-12b: +0 too)
+    // WP-12b: the NPC block +0x654 (0x90 B, 0x0048B8E3) holds the POINTER +0x6BC (the object 0x004C3A10 writes as an id
+    // right after it, 0x0048B929): its bytes +0x68..+0x6B differed between two processes whose heaps differ (5 ms ticks)
+    { 0x0048B8E8, 0x68, 0x6C },
+    // ... and the u16 +0x4EA of the 16-byte block +0x4DC (0x0048B939): no reader in Game.exe (only the constructor's write
+    // 0x0048F892) - heap garbage in elements made after the load (0x0BB2 / 0x0AC2 between two processes)
+    { 0x0048B93E, 14, 16 },
+    // ... and the u16 +0x10 of an AI record (0x0040F4F2, RHartificialintelligence.cpp): the tick fills the record with a
+    // copy of a 0x2C-byte stack struct (0x0044D834 rep movsd) whose +0x10 is never set - stack bytes the frames left;
+    // no reader (write trap on it, ticks 300-649 of N1: only that copy and the hash)
+    { 0x0040F4F7, 0, 2 },
+    // ... and the u16 +0x02 of a path request (0x0055B089, RHPathFinder's queue: +0x00 its kind, then +0x04, +0x10 ...):
+    // no access to it in Game.exe's path code, different between two processes with every other byte equal
+    { 0x0055B08E, 0, 2 },
 };
 void Append(char* out, size_t size, size_t& pos, const char* fmt, ...);
 const uint8_t kPrologRaw[] = { 0x56, 0x8B, 0xF1, 0x57, 0x8B, 0x06 };
@@ -656,7 +669,18 @@ const Range kHumanMask[] = { {0x480, 0x484}, {0x488, 0x48B}, {0x48C, 0x490} };  
 //    called from 0x00470D9D, 0x00483280, 0x0048AFF9 ...) reads S+0x193 (0x005B9FAC), S+0x19A / S+0x19C (0x005BA1F4)
 //  * RHTitbits (the whole segment): the drawing re-sorts the list (below) and 0x005C3FC0 (from the titbits' draw
 //    0x005C73E0) writes the records' +0x06 / +0x08 / +0x0A, which RHTitbits::Update 0x005C7AC0 (in the tick) counts
-const Range kSpriteContested[] = { {0x18A, 0x18C}, {0x193, 0x194}, {0x19A, 0x19E}, {0x1A0, 0x1B1} };
+const Range kSpriteContested[] = { {0x193, 0x194}, {0x1A0, 0x1B1} };
+// WP-12b: the sprite bytes only the drawing reads - LOCAL, kept out of the full hash (docs\coop\WP-12b.md §2): S+0x18A
+// (0x005BB5F0: the last frame event the draw functions fired - a latch per drawn frame), S+0x192 (drawn at least once; no
+// reader), S+0x19A..0x19D (the drawn frame's size: the drawing's 0x005BA130). S+0x193 and the rectangle S+0x1A0 are
+// contested and set canonically by coop_contest before the phases.
+const Range kSpriteMask[] = { {0x18A, 0x18C}, {0x192, 0x193}, {0x19A, 0x19E} };
+// WP-12b: RHTitbits' records whose +0x06 (animation) / +0x08 (frame) / +0x0A (sub-step) are the drawing's - kinds 1, 2,
+// 13 (0x005C675F) and 14 (0x005C67C1) step them per drawn frame when on screen, kind 9 (0x005C4FFF) chooses them and
+// RHTitbits::Update only cycles them (0x005C7EFA); nothing else reads them. Other kinds' +0x08 is a lifetime counter of
+// the tick (removal, rand()) that no drawing writes - hashed.
+constexpr uint32_t kTitLocalKinds = (1u << 1) | (1u << 2) | (1u << 9) | (1u << 13) | (1u << 14);
+constexpr uint32_t kRetTitA = 0x005C3BCA, kRetTit8 = 0x005C3BE0, kRetTit6 = 0x005C3BF6;   // record +0x0A, +0x08, +0x06
 // a write is a field of the element whose base is the nearest below it only inside the element's own memory: every
 // element has >= 0xA8 bytes (its Serialize writes +0xA6), every human >= 0x498 (+0x497), every sprite >= 0x1E8 (its
 // serializer writes +0x1E4) - so the masks above are exact
@@ -687,6 +711,8 @@ struct DeepRun {
     uint64_t h;
     uint64_t core;                        // without RHTitbits and the contested sprite fields
     uint32_t writes, bytes, mWrites, mBytes, cover8E, seg[3], unseg;
+    uint32_t aiCanon;                     // WP-12b: AI program counters hashed in the canonical form
+    uint32_t titKind;                     // WP-12b: the kind of the titbit record being written
     bool     inTit, inRec;                // inside RHTitbits' segment / one of its records
     uint64_t recH, titSum;
     uint32_t titRecs;
@@ -787,6 +813,46 @@ void FinishTitbits(DeepRun& d) {
     d.titRecs = 0;
 }
 
+uintptr_t g_lastAi = 0;   // WP-12b: the AI object whose flag +0x70 was written last (0x0041531D)
+bool g_aiCanon = true;    // WP-12b: the canonical AI program counter (test: SHERWOODFIX_COOP_AIPC=raw - as the game writes it)
+bool g_sprLocal = true;   // WP-12b: the sprites' LOCAL bytes out of the hash (test: SHERWOODFIX_COOP_HASHLOCAL=off - as in WP-12)
+bool g_titLocal = true;   // WP-12b: the drawing kinds' titbit animation fields out of the hash (the same switch)
+// The AI's program counter [ai+0x78] is a pointer into the command list of a waypoint of its RHPath ([ai+0x34]; the
+// waypoints [path+4] .. [path+8], each with its commands at [wp+0x74]); its status [ai+0x30] (RHPath::SerializeStatus
+// 0x00550990) holds the current waypoint's index. 0x00415403 writes (u16)(pc - [current waypoint+0x74]) - while the AI
+// walks to its next waypoint the counter still points into the LAST one's commands, and the difference is a distance
+// between two heap blocks (WP-12's "the AI's program counter depends on the frame count" at 5 ms: a hash artefact).
+// The hash takes instead the waypoint whose script holds the counter (its size: [wp+0x70]) and the offset in it, or the
+// counter itself when it is no pointer (< 0x10000: a raw offset - e.g. after a load before the AI runs again).
+// The interpreter 0x00410010 runs only while the count of command bytes left [ai+0x7C] (i16) is > 0 (0x0041004B) - with
+// it at 0 the counter is never read until a new command list sets both again: the counter is then no state at all.
+struct AiPcInfo { uint32_t pc, base, k, off, n; int16_t left; bool found; };
+bool AiPc(const uint8_t* ai, AiPcInfo& o) {
+    o = AiPcInfo{};
+    __try {
+        o.pc = *reinterpret_cast<const uint32_t*>(ai + 0x78);
+        o.left = *reinterpret_cast<const int16_t*>(ai + 0x7C);
+        const uint8_t* path = *reinterpret_cast<const uint8_t* const*>(ai + 0x34);
+        const uint8_t* const* wb = *reinterpret_cast<const uint8_t* const* const*>(path + 4);
+        const uint8_t* const* we = *reinterpret_cast<const uint8_t* const* const*>(path + 8);
+        o.base = *reinterpret_cast<const uint32_t*>(wb[ai[0x30]] + 0x74);
+        // the waypoint whose script (malloc'd [wp+0x74], its size the u16 [wp+0x70]: 0x00551D56..0x00551D71) holds the
+        // counter (0x0041139D..0x00411438: a block [u16 len][commands] inside it - the counter = block + 2, left = len)
+        if (we >= wb && we - wb <= 1024) {
+            o.n = static_cast<uint32_t>(we - wb);
+            for (uint32_t k = 0; k < o.n && !o.found; ++k) {
+                if (!wb[k]) continue;
+                const uint32_t b = *reinterpret_cast<const uint32_t*>(wb[k] + 0x74);
+                const uint32_t sz = *reinterpret_cast<const uint16_t*>(wb[k] + 0x70);
+                if (b && o.pc >= b && o.pc - b < sz) { o.k = k; o.off = o.pc - b; o.found = true; }
+            }
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+    return true;
+}
+
 // one raw block of our archive (inside RHEngine::Serialize; game thread)
 void OnRawWrite(const uint8_t* p, uint32_t n, uintptr_t ret0) {
     DeepRun& d = g_run;
@@ -825,8 +891,12 @@ void OnRawWrite(const uint8_t* p, uint32_t n, uintptr_t ret0) {
             d.recH = 1469598103934665603ULL;
             d.inRec = true;
             ++d.titRecs;
+            d.titKind = n >= 4 ? *reinterpret_cast<const uint32_t*>(p) : 0xFFFFFFFFu;
         }
         if (ret0 == kRetTitRecEnd) { masked = true; endRec = true; }
+        // WP-12b: a drawing kind's animation fields
+        if (g_titLocal && d.inRec && d.titKind < 32 && ((kTitLocalKinds >> d.titKind) & 1u) &&
+            (ret0 == kRetTitA || ret0 == kRetTit8 || ret0 == kRetTit6)) masked = true;
     }
 
     struct Cut { uint32_t a, b; } cuts[8], ccuts[8];   // masked (out of everything) / contested (out of the core)
@@ -879,6 +949,7 @@ void OnRawWrite(const uint8_t* p, uint32_t n, uintptr_t ret0) {
                         cls = 's';
                         clsOff = off;
                         exactSpr = s;
+                        if (g_sprLocal) cut(kSpriteMask, std::size(kSpriteMask), off);
                         ccut(kSpriteContested, std::size(kSpriteContested), off);
                     }
                 }
@@ -902,6 +973,32 @@ void OnRawWrite(const uint8_t* p, uint32_t n, uintptr_t ret0) {
         }
         nc = m + 1;
     }
+    // WP-12b: the AI's program counter (0x00415403 writes (u16)([ai+0x78] - [program+0x74]); ai = the block of the flag
+    // write 0x0041531D (ai+0x70) right before it)
+    AiPcInfo ai{};
+    bool aiKnown = false;
+    uint8_t aiSub[12];
+    if (ret0 == 0x00415322) g_lastAi = reinterpret_cast<uintptr_t>(p) - 0x70;
+    else if (ret0 == 0x00415408 && n == 2 && g_lastAi) {
+        aiKnown = AiPc(reinterpret_cast<const uint8_t*>(g_lastAi), ai);
+        g_lastAi = 0;
+        // the canonical form (see AiPc): no command left - no counter at all; a raw counter (no pointer) as it is; a
+        // pointer - (the waypoint of the AI's path whose script holds it, the offset in that script), or "elsewhere"
+        // (the counter may stay in an earlier script: N1's el81 every ~265 ticks 0x13D bytes before its current one in
+        // one process, after it in another; el123's pointed at freed bytes with 6 commands "left")
+        if (aiKnown && g_aiCanon) {
+            uint16_t k, off = 0;
+            if (ai.left <= 0) k = 0xFFFF;
+            else if (ai.pc < 0x10000u) { k = 0xFFFE; off = static_cast<uint16_t>(ai.pc); }
+            else if (ai.found) { k = static_cast<uint16_t>(ai.k); off = static_cast<uint16_t>(ai.off); }
+            else k = 0xFFFD;
+            std::memcpy(aiSub, &k, 2);
+            std::memcpy(aiSub + 2, &off, 2);
+            p = aiSub;
+            n = 4;
+            ++d.aiCanon;
+        }
+    }
     uint32_t cutBytes = 0;
     for (int i = 0; i < nc; ++i) cutBytes += cuts[i].b - cuts[i].a;
     if (d.census) {
@@ -910,6 +1007,12 @@ void OnRawWrite(const uint8_t* p, uint32_t n, uintptr_t ret0) {
         else if (cls == 'G') std::snprintf(what, sizeof(what), "G+%X", clsOff);
         else if (cls == 'e') std::snprintf(what, sizeof(what), "el%u+%X", g_dId[exact], clsOff);
         else if (cls == 's') std::snprintf(what, sizeof(what), "spr%u+%X", g_dSprId[exactSpr], clsOff);
+        else if (seg1 == kRetElements && d.curEl >= 0) {
+            // WP-12b: the element being written, and where the block lies from its base when that is near (its sub-objects)
+            const intptr_t rel = static_cast<intptr_t>(up) - reinterpret_cast<intptr_t>(g_dEl[d.curEl]);
+            if (rel >= 0 && rel < 0x4000) std::snprintf(what, sizeof(what), "?@el%u+%X", g_dId[d.curEl], static_cast<unsigned>(rel));
+            else std::snprintf(what, sizeof(what), "?@el%u", g_dId[d.curEl]);
+        }
         else std::snprintf(what, sizeof(what), "?");
         char fld[24] = "-";
         if (seg2) std::snprintf(fld, sizeof(fld), "2arg%s", IsMaskedRef(seg2) ? "-masked" : "");
@@ -919,8 +1022,16 @@ void OnRawWrite(const uint8_t* p, uint32_t n, uintptr_t ret0) {
                      sn ? ":" : "", sn ? sn : "", fld, what, n, masked || cutBytes >= n ? "MASKED" : (cutBytes ? "cut" : "hashed"));
         if (cutBytes && cutBytes < n) std::fprintf(d.census, "(%u)", cutBytes);
         std::fputc(' ', d.census);
-        for (uint32_t i = 0; i < n && i < 64; ++i) std::fprintf(d.census, "%02X", p[i]);
-        if (n > 64) {
+        // WP-12b: the bytes as hashed - a cut (masked) byte as "__", so that two censuses differ only where the hash does;
+        // up to 256 bytes
+        for (uint32_t i = 0; i < n && i < 256; ++i) {
+            bool isCut = false;
+            for (int c = 0; c < nc && !isCut; ++c) isCut = i >= cuts[c].a && i < cuts[c].b;
+            if (isCut && !(masked || cutBytes >= n)) std::fputs("__", d.census);
+            else std::fprintf(d.census, "%02X", p[i]);
+        }
+        if (aiKnown) std::fprintf(d.census, " pc=%08X base=%08X left=%d wp=%u/%u+%X%s", ai.pc, ai.base, ai.left, ai.k, ai.n, ai.off, ai.found ? "" : "?");
+        if (n > 256) {
             // the whole block's FNV (the census shows 64 bytes)
             uint64_t bh = 1469598103934665603ULL;
             Feed(bh, p, n);
@@ -1688,6 +1799,16 @@ bool Install() {
         if (n > 0 && n < sizeof(v)) {
             g_deepCensusTick = static_cast<uint32_t>(std::strtoul(v, nullptr, 10));
             Logger::Warn("Coop: hash - TEST MODE: the census of the full hash of session tick %u (environment).", g_deepCensusTick);
+        }
+        n = GetEnvironmentVariableA("SHERWOODFIX_COOP_AIPC", v, sizeof(v));
+        if (n > 0 && n < sizeof(v) && !_stricmp(v, "raw")) {
+            g_aiCanon = false;
+            Logger::Warn("Coop: hash - TEST MODE: the AI program counters hashed as the game writes them (SHERWOODFIX_COOP_AIPC=raw).");
+        }
+        n = GetEnvironmentVariableA("SHERWOODFIX_COOP_HASHLOCAL", v, sizeof(v));
+        if (n > 0 && n < sizeof(v) && !_stricmp(v, "off")) {
+            g_sprLocal = g_titLocal = false;
+            Logger::Warn("Coop: hash - TEST MODE: the sprites' and titbits' drawing bytes hashed as in WP-12 (SHERWOODFIX_COOP_HASHLOCAL=off).");
         }
     }
     // WP-12: the full hash - RHEngine::Serialize must be the one whose stack layout the mask reads; the raw block

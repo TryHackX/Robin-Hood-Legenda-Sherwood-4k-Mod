@@ -256,4 +256,16 @@ void Restore() {
     g_saved.clear();
 }
 
+#if SHERWOODFIX_COOP
+int CoopPending() {
+    return static_cast<int>(g_saved.size());
+}
+
+int CoopRestorePending() {
+    const int n = static_cast<int>(g_saved.size());
+    if (n) Restore();
+    return n;
+}
+#endif
+
 } // namespace MotionSmooth

@@ -48,9 +48,22 @@
 //   0x005546E0  path thread start     thiscall(this), ret -> al   56 8B F1 8B 46 18 85 C0 75 09 C6 05 40 0D 6C 00
 //   0x0048A830  NPC ambient noise     thiscall(npc), ret -> ax    83 EC 10 56 8B F1 8D 4C 24 08 E8 51 96 18 00
 //   0x005A8B70  voice line with an owner  thiscall(snd, a1..a5, owner), ret 0x18   64 A1 00 00 00 00 6A FF 68 D8 E1 66 00 50 64 89
-// Tick stages: 400 (registered before coop_cmd's: the command phase follows - x87 word, path thread idle),
-// 500 kTickEnter (x87 word, zoom flags 0, path thread idle), 700 kTickLeave (zoom flags back), 995 (the live x87
-// word back, if it was another). Dialog observer (coop_cmd): zoom flags and the x87 word around a dialog loop.
+//   * the VOLATILE FIELDS (WP-11b; §4.1 items 9 and 13; docs\coop\WP-11b.md): element fields the game's DRAWING
+//     writes between the ticks - the move flags +0x70 / +0x71 (pending moves: +0x74 position / +0x80 path target,
+//     applied and cleared by the tick's 0x00464230 in the element's Live; zeroed by the draw of a PC 0x004917E9 /
+//     an NPC or soldier 0x00486AE9 when [el+0x12] = 0) and the hover marks +0x92, +0xA0 (u32), +0xA4 (u16) (the
+//     hover 0x004DD410 from drawing, at the LOCAL pointer; only drawing reads them, +0xA0 / +0xA4 go into the save
+//     file). After every tick (stage 700) they are SNAPSHOT; before the command phase (stage 400, before coop_cmd's)
+//     the snapshot is PUT BACK and then the one effect a frame of the game has on them is applied: the move flags of
+//     a human the frame would draw with [el+0x12] = 0 (draw slot +0x24 = 0x00491570 or 0x00486A80, in the draw list
+//     coop_view rebuilt at stage 300) are zeroed. The command phase and the tick so see the same values on every
+//     machine whatever frames it drew (none, one, many, a dialog's), and the same as the single-player game, which
+//     always draws at least one frame between two ticks (RHGame::Run 0x0050FEE6 -> 0x0050FF05). Around a dialog loop
+//     opened inside a phase the phase's values are kept and put back after it (+ the frame's effect).
+// Tick stages: 400 (registered before coop_cmd's: the command phase follows - x87 word, path thread idle, the
+// volatile fields put back), 500 kTickEnter (x87 word, zoom flags 0, path thread idle), 700 kTickLeave (zoom flags
+// back, the volatile fields' snapshot), 995 (the live x87 word back, if it was another). Dialog observer (coop_cmd):
+// zoom flags, the x87 word and the volatile fields around a dialog loop.
 namespace Coop::Det {
     bool Install();     // from Coop::Install() (the WP-INT line in coop.cpp), BEFORE Cmd::Install
 
@@ -96,5 +109,23 @@ namespace Coop::Det {
     void     Describe(char* out, size_t size);   // "co det"
     // the census of rand() (kind, caller, count) -> <game>\tools\out\harness\coop_<session>_<tag>_census.txt
     bool     WriteCensus(const char* session, const char* tag);
+
+    // ---- the volatile fields (WP-11b) ------------------------------------------------------------------------
+    struct VolatileStats {
+        uint32_t snapshots, restores;
+        uint32_t noSnapshot;            // command phases without a valid snapshot (a level's first, after a load)
+        uint32_t missing;               // snapshot entries whose element was gone (or had another id)
+        uint32_t changed70, changed71, changed92, changedA0, changedA4;   // values put back that differed (drawing)
+        uint32_t frameZeroed;           // move flags zeroed as the game's frame does
+        uint32_t dialogSaves, dialogRestores, dialogSkipped;
+        uint32_t lastFlags, lastHover, lastZeroed, lastMissing;          // of the last command phase
+        int      elements;              // in the last snapshot
+    };
+    const VolatileStats& Volatile();
+    void SetVolatileOn(bool on);        // test (coop_view: co view volatile off) - off: as the drawing left them
+    bool VolatileOn();
+    // a snapshot now, on the game's thread (WP-13: right after a load / PostInitialize, before any frame is drawn,
+    // so that the level's first command phase gets the file's values instead of what the first frames left)
+    void VolatileSnapshot(const char* why);
 }
 #endif

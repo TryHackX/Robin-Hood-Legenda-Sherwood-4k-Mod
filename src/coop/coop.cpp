@@ -6,6 +6,7 @@
 #include "coop_det.h"
 #include "coop_hash.h"
 #include "coop_trap.h"
+#include "coop_view.h"
 #include "../config.h"
 #include "../logger.h"
 #include "../test_harness.h"
@@ -207,7 +208,8 @@ void Install() {
     Det::Install();                  // WP-10b (WP-INT): the determinism layer (coop_det) - before cmd: its stage 400 and verbs first
     Hash::Install();                 // WP-10b (WP-INT): the light hash, dumps, the test sessions' hash files (coop_hash) - before cmd
     Trap::Install();                 // WP-11a (WP-INT): hardware read traps, test mode only (coop_trap) - before cmd: it sees co rec / play / stop
-    Cmd::Install();                  // WP-10a (WP-INT): the command core and its test verbs (coop_cmd, coop_test)
+    View::Install();                 // WP-11b (WP-INT): the command phase's view of the world (coop_view) - before cmd: it sees co rec / play / stop
+    Cmd::Install();                 // WP-10a (WP-INT): the command core and its test verbs (coop_cmd, coop_test)
     Logger::Info("Coop: installed - %d hooks.", g_hooks.load());
 }
 

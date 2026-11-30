@@ -8,6 +8,7 @@
 
 #include <windows.h>
 #include <intrin.h>
+#include <algorithm>
 #include <atomic>
 #include <cstdarg>
 #include <cstdio>
@@ -401,15 +402,204 @@ uint32_t __fastcall Hook_Say(void* snd, void* edx, uint32_t a1, uint32_t a2, uin
     return r;
 }
 
+// ---- the volatile fields (WP-11b; see coop_det.h) ----------------------------------------------------------------------
+// The element lists of the hash (live, actors, the sorted master list, two of effects): every element once.
+constexpr int kVolLists[] = { 0x48D8, 0x4918, 0x49D8, 0x49B8, 0x4998 };
+constexpr int kVolMax = 6000;
+constexpr int E_DrawBegin = 0x48FC, E_DrawEnd = 0x4900;       // the draw list (rebuilt by coop_view at stage 300)
+constexpr int EL_Id = 0x0C, EL_Shown = 0x12, EL_Move = 0x70, EL_MovePath = 0x71, EL_Hover = 0x92, EL_HoverA0 = 0xA0,
+              EL_HoverA4 = 0xA4;
+constexpr int kDrawSlot = 0x24;                               // the element's draw method (0x004D121D: call [vtbl+0x24])
+constexpr uintptr_t kDrawPc  = 0x00491570;                    // PC draw: [el+0x12] == 0 -> +0x71 = +0x70 = 0 (0x004917E9)
+constexpr uintptr_t kDrawNpc = 0x00486A80;                    // NPC / soldier draw (3 vtables): the same (0x00486AE9)
+
+struct Vol { uint8_t* el; uint32_t id; uint32_t a0; uint16_t a4; uint8_t f70, f71, b92; };
+Vol      g_vol[kVolMax];                 // the snapshot after the last tick
+int      g_volN = 0;
+bool     g_volValid = false;
+uint8_t* g_volE = nullptr;
+uint32_t g_volTick = 0, g_volLoads = 0;
+Vol      g_volDlg[kVolMax];              // the phase's values while a dialog loop inside it runs (one level)
+int      g_volDlgN = -1;
+int      g_volDlgDepth = 0;
+uint8_t* g_volCur[kVolMax];              // the elements now, sorted by address
+int      g_volCurN = 0;
+volatile bool g_volOn = true;
+VolatileStats g_vs{};
+bool     g_volFirstNoted = false;
+uint32_t g_volNotes = 0;
+
+// the elements of the lists, raw (no C++ object here: SEH)
+int CollectRaw(uint8_t* E, uint8_t** out, int max) {
+    int n = 0;
+    __try {
+        for (int off : kVolLists) {
+            uint8_t** it  = *reinterpret_cast<uint8_t***>(E + off + 4);
+            uint8_t** end = *reinterpret_cast<uint8_t***>(E + off + 8);
+            if (!it || end < it || end - it > 4096) continue;
+            for (; it < end && n < max; ++it) if (*it) out[n++] = *it;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+    return n;
+}
+
+bool CollectCurrent(uint8_t* E) {
+    const int n = CollectRaw(E, g_volCur, kVolMax);
+    if (n < 0) { g_volCurN = 0; return false; }
+    std::sort(g_volCur, g_volCur + n);
+    g_volCurN = static_cast<int>(std::unique(g_volCur, g_volCur + n) - g_volCur);
+    return true;
+}
+
+bool Present(const uint8_t* el) { return std::binary_search(g_volCur, g_volCur + g_volCurN, const_cast<uint8_t*>(el)); }
+
+// the fields of the current elements into buf; -1 on a fault
+int ReadVolatile(Vol* buf) {
+    int n = 0;
+    __try {
+        for (int i = 0; i < g_volCurN; ++i) {
+            uint8_t* el = g_volCur[i];
+            Vol& v = buf[n++];
+            v.el = el;
+            v.id = *reinterpret_cast<const uint32_t*>(el + EL_Id);
+            v.f70 = el[EL_Move];
+            v.f71 = el[EL_MovePath];
+            v.b92 = el[EL_Hover];
+            v.a0 = *reinterpret_cast<const uint32_t*>(el + EL_HoverA0);
+            v.a4 = *reinterpret_cast<const uint16_t*>(el + EL_HoverA4);
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+    return n;
+}
+
+// buf back into the elements still there (same address, same id); the counters say what differed
+struct BackCount { uint32_t f70, f71, b92, a0, a4, missing; };
+bool WriteVolatile(const Vol* buf, int n, BackCount& c) {
+    __try {
+        for (int i = 0; i < n; ++i) {
+            const Vol& v = buf[i];
+            uint8_t* el = v.el;
+            if (!Present(el) || *reinterpret_cast<const uint32_t*>(el + EL_Id) != v.id) { ++c.missing; continue; }
+            if (el[EL_Move] != v.f70) { el[EL_Move] = v.f70; ++c.f70; }
+            if (el[EL_MovePath] != v.f71) { el[EL_MovePath] = v.f71; ++c.f71; }
+            if (el[EL_Hover] != v.b92) { el[EL_Hover] = v.b92; ++c.b92; }
+            if (*reinterpret_cast<uint32_t*>(el + EL_HoverA0) != v.a0) { *reinterpret_cast<uint32_t*>(el + EL_HoverA0) = v.a0; ++c.a0; }
+            if (*reinterpret_cast<uint16_t*>(el + EL_HoverA4) != v.a4) { *reinterpret_cast<uint16_t*>(el + EL_HoverA4) = v.a4; ++c.a4; }
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+    return true;
+}
+
+// What one frame of the game does to the move flags: every element of the draw list is drawn through its slot +0x24;
+// the PC's and the NPC / soldier's draw zero +0x70 / +0x71 when [el+0x12] == 0 (an element hidden / not shown). The
+// draw list is the one the next frame draws (coop_view rebuilt it at stage 300; otherwise the last frame's - an entry
+// not among the elements now is skipped, never read). Returns the elements zeroed, -1 on a fault.
+int FrameEffect(uint8_t* E) {
+    int zeroed = 0;
+    __try {
+        uint8_t** it  = *reinterpret_cast<uint8_t***>(E + E_DrawBegin);
+        uint8_t** end = *reinterpret_cast<uint8_t***>(E + E_DrawEnd);
+        if (!it || end < it || end - it > 4096) return 0;
+        for (; it < end; ++it) {
+            uint8_t* el = *it;
+            if (!el || !Present(el)) continue;
+            const uintptr_t vt = *reinterpret_cast<const uintptr_t*>(el);
+            const uintptr_t draw = vt ? *reinterpret_cast<const uintptr_t*>(vt + kDrawSlot) : 0;
+            if ((draw == kDrawPc || draw == kDrawNpc) && el[EL_Shown] == 0 && (el[EL_Move] || el[EL_MovePath])) {
+                el[EL_Move] = 0;
+                el[EL_MovePath] = 0;
+                ++zeroed;
+            }
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+    return zeroed;
+}
+
+void TakeSnapshot(uint8_t* E, const char* why) {
+    g_volValid = false;
+    if (!E || !CollectCurrent(E)) { NoteLimited(g_volNotes, 10, "the volatile fields: the element lists could not be read (%s) - no snapshot.", why); return; }
+    const int n = ReadVolatile(g_vol);
+    if (n < 0) { NoteLimited(g_volNotes, 10, "the volatile fields: a fault reading the elements (%s) - no snapshot.", why); return; }
+    g_volN = n;
+    g_volE = E;
+    g_volTick = Cmd::LevelTick();
+    g_volLoads = g_st.loads;
+    g_volValid = true;
+    ++g_vs.snapshots;
+    g_vs.elements = n;
+}
+
+// before the command phase: the snapshot back, then the frame's effect (stage 400, before coop_cmd)
+void RestoreVolatile(uint8_t* E) {
+    g_vs.lastFlags = g_vs.lastHover = g_vs.lastZeroed = g_vs.lastMissing = 0;
+    if (!g_volOn || !E || !Cmd::LevelActive()) return;
+    if (!CollectCurrent(E)) return;
+    ++g_vs.restores;
+    BackCount c{};
+    const bool valid = g_volValid && g_volE == E && g_volTick == Cmd::LevelTick() && g_volLoads == g_st.loads;
+    if (valid) {
+        if (!WriteVolatile(g_vol, g_volN, c)) NoteLimited(g_volNotes, 10, "the volatile fields: a fault putting the snapshot back at tick %u.", Cmd::LevelTick());
+    } else {
+        ++g_vs.noSnapshot;
+        if (!g_volFirstNoted) {
+            g_volFirstNoted = true;
+            Logger::Info("Coop: det - the volatile fields at level tick %u: no snapshot of the last tick (%s) - taken as found, the frame's "
+                         "effect applied (WP-13: a snapshot right after the load).", Cmd::LevelTick(),
+                         !g_volValid ? "none yet" : (g_volLoads != g_st.loads ? "a load since" : "another level or tick"));
+        }
+    }
+    g_volValid = false;     // one use: the next command phase needs the next tick's snapshot
+    const int z = FrameEffect(E);
+    g_vs.changed70 += c.f70; g_vs.changed71 += c.f71; g_vs.changed92 += c.b92; g_vs.changedA0 += c.a0; g_vs.changedA4 += c.a4;
+    g_vs.missing += c.missing;
+    g_vs.lastFlags = c.f70 + c.f71;
+    g_vs.lastHover = c.b92 + c.a0 + c.a4;
+    g_vs.lastMissing = c.missing;
+    if (z > 0) { g_vs.frameZeroed += static_cast<uint32_t>(z); g_vs.lastZeroed = static_cast<uint32_t>(z); }
+}
+
+// a dialog loop inside a phase: the phase's values kept, put back after it (+ the frame's effect - the dialog's
+// frames are frames of the game); one level (a dialog inside a dialog keeps the outer one's)
+void VolatileDialog(bool entering, Ctx phase) {
+    if (phase == Ctx::Live || !g_volOn) return;
+    uint8_t* E = *reinterpret_cast<uint8_t* const volatile*>(0x006C0FA8);
+    if (entering) {
+        if (g_volDlgDepth++ > 0) { ++g_vs.dialogSkipped; return; }
+        g_volDlgN = -1;
+        if (!E || !CollectCurrent(E)) return;
+        g_volDlgN = ReadVolatile(g_volDlg);
+        if (g_volDlgN >= 0) ++g_vs.dialogSaves;
+        return;
+    }
+    if (g_volDlgDepth == 0 || --g_volDlgDepth > 0) return;
+    if (g_volDlgN < 0 || !E || !CollectCurrent(E)) { g_volDlgN = -1; return; }
+    BackCount c{};
+    WriteVolatile(g_volDlg, g_volDlgN, c);
+    const int z = FrameEffect(E);
+    if (z > 0) g_vs.frameZeroed += static_cast<uint32_t>(z);
+    g_vs.missing += c.missing;
+    ++g_vs.dialogRestores;
+    g_volDlgN = -1;
+}
+
 // ---- tick stages -------------------------------------------------------------------------------------------------------
 // 400, before coop_cmd's stage: the command phase comes next
-bool StageCmdEntry(Tick::Info&) {
+bool StageCmdEntry(Tick::Info& t) {
     const uint16_t cw = ForceCw(P_CMD);
     if (cw != kCw) {
         g_cwRestore = true;
         g_cwLive = cw;
     }
     WaitPathIdle(W_CMD);
+    RestoreVolatile(t.engine);
     if (g_afterLoad) {
         g_afterLoad = false;
         Logger::Info("Coop: det - the first tick after a load: %u rand() of the live context (not the sound code) came between the load's "
@@ -438,18 +628,20 @@ bool StageTickEnter(Tick::Info& t) {
     return true;
 }
 
-// 700 kTickLeave: the local zoom flags back, unless the tick set them itself
-void StageTickLeave(Tick::Info&) {
-    if (!g_zoomActive || !g_zoomE) { g_zoomActive = false; return; }
-    uint8_t* E = g_zoomE;
-    g_zoomActive = false;
-    if (E[E_ZoomA] == 0 && E[E_ZoomB] == 0) {
-        E[E_ZoomA] = g_zoomLocal[0];
-        E[E_ZoomB] = g_zoomLocal[1];
-    } else {
-        ++g_st.zoomByTick;
-        NoteLimited(g_notes[6], 10, "the tick set the zoom flags itself (%u/%u) - they stay.", E[E_ZoomA], E[E_ZoomB]);
+// 700 kTickLeave: the local zoom flags back, unless the tick set them itself; the volatile fields' snapshot
+void StageTickLeave(Tick::Info& t) {
+    if (g_zoomActive && g_zoomE) {
+        uint8_t* E = g_zoomE;
+        if (E[E_ZoomA] == 0 && E[E_ZoomB] == 0) {
+            E[E_ZoomA] = g_zoomLocal[0];
+            E[E_ZoomB] = g_zoomLocal[1];
+        } else {
+            ++g_st.zoomByTick;
+            NoteLimited(g_notes[6], 10, "the tick set the zoom flags itself (%u/%u) - they stay.", E[E_ZoomA], E[E_ZoomB]);
+        }
     }
+    g_zoomActive = false;
+    if (g_volOn && t.engine && Cmd::LevelActive()) TakeSnapshot(t.engine, "after the tick");
 }
 
 // 995: the live x87 word back (only when the attempt met another one)
@@ -472,6 +664,7 @@ void OnDialogInPhase(bool entering, Ctx phase) {
             E[E_ZoomA] = g_zoomLocal[0];
             E[E_ZoomB] = g_zoomLocal[1];
         }
+        VolatileDialog(true, phase);
         return;
     }
     if (zoom) {
@@ -480,6 +673,7 @@ void OnDialogInPhase(bool entering, Ctx phase) {
         E[E_ZoomA] = g_zoomTick[0];
         E[E_ZoomB] = g_zoomTick[1];
     }
+    VolatileDialog(false, phase);
     ForceCw(P_DIALOG);
 }
 
@@ -648,6 +842,14 @@ bool WriteCensus(const char* session, const char* tag) {
     return WriteCensusTo(path) >= 0;
 }
 
+const VolatileStats& Volatile() { return g_vs; }
+void SetVolatileOn(bool on) { g_volOn = on; if (!on) g_volValid = false; }
+bool VolatileOn() { return g_volOn; }
+void VolatileSnapshot(const char* why) {
+    if (!g_installed || !OnMainThread()) return;
+    TakeSnapshot(*reinterpret_cast<uint8_t* const volatile*>(0x006C0FA8), why ? why : "VolatileSnapshot");
+}
+
 void Describe(char* out, size_t size) {
     const Stats& s = Counters();
     int pos = std::snprintf(out, size,
@@ -676,6 +878,13 @@ void Describe(char* out, size_t size) {
         }
         if (c.n == 0 && static_cast<size_t>(pos) < size) pos += std::snprintf(out + pos, size - static_cast<size_t>(pos), "-");
         if (c.other && static_cast<size_t>(pos) < size) pos += std::snprintf(out + pos, size - static_cast<size_t>(pos), "+%u", c.other);
+    }
+    if (pos > 0 && static_cast<size_t>(pos) < size) {
+        const VolatileStats& v = g_vs;
+        std::snprintf(out + pos, size - static_cast<size_t>(pos),
+                      " volatile=%s(snapshots%u restores%u noSnapshot%u elements%d put-back 70:%u 71:%u 92:%u A0:%u A4:%u frameZeroed%u missing%u "
+                      "dialogs%u/%u/%u)", g_volOn ? "on" : "off", v.snapshots, v.restores, v.noSnapshot, v.elements, v.changed70, v.changed71,
+                      v.changed92, v.changedA0, v.changedA4, v.frameZeroed, v.missing, v.dialogSaves, v.dialogRestores, v.dialogSkipped);
     }
 }
 

@@ -101,6 +101,7 @@ if(SHERWOODFIX_COOP)
         coop/coop_det.cpp
         coop/coop_hash.cpp
         coop/coop_trap.cpp
+        coop/coop_view.cpp
     )
     target_compile_definitions(winmm PRIVATE SHERWOODFIX_COOP=1)
 else()

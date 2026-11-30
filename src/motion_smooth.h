@@ -22,4 +22,13 @@ namespace MotionSmooth {
     void Restore();
 
     bool IsEnabled();
+
+#if SHERWOODFIX_COOP
+    // The co-op build only (WP-INT for coop_view, WP-11b; docs\coop\WP-11b.md), called by the co-op code only, so
+    // only with co-op on: the sprites a frame overrode and did not put back yet (a frame cut short) - their count,
+    // and putting them back now. The co-op command phase calls the second before it reads any position (the hit
+    // tests read the sprites' draw anchors S+0x1C / +0x20, which Apply's PI::Update rewrites).
+    int  CoopPending();
+    int  CoopRestorePending();
+#endif
 }

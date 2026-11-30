@@ -51,7 +51,6 @@ constexpr uintptr_t kAddrEvent2         = 0x005492A0;   // category 2: thiscall(
 constexpr uintptr_t kAddrFighting       = 0x004E1890;   // "a selected hero fights", thiscall(E), ret -> al
 constexpr uintptr_t kAddrFightEnd       = 0x004DE170;   // the Tick block 0x004C7633's call, thiscall(E, a, b, c), ret 0xC
 constexpr uintptr_t kAddrSetCamera      = 0x004DB7F0;   // thiscall(E, Vec2*), ret 4 (floor of both)
-constexpr uintptr_t kRetPostInitialize  = 0x00510079;   // after `call 0x00404570` in RHGame::Run (PostInitialize)
 
 const uint8_t kPrologTranslator[] = { 0x6A, 0xFF, 0x68, 0xD8, 0x7F, 0x66, 0x00, 0x64, 0xA1, 0x00, 0x00, 0x00, 0x00 };
 const uint8_t kPrologEngineL[]    = { 0x64, 0xA1, 0x00, 0x00, 0x00, 0x00, 0x6A, 0xFF, 0x68, 0x63, 0xE4, 0x65, 0x00 };
@@ -150,7 +149,7 @@ int       g_dialogDepth = 0;
 struct Counters {
     uint32_t captured, merged, overflow, notSent, local, internal, block, unknown, argDrop, postInit, replayDrop,
              sessionTaken, saves, loads, executed, skipped, routed, hidden, injected, dialogs, dialogsInPhase,
-             tickBlocks, swings, s2w, evEngine, evGame, liveSimAtListener, anomalies, made, freed;
+             tickBlocks, swings, s2w, evEngine, evGame, liveSimAtListener, anomalies, made, freed, backdrops;
 };
 Counters  g_n;
 uint32_t  g_noteBudget = 0;            // log lines of the kinds that can repeat
@@ -261,19 +260,6 @@ bool HeroArgCode(uint32_t code) {
 bool ZeroArgCode(uint32_t code) { return code == 13 || code == 18 || code == 22 || code == 32 || code == 33; }
 
 bool Fighting(uint8_t* E) { return E && GameFn<PFN_Fighting>(kAddrFighting)(E, nullptr) != 0; }
-
-// PostInitialize of the level's script runs in RHGame::Run after a frame (docs\COOP_PLAN.md §2.1): until WP-13 gives
-// it its context, an event of the script reaches the hook at the top level, in Live - told by the return address of
-// that one call on the stack (any later call from Run overwrites that slot, so a stale copy cannot be met)
-bool FromPostInitialize() {
-    const auto* tib = reinterpret_cast<const NT_TIB*>(NtCurrentTeb());
-    const auto top = reinterpret_cast<uintptr_t>(tib->StackBase);
-    auto p = reinterpret_cast<uintptr_t>(_AddressOfReturnAddress());
-    for (int i = 0; i < 0x4000 && p + 4 <= top; ++i, p += 4) {
-        if (*reinterpret_cast<const uint32_t*>(p) == kRetPostInitialize) return true;
-    }
-    return false;
-}
 
 // ---- events -----------------------------------------------------------------------------------------------------
 // The game's event built from zero by its own constructors (§3.7 item 5): category 0 / 1 / 2
@@ -635,11 +621,8 @@ uint32_t Route(uint8_t* tr, uint8_t* ev) {
 uint32_t TakeSimulation(uint8_t* tr, uint8_t* ev, uint32_t cat, uint32_t code, uint32_t param, bool session) {
     uint8_t* E = Engine();
     if (!E) return o_Translator(tr, nullptr, ev);
-    if (!session && FromPostInitialize()) {
-        // the level script's PostInitialize (WP-13 makes it a phase): as the game does it
-        NoteLimited(g_n.postInit, 10, "an event from PostInitialize (category %u code %u) - passed through as the game does (WP-13).", cat, code);
-        return o_Translator(tr, nullptr, ev);
-    }
+    // (WP-INT-1: the stack search for PostInitialize's return address is gone - since WP-13 PostInitialize runs in the
+    // context PostInit (coop_sync), so its events never reach this Live-only path; "postInit=" of co session stays 0)
     CmdEvent c{};
     c.kind = K_TRANSLATOR;
     c.cat = static_cast<uint8_t>(cat);
@@ -954,10 +937,17 @@ void OnDialogPoint(void* dlg, bool entering) {
             SetPair(Engine(), g_live);
             new (f.scope) ContextScope(Ctx::Live);
             for (int k = 0; k < g_dialogObsCount; ++k) g_dialogObs[k](true, f.ctx);
-            Logger::Info("Coop: cmd - dialog %p opened inside the %s phase (player %d) - its loop runs in the live context.", dlg,
-                         f.ctx == Ctx::Tick ? "tick" : (f.ctx == Ctx::Command ? "command" : "load / PostInitialize"),
-                         ContextPlayer());
-            ObsNote(g_worldIn ? g_levelTick - 1 : g_levelTick, "D dialog-in %s", f.ctx == Ctx::Tick ? "tick" : (f.ctx == Ctx::Command ? "command" : "load"));
+            const bool backdrop = dlg == kBackdropDialog;   // WP-INT-1: Coop::OnBackdrop - the render before the loop
+            if (backdrop) {
+                NoteLimited(g_n.backdrops, 20, "a dialog's backdrop drawn inside the %s phase (player %d) - in the live context (WP-INT-1).",
+                            f.ctx == Ctx::Tick ? "tick" : (f.ctx == Ctx::Command ? "command" : "load / PostInitialize"), ContextPlayer());
+            } else {
+                Logger::Info("Coop: cmd - dialog %p opened inside the %s phase (player %d) - its loop runs in the live context.", dlg,
+                             f.ctx == Ctx::Tick ? "tick" : (f.ctx == Ctx::Command ? "command" : "load / PostInitialize"),
+                             ContextPlayer());
+            }
+            ObsNote(g_worldIn ? g_levelTick - 1 : g_levelTick, "D %s-in %s", backdrop ? "backdrop" : "dialog",
+                    f.ctx == Ctx::Tick ? "tick" : (f.ctx == Ctx::Command ? "command" : "load"));
         }
         return;
     }
@@ -969,7 +959,7 @@ void OnDialogPoint(void* dlg, bool entering) {
         for (int k = g_dialogObsCount - 1; k >= 0; --k) g_dialogObs[k](false, f.ctx);
         reinterpret_cast<ContextScope*>(f.scope)->~ContextScope();
         SetPair(Engine(), f.pair);
-        ObsNote(g_worldIn ? g_levelTick - 1 : g_levelTick, "D dialog-out");
+        ObsNote(g_worldIn ? g_levelTick - 1 : g_levelTick, dlg == kBackdropDialog ? "D backdrop-out" : "D dialog-out");
     }
     g_depth = f.depth;
     g_s2wArmed = f.s2wArmed;

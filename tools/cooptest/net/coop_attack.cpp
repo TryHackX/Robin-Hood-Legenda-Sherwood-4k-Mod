@@ -105,10 +105,12 @@ static const NetTypeRule kRules[] = {
     { VP::T_HELLO,      kNetFromClient, static_cast<uint16_t>(VP::kHelloV1Len), static_cast<uint16_t>(VP::kHelloLen), 0 },
     { VP::T_WELCOME,    kNetFromHost,   static_cast<uint16_t>(VP::kWelcomeV1Len), static_cast<uint16_t>(VP::kWelcomeLen), 0 },
     { VP::T_REJECT,     kNetFromHost,   3, 202, 0 },
-    { VP::T_SYNC_READY, kNetFromClient, 72, 72, 0 },
-    { VP::T_SYNC_GO,    kNetFromHost,   40, 40, 0 },
-    { VP::T_SYNC_ABORT, kNetFromHost,   24, 24, 0 },
-    { VP::T_PARK,       kNetFromHost,   4, 4, 0 },
+    // WP-INT-1: the lengths of protocol 3 / 4 (coop_session kRules) and SYNC_BEGIN - the host's SYNC of a joining player
+    { VP::T_SYNC_READY, kNetFromClient, static_cast<uint16_t>(VP::kSyncReadyLen), static_cast<uint16_t>(VP::kSyncReadyLen), 0 },
+    { VP::T_SYNC_GO,    kNetFromHost,   static_cast<uint16_t>(VP::kSyncGoLen),    static_cast<uint16_t>(VP::kSyncGoLen),    0 },
+    { VP::T_SYNC_ABORT, kNetFromHost,   static_cast<uint16_t>(VP::kSyncAbortLen), static_cast<uint16_t>(VP::kSyncAbortLen), 0 },
+    { VP::T_PARK,       kNetFromHost,   static_cast<uint16_t>(VP::kParkLen),      static_cast<uint16_t>(VP::kParkLen),      0 },
+    { VP::T_SYNC_BEGIN, kNetFromHost,   static_cast<uint16_t>(VP::kSyncBeginLen), static_cast<uint16_t>(VP::kSyncBeginLen), 0 },
 };
 
 enum CaseKind { CK_EVENT, CK_EVBYTES, CK_CTL, CK_ORDER_INPUT, CK_ORDER_READY, CK_ORDER_HELLO2, CK_RAW, CK_HELLO };
@@ -204,7 +206,8 @@ static std::vector<Case> MakeCases(uint32_t hero) {
     c.push_back({ "helloLang", CK_HELLO, BaseEvent(), 0, 0, 0, 3, VP::RJ_LANG, "a HELLO with language 1031" });
     c.push_back({ "helloData", CK_HELLO, BaseEvent(), 0, 0, 0, 4, VP::RJ_DATA, "a HELLO with another DATA\\Levels digest" });
     c.push_back({ "helloRenderer", CK_HELLO, BaseEvent(), 0, 0, 0, 5, VP::RJ_SETTINGS, "a HELLO with Renderer=0" });
-    c.push_back({ "helloBand", CK_HELLO, BaseEvent(), 0, 0, 0, 6, VP::RJ_SETTINGS, "a HELLO with the HUD band 160 (FullHeightView, UIScale 2)" });
+    // WP-INT-1 (protocol 4): the HUD band is canonical in the simulation - another local band is welcome
+    c.push_back({ "helloBand", CK_HELLO, BaseEvent(), 0, 0, 0, 6, 0, "a HELLO with the HUD band 160 (FullHeightView, UIScale 2): WELCOME" });
     c.push_back({ "helloBuild", CK_HELLO, BaseEvent(), 0, 0, 0, 7, VP::RJ_BUILD, "a HELLO with another winmm.dll" });
     c.push_back({ "helloLaa", CK_HELLO, BaseEvent(), 0, 0, 0, 8, 0, "a HELLO whose Game.exe differs only in LARGE_ADDRESS_AWARE: WELCOME" });
     // last: a protocol error of the transport is no final end for a client - its place waits 120 s for the return (WP-02),
@@ -272,8 +275,17 @@ static int Attack(const Opt& o) {
         static_cast<unsigned long long>(LP::Get64(tpl.data() + VP::H_DIGEST)));
     Net net;
     if (net.SetTypeRules(kRules, sizeof(kRules) / sizeof(kRules[0])) != NetResult::Ok) { Out("SetTypeRules failed\n"); return 2; }
+    {   // WP-INT-1: the SYNC's file (WP-22) may come after WELCOME - accepted by the transport, never loaded here
+        NetFileRule fr;
+        fr.kind = VP::kFileSave;
+        fr.flags = kNetFileFromHost;
+        fr.minSize = VP::kFileSaveMin;
+        fr.maxSize = VP::kFileSaveMax;
+        if (net.SetFileRules(&fr, 1) != NetResult::Ok) { Out("SetFileRules failed\n"); return 2; }
+    }
     const std::vector<Case> cases = MakeCases(o.hero);
     int pass = 0, fail = 0, run = 0;
+    uint16_t epochNow = o.epoch;      // WP-INT-1: the host's running epoch (each join's SYNC begins a new one: from PARK)
     for (const Case& cs : cases) {
         if (!InList(o.only, cs.name)) continue;
         ++run;
@@ -283,7 +295,8 @@ static int Attack(const Opt& o) {
         cfg.loopbackOnly = true;
         cfg.address = "127.0.0.1";
         cfg.autoReconnect = false;
-        net.SetFrameWindow(o.epoch, 0, 0xFFFF);          // the relayed frames of the running epoch pass this side's transport
+        net.SetFrameWindow(epochNow, 0, 0xFFFF);         // the relayed frames of the running epoch pass this side's transport
+                                                          // (WP-INT-1: the epoch of the last PARK - every join makes a new one)
         const uint64_t t0 = NowMs();
         if (net.Join(cfg) != NetResult::Ok) { Out("CASE %-16s FAIL: Join refused\n", cs.name); ++fail; continue; }
         uint8_t me = 0;
@@ -324,10 +337,34 @@ static int Attack(const Opt& o) {
                        e.kind == NetEventKind::Left || e.kind == NetEventKind::LinkLost; });
             if (f.kind == NetEventKind::Message) { frame = LP::Get32(f.data.data() + 2); haveFrame = true; }
         };
+        // WP-INT-1: since WP-22 a player welcomed during an epoch gets the host's SYNC (SYNC_BEGIN + the file): refused here
+        // (SYNC_READY with RS_FILE, twice: the host retries once) - the host then begins the new epoch without this player
+        // (PARK with its number); the relayed frames of that epoch give the frame number
+        bool parked = false;
+        auto refuseSync = [&]() {
+            int refused = 0;
+            NetEvent x = PollUntil(net, 15000, [&](const NetEvent& e) {
+                if (e.kind == NetEventKind::Message && e.type == VP::T_SYNC_BEGIN && e.data.size() >= VP::kSyncBeginLen) {
+                    uint8_t r[VP::kSyncReadyLen] = {};
+                    std::memcpy(r, e.data.data(), 4);                       // the SYNC's id
+                    r[42] = VP::RS_FILE;                                    // status: the file was not taken
+                    net.Send(0, VP::T_SYNC_READY, r, sizeof(r));
+                    ++refused;
+                    return false;
+                }
+                return (e.kind == NetEventKind::Message && e.type == VP::T_PARK && e.data.size() >= VP::kParkLen) ||
+                       e.kind == NetEventKind::Left || e.kind == NetEventKind::LinkLost; });
+            if (x.kind == NetEventKind::Message && x.type == VP::T_PARK) {
+                parked = true;
+                epochNow = static_cast<uint16_t>(LP::Get16(x.data.data()));
+                net.SetFrameWindow(epochNow, 0, 0xFFFF);
+            }
+            note = "the join's SYNC refused " + std::to_string(refused) + "x, epoch " + std::to_string(epochNow) + "; ";
+        };
         auto sendInput = [&](const Case& k) {
             std::vector<uint8_t> p(LP::kInputHeader);
             LP::InputHeader h;
-            h.epoch = o.epoch;
+            h.epoch = epochNow;
             h.frame = frame + 1;
             h.player = me;
             h.closedAt = frame + 1 >= 3 ? frame + 1 - 3 : 0;
@@ -348,7 +385,7 @@ static int Attack(const Opt& o) {
             int bad = -1;
             char why[120] = "";
             const uint8_t r = VP::CheckInput(p.data(), p.size(), me, &bad, nullptr, why, sizeof(why));
-            note = std::string("static check here: ") + VP::ReasonText(r) + (r ? std::string(" (") + why + ")" : std::string());
+            note += std::string("static check here: ") + VP::ReasonText(r) + (r ? std::string(" (") + why + ")" : std::string());
             net.Send(0, LP::T_INPUT, p.data(), p.size());
         };
         switch (cs.kind) {
@@ -356,6 +393,7 @@ static int Attack(const Opt& o) {
                 sendHello(0);
                 waitWelcome();
                 if (!welcomed) { note = "not welcomed"; break; }
+                refuseSync();
                 waitFrame();
                 if (!haveFrame) { note = "no relayed frame"; break; }
                 sendInput(cs);
@@ -409,6 +447,8 @@ static int Attack(const Opt& o) {
             cs.kind == CK_HELLO ? (cs.expect ? "REJECT" : "WELCOME") : (cs.kind == CK_RAW ? "transport Protocol" : "Kicked"), cs.expect,
             static_cast<unsigned>(ms), note.empty() ? "" : "; ", note.c_str(), rejected ? "; REJECT: " : "", rejected ? rejectText : "");
         net.Shutdown(100);
+        // WP-INT-1: a WELCOME during an epoch made the host begin a new one (the join's SYNC) - known from PARK, else +1
+        if (welcomed && !parked) ++epochNow;
         Sleep(250);       // the host frees the place and opens its listener again
     }
     Out("ATTACK %s - %d of %d cases as expected\n", fail == 0 && run > 0 ? "PASS" : "FAIL", pass, run);

@@ -329,9 +329,11 @@ namespace Timing {
                 ++g_backdropRenders;
                 g_renderPhase = -1.0f;
                 if (DDM::TraceActive()) DDM::TraceMark("--- RenderFrame (a dialog's backdrop)");
+                Coop::OnBackdrop(true);         // co-op (coop.h, WP-INT-1): drawn in Live even inside a simulation phase; nothing without co-op
                 ++g_renderDepth;
                 o_RenderFrame(pGame, edx, showCursor, doPresent);
                 --g_renderDepth;
+                Coop::OnBackdrop(false);
                 g_backdropRender = false;
                 UiScale::EndBackdropRender();
                 return;

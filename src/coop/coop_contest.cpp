@@ -126,6 +126,81 @@ uint32_t g_aiTick = 0;                    // the session tick (set by the stage)
 
 uint8_t* Engine() { return *reinterpret_cast<uint8_t* const volatile*>(kAddrEnginePtr); }
 
+// steplog (test, WP-INT-1): the NPC's tick step 0x0048A980 (thiscall(npc), ret) and the AI's vision query 0x00551530
+// (thiscall(vision, out, a2, count, el), ret 0x10) hooked - in session ticks T1..T2 every step (element id, in order)
+// and every query (its element, the first bytes of its out list) -> coop_<s>_<tag>_step.txt
+constexpr uintptr_t kAddrNpcStep = 0x0048A980, kAddrVision = 0x00551530;
+const uint8_t kPrologNpcStep[] = { 0x6A, 0xFF, 0x68, 0x30, 0x7C, 0x65, 0x00, 0x64, 0xA1, 0x00, 0x00, 0x00, 0x00 };
+const uint8_t kPrologVision[] = { 0x6A, 0xFF, 0x68, 0x39, 0x8B, 0x66, 0x00, 0x64, 0xA1, 0x00, 0x00, 0x00, 0x00 };
+using PFN_NpcStep = void(__fastcall*)(uint8_t* npc, void* edx);
+using PFN_Vision = void(__fastcall*)(uint8_t* vis, void* edx, uint8_t* out, uint32_t a2, uint32_t count, uint8_t* el);
+PFN_NpcStep o_NpcStep = nullptr;
+PFN_Vision o_Vision = nullptr;
+uint32_t g_stepFrom = 0, g_stepTo = 0;    // session ticks, 0/0 = off
+FILE*    g_stepFile = nullptr;
+uint32_t IdOf(uint8_t* el);
+bool StepWindow() { return g_stepFile && g_aiTick >= g_stepFrom && g_aiTick <= g_stepTo; }
+uint32_t g_stepWatch = 0;                 // steplog: this element's path follower ([el+0x130]) +0x90 / +0x7C before and after its step
+uint32_t g_foPtr = 0, g_foVt = 0;          // steplog: the last follower read (its address, its first dword)
+bool Follower(uint8_t* el, uint16_t& f90, uint32_t& f7c, float seg[4]) {
+    __try {
+        const uint8_t* fo = *reinterpret_cast<uint8_t* const*>(el + 0x130);
+        g_foPtr = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(fo));
+        if (!fo) return false;
+        g_foVt = *reinterpret_cast<const uint32_t*>(fo);
+        f90 = *reinterpret_cast<const uint16_t*>(fo + 0x90);
+        f7c = *reinterpret_cast<const uint32_t*>(fo + 0x7C);
+        const uint8_t* s = reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(f7c));
+        if (s) { std::memcpy(seg, s + 0x18, 8); std::memcpy(seg + 2, s + 0x20, 8); }
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+    return true;
+}
+void __fastcall Hook_NpcStep(uint8_t* npc, void* edx) {
+    const bool w = StepWindow();
+    const uint32_t id = w ? IdOf(npc) : 0;
+    uint16_t a90 = 0; uint32_t a7c = 0; float as[4] = {};
+    const bool watch = w && g_stepWatch && id == g_stepWatch && Follower(npc, a90, a7c, as);
+    if (w) std::fprintf(g_stepFile, "%u S el%u\n", g_aiTick, id);
+    o_NpcStep(npc, edx);
+    if (watch) {
+        uint16_t b90 = 0; uint32_t b7c = 0; float bs[4] = {};
+        Follower(npc, b90, b7c, bs);
+        std::fprintf(g_stepFile, "%u F el%u f90 %u->%u seg %.1f,%.1f-%.1f,%.1f -> %.1f,%.1f-%.1f,%.1f (thread state %u)\n", g_aiTick, id, a90, b90,
+                     as[0], as[1], as[2], as[3], bs[0], bs[1], bs[2], bs[3], static_cast<unsigned>(*reinterpret_cast<const volatile uint8_t*>(0x006C0D40)));
+    }
+}
+void __fastcall Hook_Vision(uint8_t* vis, void* edx, uint8_t* out, uint32_t a2, uint32_t count, uint8_t* el) {
+    o_Vision(vis, edx, out, a2, count, el);
+    if (!StepWindow()) return;
+    uint32_t o[3] = {};
+    uint32_t nodes[4][4] = {};
+    int nn = 0;
+    __try {
+        std::memcpy(o, out, sizeof(o));
+        // the out list's nodes (next, prev, 16 bytes of data): the formation slots
+        const uint8_t* head = reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(o[1]));
+        const uint8_t* n = head ? *reinterpret_cast<const uint8_t* const*>(head) : nullptr;
+        while (n && n != head && nn < 4) { std::memcpy(nodes[nn++], n + 8, 16); n = *reinterpret_cast<const uint8_t* const*>(n); }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    std::fprintf(g_stepFile, "%u V el%u count=%u size=%u", g_aiTick, IdOf(el), count & 0xFFFF, o[2]);
+    for (int k = 0; k < nn; ++k) std::fprintf(g_stepFile, " [%08X %08X %08X %08X]", nodes[k][0], nodes[k][1], nodes[k][2], nodes[k][3]);
+    std::fputc('\n', g_stepFile);
+}
+// the member's position for the formation check (0x004165E0: thiscall(ai, out, member, flag), ret 0xC)
+constexpr uintptr_t kAddrMemberPos = 0x004165E0;
+const uint8_t kPrologMemberPos[] = { 0x8A, 0x44, 0x24, 0x0C, 0x83, 0xEC, 0x20, 0x84, 0xC0, 0x56 };
+using PFN_MemberPos = uint8_t*(__fastcall*)(uint8_t* ai, void* edx, uint8_t* out, uint8_t* member, uint32_t flag);
+PFN_MemberPos o_MemberPos = nullptr;
+uint8_t* __fastcall Hook_MemberPos(uint8_t* ai, void* edx, uint8_t* out, uint8_t* member, uint32_t flag) {
+    uint8_t* r = o_MemberPos(ai, edx, out, member, flag);
+    if (StepWindow()) {
+        uint32_t v[4] = {};
+        __try { std::memcpy(v, out, sizeof(v)); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+        std::fprintf(g_stepFile, "%u M el%u flag=%u [%08X %08X %08X %08X]\n", g_aiTick, IdOf(member), flag & 0xFF, v[0], v[1], v[2], v[3]);
+    }
+    return r;
+}
+
 // the AI's program counter as an offset in its program ([[[ai+0x34]+4] + [ai+0x30]*4] = program, base [program+0x74];
 // 0x004153E1..0x004153F8), its owner's id; false on a fault
 bool AiState(uint8_t* ai, uint32_t& off, uint32_t& owner, uint16_t& budget) {
@@ -706,17 +781,36 @@ void SessionPoll() {
                                                   "<tick> <ctx> <element> <pc before>-><pc after> (offsets in the program) b<budget> arg ret <caller>\n",
                                        static_cast<int>(g_aiLogTicks));
         }
+        if (g_stepTo > 0 && o_NpcStep && !g_stepFile) {
+            char path[MAX_PATH];
+            std::snprintf(path, sizeof(path), "%scoop_%s_%s_step.txt", Hash::OutDir(), g_sName, g_sTag);
+            g_stepFile = std::fopen(path, "w");
+            if (g_stepFile) std::fprintf(g_stepFile, "# NPC tick steps (S) and AI vision queries (V, count = its out list's size) in session ticks %u..%u\n", g_stepFrom, g_stepTo);
+        }
         Logger::Info("Coop: contest - session '%s' tag %s: sprite fix %s, titbits fix %s, census %s.", g_sName, g_sTag, g_fixSprite ? "on" : "off",
                      g_fixTitbits ? "on" : "off", g_census ? "on" : "off");
     } else if (!on && g_sessOn) {
         g_sessOn = false;
         if (g_census) CensusWrite();
         if (g_aiFile) { std::fclose(g_aiFile); g_aiFile = nullptr; }
+        if (g_stepFile) { std::fclose(g_stepFile); g_stepFile = nullptr; }
         char d[400];
         Describe(d, sizeof(d));
         Logger::Info("Coop: contest - session '%s' tag %s ends: %s", g_sName, g_sTag, d);
     }
     if (on) g_aiTick = st + 1;   // the attempt about to run (coop_hash counts it at its stage 400, after this one)
+    if (on && g_stepWatch && StepWindow()) {
+        // steplog: the watched element's path follower at the stage (before the command phase), and the path thread
+        uint8_t* E = Engine();
+        const int n = E ? CollectElements(E) : -1;
+        for (int i = 0; i < n; ++i) {
+            if (IdOf(g_el[i]) != g_stepWatch) continue;
+            uint16_t f90 = 0; uint32_t f7c = 0; float sg[4] = {};
+            if (Follower(g_el[i], f90, f7c, sg))
+                std::fprintf(g_stepFile, "%u P el%u fo=%08X vt=%08X f7c=%08X f90=%u seg %.1f,%.1f-%.1f,%.1f thread %u\n", g_aiTick, g_stepWatch, g_foPtr, g_foVt, f7c, f90, sg[0], sg[1], sg[2], sg[3],
+                             static_cast<unsigned>(*reinterpret_cast<const volatile uint8_t*>(0x006C0D40)));
+        }
+    }
     if (on && g_trapAt >= 0 && st >= static_cast<uint32_t>(g_trapAt)) {
         g_trapAt = -1;
         InterlockedExchange(&g_trapReq, 1);
@@ -829,6 +923,12 @@ void ParseEnv(const char* v) {
         else if (!std::strcmp(t, "fault=surface")) g_faultSurface = true;
         else if (!std::strncmp(t, "recrestore=", 11)) g_recRestore = t[11] != '0';
         else if (!std::strncmp(t, "ailog=", 6)) g_aiLogTicks = std::atoi(t + 6);
+        else if (!std::strncmp(t, "steplog=", 8)) {
+            const char* dash = std::strchr(t + 8, '-');
+            g_stepFrom = static_cast<uint32_t>(std::atoi(t + 8));
+            g_stepTo = dash ? static_cast<uint32_t>(std::atoi(dash + 1)) : g_stepFrom;
+        }
+        else if (!std::strncmp(t, "stepwatch=", 10)) g_stepWatch = static_cast<uint32_t>(std::atoi(t + 10));
         else if (!std::strncmp(t, "trapai=", 7)) {
             const char* at = std::strchr(t + 7, '@');
             const size_t len = at ? static_cast<size_t>(at - (t + 7)) : std::strlen(t + 7);
@@ -905,6 +1005,13 @@ bool Install() {
         if (n > 0 && n < sizeof(v)) ParseEnv(v);
         if (g_aiLogTicks > 0 && !HookGame(kAddrInterp, kPrologInterp, sizeof(kPrologInterp), reinterpret_cast<void*>(&Hook_Interp),
                                           reinterpret_cast<void**>(&o_Interp), "AI interpreter (test: ailog)", "coop_contest")) g_aiLogTicks = 0;
+        if (g_stepTo > 0 && (!HookGame(kAddrNpcStep, kPrologNpcStep, sizeof(kPrologNpcStep), reinterpret_cast<void*>(&Hook_NpcStep),
+                                       reinterpret_cast<void**>(&o_NpcStep), "NPC tick step (test: steplog)", "coop_contest") ||
+                             !HookGame(kAddrVision, kPrologVision, sizeof(kPrologVision), reinterpret_cast<void*>(&Hook_Vision),
+                                       reinterpret_cast<void**>(&o_Vision), "AI vision query (test: steplog)", "coop_contest") ||
+                             !HookGame(kAddrMemberPos, kPrologMemberPos, sizeof(kPrologMemberPos), reinterpret_cast<void*>(&Hook_MemberPos),
+                                       reinterpret_cast<void**>(&o_MemberPos), "AI member position (test: steplog)", "coop_contest"))) g_stepTo = 0;
+        // (the sequence element's constructors: coop_det's since WP-INT-1 - one address, one hook)
     }
     Tick::AddStage(kStage, "contest: the simulation's sprite / titbit bytes in (before), their snapshot (after)", &StageBefore, &StageAfter);
     Tick::AddPass(kPassPriority, "contest: co contest ai", &Pass);

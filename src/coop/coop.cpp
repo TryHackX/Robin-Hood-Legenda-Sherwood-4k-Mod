@@ -16,6 +16,7 @@
 #include "../config.h"
 #include "../logger.h"
 #include "../test_harness.h"
+#include "../widescreen_patch.h"
 
 #include <windows.h>
 #include <MinHook.h>
@@ -36,6 +37,7 @@ namespace {
     Settings g_cfg{};
     bool  g_enabled = false;
     bool  g_early = false;
+    bool  g_localBandTest = false;      // test: SHERWOODFIX_COOP_LOCALBAND=1 - the band as before WP-INT-1 (the control run)
     DWORD g_mainThread = 0;
     std::atomic<int>   g_ctx{ static_cast<int>(Ctx::Live) };
     std::atomic<int>   g_ctxPlayer{ -1 };
@@ -126,6 +128,12 @@ namespace {
                 if (ms >= 1 && ms <= 1000) c.tickMs = static_cast<unsigned>(ms);
                 else Logger::Warn("Coop: SHERWOODFIX_TICKMS=%s ignored (1..1000 ms).", v);
             }
+            // WP-INT-1 (test, the control run): the camera limits keep the LOCAL HUD band in the simulation's
+            // contexts as before WP-INT-1 (widescreen_patch SetCoopSimBand not called)
+            if (Env("SHERWOODFIX_COOP_LOCALBAND", v, sizeof(v)) && v[0] == '1') {
+                g_localBandTest = true;
+                Logger::Warn("Coop: TEST MODE - the camera limits use the local HUD band in the simulation too (SHERWOODFIX_COOP_LOCALBAND=1).");
+            }
         }
         if (c.port <= 0 || c.port > 65535) c.port = 28100;
         if (c.maxPlayers < 2) c.maxPlayers = 2;
@@ -173,12 +181,16 @@ namespace {
         const uintptr_t tr = reinterpret_cast<uintptr_t>(*reinterpret_cast<void* const volatile*>(kAddrTranslator));
         char pipe[320] = "pipeline=off";
         if (g_enabled) Tick::Describe(pipe, sizeof(pipe));
+        // WP-INT-1: the session's ticks - the level tick of the command stage (coop_cmd) and the epoch's (coop_session)
+        uint32_t epoch = 0, etick = 0;
+        const bool inEpoch = g_enabled && Session::EpochTick(epoch, etick);
+        const uint32_t ltick = g_enabled ? Cmd::LevelTick() : 0;
         std::snprintf(out, size,
-                      "ok coop=build enabled=%d by=%s role=%s ctx=%s player=%d engine=%d tick=%u cam=%.3f,%.3f zoom=%.4f "
-                      "viewport=%.0fx%.0f map=%.0fx%.0f state=%d tr=%08X e68=%08X live=%08X hooks=%d tickMs=%u %s",
+                      "ok coop=build enabled=%d by=%s role=%s ctx=%s player=%d engine=%d tick=%u level=%u epoch=%u etick=%s%u cam=%.3f,%.3f "
+                      "zoom=%.4f viewport=%.0fx%.0f map=%.0fx%.0f state=%d tr=%08X e68=%08X live=%08X hooks=%d tickMs=%u %s",
                       g_enabled ? 1 : 0, g_cfg.enabledBy, g_cfg.host ? "host" : "join", CtxName(Context()), ContextPlayer(),
-                      engine ? 1 : 0, tick, cam[0], cam[1], zoom, view[0], view[1], map[0], map[1], state,
-                      static_cast<unsigned>(tr), static_cast<unsigned>(e68),
+                      engine ? 1 : 0, tick, ltick, static_cast<unsigned>(epoch), inEpoch ? "" : "-", etick, cam[0], cam[1], zoom,
+                      view[0], view[1], map[0], map[1], state, static_cast<unsigned>(tr), static_cast<unsigned>(e68),
                       static_cast<unsigned>(reinterpret_cast<uintptr_t>(LiveTranslator())), g_hooks.load(), TickMs(), pipe);
     }
 }
@@ -209,11 +221,12 @@ void EarlyInit() {
 void Install() {
     if (!g_enabled) return;          // co-op off: no co-op hook at all
     // The order of installation (§3.8). First the tick pipeline and the pulse (coop_tick): every module's work at
-    // the tick and in the message pump hangs on those two hooks. Then, as the packages bring them, each module's
-    // Install(): det, hash (WP-10b) - cmd, test (WP-10a) - view (WP-11b) - cam (WP-11c) - trap (WP-11a) - barrier
-    // (WP-12) - sync, saveroot (WP-13) - lockstep, session (WP-21a/b) - valid (WP-21c) - lock (WP-32) - modal (WP-40)
-    // - flow (WP-41) - camp (WP-60) - ui (WP-50). A module registers its stages, pulse functions, the facade's points
-    // it owns and its "co" verbs from there.
+    // the tick and in the message pump hangs on those two hooks. Then each module's Install() in the order below: the
+    // modules that see "co rec / play / stop" or own a stage 400 part come BEFORE cmd (its verbs and its stage 400
+    // part run after theirs) - det, hash, trap, view, cam, barrier, contest, saveroot, sync, then cmd (with coop_test),
+    // then session (lockstep, network; coop_valid is its library). Still to come: lock (WP-32), modal (WP-40), flow
+    // (WP-41), camp (WP-60), ui (WP-50) - each puts its line where its stages and verbs need it. A module registers its
+    // stages, pulse functions, the facade's points it owns and its "co" verbs from there.
     if (!Tick::Install()) {
         g_enabled = false;
         Logger::Error("Coop: the tick pipeline could not be installed - co-op OFF for this run (the game as without it).");
@@ -269,6 +282,12 @@ void OnDialog(void* dlg, bool entering) {
     if (g_enabled && g_ptDialog) g_ptDialog(dlg, entering);
 }
 
+// WP-INT-1 (§4.1 item 39, R22): a dialog's backdrop render goes to the OnDialog owner as a dialog of its own - opened
+// in a simulation phase it runs in Live with every observer's part of the phase put aside, as the loop after it does
+void OnBackdrop(bool entering) {
+    if (g_enabled && g_ptDialog) g_ptDialog(kBackdropDialog, entering);
+}
+
 void DrawOverlay(uint8_t* dst, long pitch, bool dst8888, int w, int h) {
     if (g_enabled && g_ptOverlay) g_ptOverlay(dst, pitch, dst8888, w, h);
 }
@@ -304,11 +323,14 @@ ContextScope::ContextScope(Ctx c, int player)
     : prevCtx_(g_ctx.load(std::memory_order_relaxed)), prevPlayer_(g_ctxPlayer.load(std::memory_order_relaxed)) {
     g_ctx.store(static_cast<int>(c), std::memory_order_relaxed);
     g_ctxPlayer.store(c == Ctx::Command ? player : -1, std::memory_order_relaxed);
+    // WP-INT-1: the camera limits of widescreen_patch use the canonical HUD band in the simulation's contexts
+    if (!g_localBandTest) WidescreenPatch::SetCoopSimBand(c != Ctx::Live);
 }
 
 ContextScope::~ContextScope() {
     g_ctx.store(prevCtx_, std::memory_order_relaxed);
     g_ctxPlayer.store(prevPlayer_, std::memory_order_relaxed);
+    if (!g_localBandTest) WidescreenPatch::SetCoopSimBand(static_cast<Ctx>(prevCtx_) != Ctx::Live);
 }
 
 void SetLiveTranslator(void* live) { g_liveTranslator.store(live, std::memory_order_release); }

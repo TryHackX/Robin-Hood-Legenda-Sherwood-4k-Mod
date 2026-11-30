@@ -56,6 +56,10 @@ namespace Coop {
     void OnScreenToWorld(float* out);   // view_zoom.cpp: after ScreenToWorld 0x004DEE70 (out = the world point)
     uint32_t OnSwingRecognised(uint32_t result);    // ui_scale.cpp: after the swing recognition 0x00547600 (plan B, §3.3)
     void OnDialog(void* dlg, bool entering);        // ui_scale.cpp: around the game's dialog loop 0x0053C390
+    // timing.cpp: around a dialog's backdrop render (RenderFrame(0, 0) returning to 0x0053B6D2) - the window draws it
+    // BEFORE its loop, so a window opened in a simulation phase drew its first frame in that phase (docs\COOP_PLAN.md
+    // §4.1 item 39, R22); routed to the owner of OnDialog with the marker kBackdropDialog (WP-INT-1)
+    void OnBackdrop(bool entering);
     // the presenter (ddm_present.cpp), after the frame went into its picture and before the F10 panel: the co-op
     // overlay. dst is RGB565 or XRGB8888 (dst8888); in the Direct3D 11 path it is the mapped texture - write only
     // (reading write-combined memory costs tens of ms per frame)
@@ -115,6 +119,8 @@ namespace Coop {
     bool ClaimScreenToWorld(void (*fn)(float* out), const char* owner);                  // coop_cmd (WP-10a)
     bool ClaimSwingRecognised(uint32_t (*fn)(uint32_t result), const char* owner);       // coop_cmd (plan B only)
     bool ClaimDialog(void (*fn)(void* dlg, bool entering), const char* owner);           // coop_cmd (WP-10a); observers: AddDialogObserver
+    // OnBackdrop (WP-INT-1) reaches the OnDialog owner with this dlg: a dialog's backdrop render, before its loop
+    inline void* const kBackdropDialog = reinterpret_cast<void*>(static_cast<uintptr_t>(1));
     bool ClaimBackgroundRun(bool (*fn)(), const char* owner);                            // coop_modal (WP-40)
     bool ClaimOverlay(void (*fn)(uint8_t* dst, long pitch, bool dst8888, int w, int h), const char* owner);  // coop_ui (WP-50)
 
@@ -144,6 +150,7 @@ namespace Coop {
     inline void OnScreenToWorld(float*) {}
     inline uint32_t OnSwingRecognised(uint32_t result) { return result; }
     inline void OnDialog(void*, bool) {}
+    inline void OnBackdrop(bool) {}
     inline void DrawOverlay(uint8_t*, long, bool, int, int) {}
     inline void Command(const char*, char* out, size_t outSize) {
         std::snprintf(out, outSize, "err co-op is not in this build (CMake option SHERWOODFIX_COOP=OFF)");

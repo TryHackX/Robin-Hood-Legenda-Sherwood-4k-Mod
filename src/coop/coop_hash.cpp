@@ -167,6 +167,9 @@ constexpr uintptr_t kAddrAiBegin = 0x006C06D4, kAddrAiEnd = 0x006C06D8;
 constexpr int kRawElementBytes = 0x1000, kRawBrainBytes = 0x400;
 uint32_t g_rawIds[8] = {};
 volatile int g_rawCount = 0;
+uint32_t g_dataDumpTicks[4] = {};          // test: SHERWOODFIX_COOP_DATADUMP=T[,T..] (WP-INT-1)
+int      g_dataDumpCount = 0;
+constexpr uintptr_t kDataBeginDump = 0x006A6000, kDataEndDump = 0x006C35F8;   // Game.exe .data
 FILE*    g_rawFile = nullptr;
 
 // copy n bytes of game memory (0 where it cannot be read)
@@ -257,6 +260,7 @@ FILE*    g_deepFile = nullptr;             // WP-12: coop_<s>_<tag>_deep.txt (co
 uint32_t g_deepEvery = 0;
 uint32_t g_deepLines = 0;
 uint32_t g_deepCensusTick = 0xFFFFFFFFu;  // test: SHERWOODFIX_COOP_DEEPCENSUS=T - the census of session tick T
+bool     g_keepSeed = false;               // test: SHERWOODFIX_COOP_KEEPSEED=1 - a test session does not reseed (WP-INT-1)
 uint32_t g_tick0 = 0;                  // the level tick of the session's tick 0
 uint8_t* g_game = nullptr;             // the session's RHGame
 volatile uint32_t g_curTick = 0;       // the session tick of the attempt in progress
@@ -360,8 +364,10 @@ void StartSession(uint32_t T, uint8_t* E, uint8_t* game) {
         g_pathWaits0 = g_lastPathWaits = s.pathWaits;
         g_mode = S_ON;
     }
-    // the session's seed: the shared generator's state at tick 0 (coop_test wrote its kSeed at the stage before)
-    Det::SetSessionSeed(Det::SessionSeed());
+    // the session's seed: the shared generator's state at tick 0 (coop_test wrote its kSeed at the stage before);
+    // WP-INT-1 (test): SHERWOODFIX_COOP_KEEPSEED=1 keeps the state the epoch began with (a SYNC's seed) - a recording
+    // inside a lockstep epoch then plays the very game the session plays without one
+    if (!g_keepSeed) Det::SetSessionSeed(Det::SessionSeed());
     Det::SetRandSink(&OnRand, g_randLocal);
     uint32_t engineTick = 0;
     std::memcpy(&engineTick, E + 0x4A94, 4);
@@ -494,6 +500,17 @@ void StageHash(Tick::Info& t) {
             WriteDump(g_dumpFile, g_curTick, n);
             ++g_dumps;
         }
+        // WP-INT-1 (test): SHERWOODFIX_COOP_DATADUMP=T[,T..] - Game.exe's .data after session tick T, raw, into
+        // coop_<s>_<tag>_data<T>.bin (state outside the serialized world: two processes compared byte by byte)
+        for (int k = 0; k < g_dataDumpCount; ++k) {
+            if (g_dataDumpTicks[k] != g_curTick) continue;
+            char leaf[96];
+            std::snprintf(leaf, sizeof(leaf), "coop_%s_%s_data%u.bin", g_name, g_tag, g_curTick);
+            if (FILE* f = OpenOut(leaf, "wb")) {
+                std::fwrite(reinterpret_cast<const void*>(kDataBeginDump), 1, kDataEndDump - kDataBeginDump, f);
+                std::fclose(f);
+            }
+        }
         if (g_rawCount > 0 && n > 0) {
             if (!g_rawFile) {
                 char leaf[96];
@@ -611,14 +628,17 @@ bool IsMaskedSite(uint32_t ret) {
 // tick 400, N4 tick 200: these bytes differ between processes, nothing else does): a 16-byte struct {Vec2, pointer, ..}
 // written whole at 0x0048B939 (element +0x4DC: the pointer +0x4E4, set by 0x0048D0DE / 0x0048FC94), 0x0056DF81,
 // 0x0040F1A3 and 0x004B761B; a human's +0x1D8 (the 28-byte block +0x1D0 at 0x00479FD7; the light hash has always skipped
-// it); sequence elements: +0x3C (0x0058504B), +0x94 / +0x8C / +0x90 / +0x74 (0x00589945, 0x0058997C, 0x005899B3,
-// 0x00589A1E), 0x0058507C, the two pointers of the 12-byte block at 0x00586B3F; the padding of an AI record
+// it); sequence elements: +0x3C (0x0058504B), +0x94 / +0x8C (0x00589945, 0x0058997C; +0x90 / +0x74 until WP-INT-1),
+// 0x0058507C, the two pointers of the 12-byte block at 0x00586B3F; the padding of an AI record
 // (0x00415008, a list at +0x34C of 0x004148B0's object: bytes 6..7). Their targets are not compared (a pointer -> id
 // translation: [N]).
 struct SiteCut { uint32_t ret; uint32_t a, b; };
 constexpr SiteCut kSiteCuts[] = {
     { 0x0048B93E, 8, 12 }, { 0x0056DF86, 8, 12 }, { 0x0040F1A8, 8, 12 }, { 0x004B7620, 8, 12 }, { 0x00479FDC, 8, 12 },
-    { 0x00585050, 0, 4 },  { 0x0058994A, 0, 4 },  { 0x00589981, 0, 4 },  { 0x005899B8, 0, 2 },  { 0x00589A23, 0, 2 },
+    { 0x00585050, 0, 4 },  { 0x0058994A, 0, 4 },  { 0x00589981, 0, 4 },
+    // (WP-INT-1: +0x90 / +0x74 of the sequence elements, 0x005899B8 / 0x00589A23, are no longer cut - they were not
+    // pointers but u16 fields nine of the ten constructors never set, and the AI reads +0x90 (0x004165E0); coop_det
+    // makes both 0 before every constructor, so the core sees them again)
     { 0x00585081, 0, 4 },  { 0x00586B44, 0, 12 }, { 0x0041500D, 6, 8 },   // 0x00586B3F: three pointers (WP-12b: +0 too)
     // WP-12b: the NPC block +0x654 (0x90 B, 0x0048B8E3) holds the POINTER +0x6BC (the object 0x004C3A10 writes as an id
     // right after it, 0x0048B929): its bytes +0x68..+0x6B differed between two processes whose heaps differ (5 ms ticks)
@@ -633,6 +653,14 @@ constexpr SiteCut kSiteCuts[] = {
     // ... and the u16 +0x02 of a path request (0x0055B089, RHPathFinder's queue: +0x00 its kind, then +0x04, +0x10 ...):
     // no access to it in Game.exe's path code, different between two processes with every other byte equal
     { 0x0055B08E, 0, 2 },
+    // WP-INT-1 (docs\coop\WP-22.md §5 item 1, level HE): the u16 +0x0E of the same 16-byte {Vec2, pointer, ..} block
+    // written whole at 0x0056DF81 (its +0x08 is cut above) - heap garbage in some elements ("le" / 0x001A between two
+    // processes: el109, el160, el161), as +0x0E of 0x0048B939's block
+    { 0x0056DF86, 14, 16 },
+    // ... and the byte [obj+0x38] of class 0x00678B54's objects (constructor 0x00520AE0), serialized at 0x0052185F and,
+    // for the sub-objects, at 0x00521AB0: 0x30 against 0xC0 / 0xB0 between two processes in HE (el161, el165) with
+    // every other byte equal and the light hash equal in every tick - uninitialised in the objects of that path
+    { 0x00521864, 0, 1 }, { 0x00521AB5, 0, 1 },
 };
 void Append(char* out, size_t size, size_t& pos, const char* fmt, ...);
 const uint8_t kPrologRaw[] = { 0x56, 0x8B, 0xF1, 0x57, 0x8B, 0x06 };
@@ -1821,6 +1849,24 @@ bool Install() {
         if (n > 0 && n < sizeof(v)) {
             g_deepCensusTick = static_cast<uint32_t>(std::strtoul(v, nullptr, 10));
             Logger::Warn("Coop: hash - TEST MODE: the census of the full hash of session tick %u (environment).", g_deepCensusTick);
+        }
+        n = GetEnvironmentVariableA("SHERWOODFIX_COOP_DATADUMP", v, sizeof(v));
+        if (n > 0 && n < sizeof(v)) {
+            const char* p = v;
+            while (*p && g_dataDumpCount < 4) {
+                char* end = nullptr;
+                const unsigned long t = std::strtoul(p, &end, 10);
+                if (end == p) break;
+                g_dataDumpTicks[g_dataDumpCount++] = static_cast<uint32_t>(t);
+                p = end;
+                while (*p == ',' || *p == ' ') ++p;
+            }
+            Logger::Warn("Coop: hash - TEST MODE: Game.exe's .data dumped after %d session tick(s) (SHERWOODFIX_COOP_DATADUMP).", g_dataDumpCount);
+        }
+        n = GetEnvironmentVariableA("SHERWOODFIX_COOP_KEEPSEED", v, sizeof(v));
+        if (n > 0 && n < sizeof(v) && v[0] == '1') {
+            g_keepSeed = true;
+            Logger::Warn("Coop: hash - TEST MODE: a test session keeps the shared generator's state at its tick 0 (the epoch's seed; SHERWOODFIX_COOP_KEEPSEED=1).");
         }
         n = GetEnvironmentVariableA("SHERWOODFIX_COOP_AIPC", v, sizeof(v));
         if (n > 0 && n < sizeof(v) && !_stricmp(v, "raw")) {

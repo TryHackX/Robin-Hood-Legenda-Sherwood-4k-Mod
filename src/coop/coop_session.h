@@ -93,10 +93,12 @@ namespace Coop::Session {
     int  LocalPlayer();                             // this machine's player: 0 alone and at the host, a client's number
                                                     // from AUTH_OK (Cmd::LocalPlayer)
     // The network session ends now: BYE, the queue flushed (200 ms), the network thread stopped; the epoch ends. Game
-    // thread only, never from DllMain (docs\COOP_PLAN.md §3.6). "co leave" asks for it; the game's exit has no point
-    // of its own yet (the process ends through watchdog's ExitProcess hook - the system closes the sockets, the other
-    // side sees the link lost): one call from there is WP-INT.
+    // thread only, never from DllMain (docs\COOP_PLAN.md §3.6). "co leave" asks for it; the game's exit calls it from
+    // watchdog's ExitProcess hook (WP-21c, a WP-INT line) - the other side sees BYE(Leaving), not a lost link.
     void Shutdown(const char* why);
+
+    // WP-INT-1 ("co stat"): the running epoch's number and its next tick; false outside an epoch
+    bool EpochTick(uint32_t& epoch, uint32_t& next);
 
     // WP-21c: coop_cmd's command stage refused a command at its execution (Valid::OnExecute -> Refuse: a protocol error of
     // its sender). The host drops that client in the next pulse; a client leaves a host that sent it. Game thread.

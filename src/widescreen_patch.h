@@ -13,4 +13,11 @@ namespace WidescreenPatch {
 
     // the game's text routine (0x005E23D0) is hooked here (the resolution labels; KeyDialog's row labels go through it)
     bool TextHookInstalled();
+
+#if SHERWOODFIX_COOP
+    // Co-op (docs\coop\WP-INT-1.md §3; the build ON only): while a simulation phase runs (Coop::Context() != Live) the
+    // camera limits use the canonical band of the game, 80 px - the session camera is clamped alike on every machine,
+    // whatever its UIScale and FullHeightView. Called by Coop::ContextScope at every change of the context.
+    void SetCoopSimBand(bool sim);
+#endif
 }

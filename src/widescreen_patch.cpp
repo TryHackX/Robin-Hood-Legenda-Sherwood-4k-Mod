@@ -48,6 +48,14 @@ namespace {
     // hedge - "the bottom of the screen is cut off", YouTuber's video 2026-11-18). The six camera limits
     // of the engine read this value (fsub [g_cameraStrip], see PatchFullHeightView).
     float g_cameraStrip = 0.0f;
+#if SHERWOODFIX_COOP
+    // co-op (SetCoopSimBand): a simulation phase runs - the six camera limits and EnforceSafeCameraBounds use the game's
+    // own band (80 px, the constant 0x00677598 those limits read without the full-height view); g_localStrip is the
+    // local value OnGameTick computes, put back when the phase ends
+    constexpr float kCoopSimBand = 80.0f;
+    bool  g_coopSim = false;
+    float g_localStrip = 0.0f;
+#endif
 
     // Safely clamp camera coordinates to [0.0f, max(0.0f, mapSize - viewportSize / zoom)]
     // Prevents negative camera coordinates when playing in 1080p/1440p/4K on smaller maps (e.g. Sherwood Hideout).
@@ -77,7 +85,10 @@ namespace {
         if (mapH > 0.0f && viewportH > 0.0f) {
             // Game HUD bottom bar occupies 80px in logical space (0x00677598 = 80.0f); with the
             // full-height view the hedge's own rows (g_cameraStrip): the level's bottom may come above it
-            const float hudStrip = SherwoodConfig::Get().fullHeightView ? g_cameraStrip : 80.0f;
+            float hudStrip = SherwoodConfig::Get().fullHeightView ? g_cameraStrip : 80.0f;
+#if SHERWOODFIX_COOP
+            if (g_coopSim) hudStrip = kCoopSimBand;   // co-op: the canonical band in a simulation phase
+#endif
             const float effViewH = std::max(0.0f, viewportH - hudStrip) / zoom;
             const float maxCamY = std::max(0.0f, mapH - effViewH);
             pos[1] = std::clamp(pos[1], 0.0f, maxCamY);
@@ -621,8 +632,26 @@ namespace {
 // level at 2.0, and never stay at a zoom whose view is larger than the level. Zooming out with
 // the game's own keys still works where the level is large enough.
 float CameraStrip() {
+#if SHERWOODFIX_COOP
+    return g_coopSim ? g_localStrip : g_cameraStrip;   // the local band (the drawing's, view_zoom's), never the canonical one
+#else
     return g_cameraStrip;
+#endif
 }
+
+#if SHERWOODFIX_COOP
+void SetCoopSimBand(bool sim) {
+    // main thread only (the contexts change there); the patched camera limits read g_cameraStrip directly
+    if (sim == g_coopSim) return;
+    if (sim) {
+        g_localStrip = g_cameraStrip;
+        g_cameraStrip = kCoopSimBand;
+    } else {
+        g_cameraStrip = g_localStrip;
+    }
+    g_coopSim = sim;
+}
+#endif
 
 bool TextHookInstalled() {
     return g_OrigGetLocalizedString != nullptr;
@@ -631,7 +660,12 @@ bool TextHookInstalled() {
 void OnGameTick(unsigned char* engine) {
     const auto& cfg = SherwoodConfig::Get();
     // the hedge's rows at the interface's scale now (F10 may switch it)
+#if SHERWOODFIX_COOP
+    g_localStrip = cfg.fullHeightView ? 80.0f * static_cast<float>(UiScale::Factor()) : 0.0f;
+    if (!g_coopSim) g_cameraStrip = g_localStrip;   // in a simulation phase the canonical band stays (SetCoopSimBand)
+#else
     g_cameraStrip = cfg.fullHeightView ? 80.0f * static_cast<float>(UiScale::Factor()) : 0.0f;
+#endif
     if (!engine || !cfg.hdView || ViewZoom::HandlesZoom()) {
         return;     // with the smooth zoom, view_zoom.cpp starts the levels at 2.0
     }

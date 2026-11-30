@@ -309,7 +309,9 @@ enum : uint8_t {
     T_SYNC_BEGIN = 0x37,   // WP-22: host -> client: a SYNC begins - the file (FILE_* kind kFileSave) follows
 };
 // WP-22: protocol 3 - the SYNC with the host's save file (docs\COOP_PLAN.md §3.5, appendix B). HELLO / WELCOME as in 2.
-inline constexpr uint16_t kSessionProto = 3;
+// WP-INT-1: protocol 4 - HELLO's layout as in 2 / 3, but the HUD band (+116) is no hard condition and out of the identity
+// digest: the simulation's camera limits use the canonical band on every machine (widescreen_patch SetCoopSimBand)
+inline constexpr uint16_t kSessionProto = 4;
 // the file of a SYNC: FILE_* kind 1, host -> client, a save of the game ("GSHR", version 0x30), at most 8 MB; tag0 = the
 // SYNC's id, tag1 = the level id of the header (+8)
 inline constexpr uint8_t  kFileSave = 0x01;
@@ -360,7 +362,8 @@ inline constexpr int    kGroups = 11;                 // the data manifest's gro
 //   +26 u8 InputDelay (not binding) | +27 u8 flags (bit 0: test mode) | +28 name[32] | +60 CPU[48]
 //   +108 u16 Game.exe's PE Characteristics (log; 0x0020 = LARGE_ADDRESS_AWARE) | +110 u16 language (the folder's number)
 //   +112 u8 Renderer | +113 u8 FullHeightView | +114 u8 UIScale (INI) | +115 u8 the interface's factor in force
-//   +116 u16 the HUD band of the camera's clamps in the tick (FullHeightView ? 80 x factor : 80; the hard condition)
+//   +116 u16 the local HUD band of the camera (FullHeightView ? 80 x factor : 80; log only since protocol 4 - the
+//            simulation's camera limits use the canonical 80 on every machine)
 //   +118 u16 internal width | +120 u16 height | +122 u8 HDView | +123 u8 SmoothZoom | +124 u32 profile +0x1C (log)
 //   +128 u8 profile +0x51 | +129 u8 +0x53 | +130 u16 0 | +132 u32 files in the manifest | +136 u64 the manifest's digest
 //   +144 u8 groups (kGroups) | +145 u8 0 | +146 u16 0 | +148 kGroups x u64 the groups' digests | +236 u32 tick ms (log)
@@ -396,7 +399,7 @@ inline uint64_t Fnv64(uint64_t h, const void* data, size_t n) {
 inline constexpr uint64_t kFnv64Init = 14695981039346656037ull;
 
 // The hard part of a HELLO in one number (the host puts its own into WELCOME): protocol, build, Game.exe's code and data,
-// language, the data manifest, Renderer = 1, the HUD band.
+// language, the data manifest, Renderer = 1 (protocol 4: no HUD band - it is canonical in the simulation).
 inline uint64_t IdentityDigest(const uint8_t* hello) {
     uint64_t h = kFnv64Init;
     h = Fnv64(h, hello + H_VERSION, 2);
@@ -404,7 +407,6 @@ inline uint64_t IdentityDigest(const uint8_t* hello) {
     h = Fnv64(h, hello + H_EXE_CODE, 4);
     h = Fnv64(h, hello + H_LANG, 2);
     h = Fnv64(h, hello + H_RENDERER, 1);
-    h = Fnv64(h, hello + H_BAND, 2);
     h = Fnv64(h, hello + H_FILES, 12);
     return h;
 }

@@ -99,7 +99,8 @@
 #                                            menu with one difference each: its Game.exe's LARGE_ADDRESS_AWARE bit (accepted),
 #                                            one code byte (refused), a data file of the language folder one byte longer /
 #                                            a level script with one byte changed (refused), 2560x1440 with UIScale 2 (the HUD
-#                                            band 160 against 80: refused). Every change only in coopmirror\<client>, put back in
+#                                            band 160 against 80: accepted since protocol 4, WP-INT-1 - refused before).
+#                                            Every change only in coopmirror\<client>, put back in
 #                                            finally and checked by its hash. Report tools\out\coop\lab\handshake_<stamp>.txt
 # WP-22 (docs\coop\WP-22.md): -Pair is a SYNC now - only the HOST loads -LoadSlot ("co load <slot> hold", "co go"); the client
 # waits in the main menu and gets the host's file (SYNC_BEGIN + FILE_*), loads it without a click and answers SYNC_READY.
@@ -109,6 +110,10 @@
 #                                            again, arms "co rec <s2>r" and joins (a new player; the host needs
 #                                            SHERWOODFIX_COOP_MAXPLAYERS=3 in -HostEnv while the lost place waits 120 s)
 #   -Pair ... [-ExpectDivergence]            a divergence is the test (co corrupt seed): the last epoch must be clean
+# WP-INT-1 (docs\coop\WP-INT-1.md):
+#   -Pair ... [-CloseDialog]                 a window the level's script opens at tick 0 (SAStart: the mission's start) is
+#                                            closed at each instance by itself after the epoch began (host first): click,
+#                                            Enter, click at the middle of the frame - as G0's probe and WP-22's syncrun did
 #   -Actions may hold "co resync" (the host's SYNC now), "co load SLOT" (the host's level change), "co syncbad" (client)
 # Entering the mission (Enter-FromMenu): after the load the tick counter has to STAND (the pause menu) before
 # "Kontynuuj" is clicked, and to grow after it (WP-00 section 8 item 1: once in ~15 entries the first tick fell
@@ -129,7 +134,7 @@ param(
     [switch]$Pair, [string]$SessionB = '', [string]$LoadSlot = 'Continue', [string]$Password = '', [switch]$BadPassword, [string]$Stalls = '',
     [switch]$KillClient, [string]$HostEnv = '', [string]$ClientEnv = '',
     [string]$Actions = '', [string]$Attack = '', [int]$AttackAt = 300, [string]$CorruptClient = '', [switch]$Handshake, [string]$Cases = '',
-    [switch]$HostRec, [int]$JoinAt = 0, [int]$RestartClientAt = 0, [switch]$ExpectDivergence
+    [switch]$HostRec, [int]$JoinAt = 0, [int]$RestartClientAt = 0, [switch]$ExpectDivergence, [switch]$CloseDialog
 )
 $dumpEveryGiven = $PSBoundParameters.ContainsKey('DumpEvery')
 # -Coop 1: the instances run with co-op on - the probe is not installed (WP-00), -Run records and replays through the
@@ -1691,6 +1696,17 @@ function Invoke-Pair {
             $report.Add("$n H0: $($w.Text)")
             if (-not $w.Ok) { throw "${n}: no H0 (the load gate did not open)" }
         }
+        # WP-INT-1: the F1 Continue point opens the pause menu at the CLIENT too (it loads the host's file by the SYNC):
+        # "Kontynuuj" clicked there until its H0 is taken (its SYNC_READY needs it) - A2.1 with N1 replayed by the host
+        if ($pauseClick -and $JoinAt -le 0) {
+            $sw = [Diagnostics.Stopwatch]::StartNew()
+            while ($sw.Elapsed.TotalSeconds -lt 40) {
+                $cs = Send-Lab $cn 'co sync' 5000
+                if ($cs -match ' h0=1 ') { $report.Add("$cn H0 (after the pause menu): $cs"); break }
+                if ($cs -match 'level=1 ' -and $cs -match 'last load [1-9]') { $report.Add("$cn the pause menu's 'Kontynuuj': $(& $clickPause $cn)") }
+                Start-Sleep -Milliseconds 2000
+            }
+        }
         $epochWaitList = if ($JoinAt -le 0) { @($hn, $cn) } else { @($hn) }
         foreach ($n in $epochWaitList) {
             $w = Wait-Answer $n 'co ls' { param($t) (Get-CoField $t 'in') -eq '1' } 60
@@ -1698,6 +1714,19 @@ function Invoke-Pair {
             if (-not $w.Ok) { throw "${n}: no epoch began" }
         }
         foreach ($n in @($hn, $cn)) { $report.Add("$n co sync: $(Send-Lab $n 'co sync' 5000)") }
+        if ($CloseDialog) {
+            # WP-INT-1: the window the script opened at tick 0 - closed at each instance by itself, the host first
+            Start-Sleep -Seconds 2
+            foreach ($n in @($hn, $cn)) {
+                $st = Send-Lab $n 'stat' 5000
+                $mx = 640; $my = 526
+                if ($st -match 'internal=(\d+)x(\d+)') { $mx = [int]([int]$matches[1] / 2); $my = [int]([int]$matches[2] / 2) + 166 }
+                $r1 = Send-Lab $n "moveto $mx $my"; $r2 = Send-Lab $n 'click'
+                Start-Sleep -Milliseconds 1500; $r3 = Send-Lab $n 'key 0x1C'
+                Start-Sleep -Milliseconds 1000; $r4 = Send-Lab $n "moveto $mx $my"; $r5 = Send-Lab $n 'click'
+                $report.Add("$n the script's window closed at ($mx,$my): $r1; $r2; Enter $r3; $r4; $r5")
+            }
+        }
         $rates = Measure-TickRate @($hn, $cn) 3
         foreach ($n in @($hn, $cn)) {
             $state[$n].Tempo = $rates[$n]; $state[$n].Slow = ($rates[$n] -lt $MinTickRate)
@@ -1916,7 +1945,8 @@ function Invoke-Handshake {
         $w = Wait-Answer $hn 'co net' { param($t) (Get-CoField $t 'state') -eq 'listening' } 20
         if (-not $w.Ok) { throw 'the host does not listen' }
         foreach ($case in $caseList) {
-            $expectWelcome = @('base', 'laa') -contains $case
+            # WP-INT-1 (protocol 4): another HUD band (UIScale 2 at 2560x1440) is welcome - the simulation's band is canonical
+            $expectWelcome = @('base', 'laa', 'band') -contains $case
             $file = switch ($case) { 'laa' { $exe } 'code' { $exe } 'dataSize' { $wav[0].FullName } 'dataContent' { $scb[0].FullName } 'band' { $ini } default { '' } }
             $saved = $null
             try {

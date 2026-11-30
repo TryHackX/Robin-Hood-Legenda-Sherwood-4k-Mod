@@ -1003,8 +1003,9 @@ void ProfileFields(uint32_t& v1C, uint8_t& v51, uint8_t& v53) {
 
 // This machine's HELLO (protocol 2, coop_valid.h): Game.exe by its code and data (not the whole file: a "4GB patch" flips
 // one bit of the PE header - the coordinator, 2026-11-30), the language, the data manifest, the settings that reach the
-// simulation. Hard conditions at the host (HostHello): protocol, build, Game.exe's code, language, manifest, Renderer = 1,
-// the HUD band of the camera's clamps in the tick (FullHeightView x UIScale - until the WP-INT "canonical band").
+// simulation. Hard conditions at the host (HostHello): protocol, build, Game.exe's code, language, manifest, Renderer = 1.
+// The HUD band (FullHeightView x UIScale) only goes to the log since protocol 4 (WP-INT-1: the canonical band in the
+// simulation's contexts, widescreen_patch SetCoopSimBand).
 void BuildIdentityHello() {
     uint8_t* m = g_id.hello;
     std::memset(m, 0, kHelloLen);
@@ -1230,12 +1231,8 @@ void HostHello(int slot, const uint8_t* m, size_t n) {
         SendReject(slot, RJ_SETTINGS, text);
         return;
     }
-    if (Get16(m + H_BAND) != Get16(me + H_BAND)) {
-        std::snprintf(text, sizeof(text), "Inny pas HUD w kamerze (FullHeightView / UIScale): gospodarz %u px (%u / %u), klient %u px (%u / %u) - ustawcie "
-                      "to samo.", Get16(me + H_BAND), me[H_FULLH], me[H_UIFACTOR], Get16(m + H_BAND), m[H_FULLH], m[H_UIFACTOR]);
-        SendReject(slot, RJ_SETTINGS, text);
-        return;
-    }
+    // WP-INT-1 (protocol 4): FullHeightView / UIScale may differ - the simulation's camera limits use the canonical band
+    // (widescreen_patch SetCoopSimBand); the local bands are in the HELLO line of the log
     if (IdentityDigest(m) != g_id.digest) {             // (every hard field compared above; a guard for a field added later)
         std::snprintf(text, sizeof(text), "Inna tozsamosc (%016llX, gospodarz %016llX).", static_cast<unsigned long long>(IdentityDigest(m)),
                       static_cast<unsigned long long>(g_id.digest));
@@ -2914,6 +2911,14 @@ int TickItems(uint32_t levelTick, Cmd::Item* out, int max) {
 }
 
 bool InEpoch() { return g_ls && g_ls->InEpoch(); }
+
+bool EpochTick(uint32_t& epoch, uint32_t& next) {
+    epoch = g_epochNo;
+    next = 0;
+    if (!g_ls || !g_ls->InEpoch()) return false;
+    next = g_ls->NextTick();
+    return true;
+}
 
 int Delay() { return (g_ls && g_ls->InEpoch()) ? g_ls->Delay() : g_d0; }
 

@@ -104,6 +104,7 @@ const char* const kWhereName[W_COUNT] = { "command entry", "tick entry", "before
                                           "after the thread's start 0x005546E0", "PhaseEnter" };
 uint32_t g_waitBy[W_COUNT] = {};
 bool     g_pathStuck = false;          // a wait timed out: no more waiting until the thread is seen idle again
+volatile LONG g_seqZeroed = 0;          // WP-INT-1: sequence elements whose +0x74 / +0x90 were set to 0 (co det seqZeroed=)
 uint32_t g_rectValid = 0;              // path steps whose rectangle from the game was valid (+0x10 != 0)
 uint32_t g_stepOutsideTick = 0;
 uint32_t g_noiseSourcesMax = 0;        // the most sound sources hidden from one noise call
@@ -908,7 +909,7 @@ void Describe(char* out, size_t size) {
                             "shared=c%llu/t%llu/l%llu/p%llu local=sound%llu/render%llu/live%llu otherThreads=%llu srand=%u saveSeeds=%u "
                             "path=steps%u/starts%u/waits%u(cmd%u tick%u before%u after%u start%u api%u)/timeouts%u/avg%.1fus/max%lluus "
                             "rectValid=%u stepOutsideTick=%u zoomTicks=%u zoomByTick=%u noise=%s(phase%u/live%u, sources hidden up to %u) "
-                            "voice=%s(phase%u/live%u) loads=%u liveAfterLoad=%u x87 entries=%u forced=%u last=%04X",
+                            "voice=%s(phase%u/live%u) loads=%u liveAfterLoad=%u seqZeroed=%ld x87 entries=%u forced=%u last=%04X",
                             g_hRand ? 1 : 0, g_hSrand ? 1 : 0, g_hTime ? 1 : 0, g_hStep ? 1 : 0, g_hStart ? 1 : 0, g_hNoise ? 1 : 0,
                             g_hSay ? 1 : 0, g_seed,
                             SharedState(), static_cast<unsigned long long>(s.shared[0]), static_cast<unsigned long long>(s.shared[1]),
@@ -920,7 +921,7 @@ void Describe(char* out, size_t size) {
                             s.pathWaits ? static_cast<double>(s.pathWaitUs) / s.pathWaits : 0.0, static_cast<unsigned long long>(s.pathWaitMaxUs),
                             g_rectValid, g_stepOutsideTick, s.zoomTicks, s.zoomByTick, g_noiseGame ? "game" : "det", s.noisePhase, s.noiseLive,
                             g_noiseSourcesMax, g_voiceGame ? "game" : "det", s.voicesPhase, s.voicesLive, s.loads, s.liveAfterLoad,
-                            s.cwEntries, s.cwForced, s.cwLast);
+                            static_cast<long>(g_seqZeroed), s.cwEntries, s.cwForced, s.cwLast);
     for (int p = 0; p < P_COUNT && pos > 0 && static_cast<size_t>(pos) < size; ++p) {
         const CwSeen& c = g_cw[p];
         pos += std::snprintf(out + pos, size - static_cast<size_t>(pos), " cw[%d]=", p);
@@ -944,6 +945,63 @@ void Describe(char* out, size_t size) {
     }
 }
 
+// ---- WP-INT-1: the sequence element's fields its constructors leave unset (docs\coop\WP-INT-1.md §1) -----------------
+// An element's current order step (RHSequence element, vtable 0x00679D88, the object at [el+0x130]) has ten
+// constructors (0x00588270 .. 0x005888D0). Only 0x00588770 sets its u16 +0x90 and only 0x005885E0 its u16 +0x74; after
+// the other ones both hold what the heap left there. The group leader's formation check reads +0x90 of its member's step
+// (0x0041A530 -> 0x004165E0: cmp word [seq+0x90], 0 - the step's end point or its start point), so a member was "out of
+// its place" (message 0x2D) on one machine and not on the other: SAStart, level tick 504 against 512 - the divergence
+// at 516 of WP-22. In co-op both fields are 0 before every one of those constructors runs (the value fresh memory has;
+// the two that set them still do, the copy 0x005898C3 copies them).
+struct SeqCtorDef { uintptr_t addr; uint8_t h0, h1; int args; };
+constexpr SeqCtorDef kSeqCtors[] = {
+    { 0x00588270, 0x38, 0xC3, 0 }, { 0x00588310, 0x58, 0xC3, 3 }, { 0x005883A0, 0x83, 0xC3, 8 }, { 0x00588460, 0x98, 0xC3, 7 },
+    { 0x00588530, 0xB8, 0xC3, 7 }, { 0x005885E0, 0xE3, 0xC3, 9 }, { 0x005886B0, 0x03, 0xC4, 8 }, { 0x00588770, 0x23, 0xC4, 7 },
+    { 0x00588830, 0x38, 0xC4, 5 }, { 0x005888D0, 0x63, 0xC4, 0 },
+};
+constexpr int kSeqCtorCount = static_cast<int>(sizeof(kSeqCtors) / sizeof(kSeqCtors[0]));
+void* g_oSeq[kSeqCtorCount] = {};
+inline void SeqFieldsZero(uint8_t* s) {
+    *reinterpret_cast<uint16_t*>(s + 0x74) = 0;
+    *reinterpret_cast<uint16_t*>(s + 0x90) = 0;
+    InterlockedIncrement(&g_seqZeroed);
+}
+using U = uint32_t;
+template <int I> void* __fastcall Seq0(uint8_t* s, void* e) {
+    SeqFieldsZero(s); return reinterpret_cast<void*(__fastcall*)(uint8_t*, void*)>(g_oSeq[I])(s, e);
+}
+template <int I> void* __fastcall Seq3(uint8_t* s, void* e, U a, U b, U c) {
+    SeqFieldsZero(s); return reinterpret_cast<void*(__fastcall*)(uint8_t*, void*, U, U, U)>(g_oSeq[I])(s, e, a, b, c);
+}
+template <int I> void* __fastcall Seq5(uint8_t* s, void* e, U a, U b, U c, U d, U f) {
+    SeqFieldsZero(s); return reinterpret_cast<void*(__fastcall*)(uint8_t*, void*, U, U, U, U, U)>(g_oSeq[I])(s, e, a, b, c, d, f);
+}
+template <int I> void* __fastcall Seq7(uint8_t* s, void* e, U a, U b, U c, U d, U f, U g, U h) {
+    SeqFieldsZero(s); return reinterpret_cast<void*(__fastcall*)(uint8_t*, void*, U, U, U, U, U, U, U)>(g_oSeq[I])(s, e, a, b, c, d, f, g, h);
+}
+template <int I> void* __fastcall Seq8(uint8_t* s, void* e, U a, U b, U c, U d, U f, U g, U h, U i) {
+    SeqFieldsZero(s); return reinterpret_cast<void*(__fastcall*)(uint8_t*, void*, U, U, U, U, U, U, U, U)>(g_oSeq[I])(s, e, a, b, c, d, f, g, h, i);
+}
+template <int I> void* __fastcall Seq9(uint8_t* s, void* e, U a, U b, U c, U d, U f, U g, U h, U i, U j) {
+    SeqFieldsZero(s); return reinterpret_cast<void*(__fastcall*)(uint8_t*, void*, U, U, U, U, U, U, U, U, U)>(g_oSeq[I])(s, e, a, b, c, d, f, g, h, i, j);
+}
+void* const kSeqDetours[kSeqCtorCount] = {
+    reinterpret_cast<void*>(&Seq0<0>), reinterpret_cast<void*>(&Seq3<1>), reinterpret_cast<void*>(&Seq8<2>), reinterpret_cast<void*>(&Seq7<3>),
+    reinterpret_cast<void*>(&Seq7<4>), reinterpret_cast<void*>(&Seq9<5>), reinterpret_cast<void*>(&Seq8<6>), reinterpret_cast<void*>(&Seq7<7>),
+    reinterpret_cast<void*>(&Seq5<8>), reinterpret_cast<void*>(&Seq0<9>),
+};
+int InstallSeqCtors() {
+    int n = 0;
+    for (int i = 0; i < kSeqCtorCount; ++i) {
+        const SeqCtorDef& d = kSeqCtors[i];
+        const uint8_t prolog[] = { 0x6A, 0xFF, 0x68, d.h0, d.h1, 0x66, 0x00, 0x64, 0xA1, 0x00, 0x00, 0x00, 0x00 };
+        char name[64];
+        std::snprintf(name, sizeof(name), "sequence element ctor (%d args): +0x74 / +0x90 set to 0", d.args);
+        if (HookGame(d.addr, prolog, sizeof(prolog), kSeqDetours[i], &g_oSeq[i], name, "coop_det")) ++n;
+    }
+    return n;
+}
+
 bool Install() {
     if (g_installed) return true;
     LARGE_INTEGER q{};
@@ -964,6 +1022,8 @@ bool Install() {
                         reinterpret_cast<void**>(&o_noise), "NPC ambient noise", "coop_det");
     g_hSay   = HookGame(kAddrSay, kPrologSay, sizeof(kPrologSay), reinterpret_cast<void*>(&Hook_Say),
                         reinterpret_cast<void**>(&o_say), "voice line with an owner", "coop_det");
+    const int seqHooks = InstallSeqCtors();   // WP-INT-1
+    if (seqHooks != kSeqCtorCount) Logger::Warn("Coop: det - only %d of %d sequence element constructors hooked: +0x74 / +0x90 may hold heap garbage.", seqHooks, kSeqCtorCount);
     Tick::AddStage(Tick::kCommands, "det: x87 word, path thread idle (before the command phase)", &StageCmdEntry, nullptr);
     Tick::AddStage(Tick::kTickEnter, "det: x87 word, zoom flags 0, path thread idle", &StageTickEnter, nullptr);
     Tick::AddStage(Tick::kTickLeave, "det: zoom flags back", nullptr, &StageTickLeave);
@@ -976,12 +1036,13 @@ bool Install() {
         g_probe.on = n > 0 && n < sizeof(v) && v[0] == '1';
     }
     g_installed = true;
-    const bool all = g_hRand && g_hSrand && g_hTime && g_hStep && g_hStart && g_hNoise && g_hSay;
+    const bool all = g_hRand && g_hSrand && g_hTime && g_hStep && g_hStart && g_hNoise && g_hSay && seqHooks == kSeqCtorCount;
     if (all) {
         Logger::Info("Coop: det - installed: the RNG firewall (shared generator in the phases, local for the sound code and the live "
                      "context), the save's seed = the shared state, x87 word 0x027F at every phase (now 0x%04X), the path thread waited "
                      "for, the path step's view rectangle not valid, the zoom flags 0 during the tick, no sound source in the NPCs' "
-                     "ambient noise, voice lines over at once for the logic (as with the game's sound off).", ReadCw());
+                     "ambient noise, voice lines over at once for the logic (as with the game's sound off), the sequence elements' +0x74 / +0x90 "
+                     "0 before their constructors (WP-INT-1).", ReadCw());
     } else {
         Logger::Warn("Coop: det - NOT every hook installed (rand %d, srand %d, time %d, path step %d, path start %d, noise %d, voice %d): "
                      "the simulation is not deterministic in what is missing.", g_hRand, g_hSrand, g_hTime, g_hStep, g_hStart, g_hNoise, g_hSay);

@@ -4,6 +4,7 @@
 #include "coop_tick.h"
 #include "coop_test.h"
 #include "coop_proto_lockstep.h"
+#include "coop_sync.h"
 #include "../logger.h"
 
 #include <windows.h>
@@ -131,7 +132,8 @@ Frame     g_open;
 Frame     g_ring[kRing];
 uint32_t  g_seq = 0;
 
-DialogFn  g_dialogObs[4] = {};
+// det, trap, view, cam, barrier and contest observe dialogs today (WP-13: the old 4 slots silently left the last two out)
+DialogFn  g_dialogObs[16] = {};
 int       g_dialogObsCount = 0;
 struct DialogFrame {
     bool     phase;                    // the loop opened inside a simulation phase
@@ -475,9 +477,15 @@ void Execute(const Item& it, uint8_t* E) {
 // a session command of the host, before the players' commands of the frame (coop_proto_lockstep.h)
 void ExecuteSession(const Item& it, uint8_t* E) {
     if (it.ctl == LockProto::C_SAVE_POINT) {
+        // WP-13: the session's own save (coop_sync) - the quick save without the zoom gate 0x004C7C90, the same on
+        // every machine; the old way below only when coop_sync cannot
+        if (Sync::SavePoint(nullptr, it.frame, it.player)) {
+            ++g_n.saves;
+            ObsNote(it.frame, "S save-point player=%u seq=%u", it.player, it.seq);
+            return;
+        }
         // WP-10a: the quick save the host asked for (category 0 code 11), at this tick, through the WORLD's
-        // translator (the save resets the translator in E+0x68 - a known object, D17). WP-13 makes SAVE_POINT the
-        // session's own save (coop_sync).
+        // translator (the save resets the translator in E+0x68 - a known object, D17).
         alignas(8) uint8_t ev[0x20];
         BuildEvent(ev, 0, 11, 0, 0, nullptr);
         // the save's Serialize resets the translator in E+0x68 (WP-30a §1.5), which writes the LOCAL pointer
@@ -1186,7 +1194,12 @@ void SetTickBlockReplay(bool on) { g_tickBlockReplay = on; }
 bool TickBlockReplay() { return g_tickBlockReplay; }
 
 bool AddDialogObserver(DialogFn fn) {
-    if (!fn || g_dialogObsCount >= static_cast<int>(sizeof(g_dialogObs) / sizeof(g_dialogObs[0]))) return false;
+    if (!fn) return false;
+    if (g_dialogObsCount >= static_cast<int>(sizeof(g_dialogObs) / sizeof(g_dialogObs[0]))) {
+        Logger::Error("Coop: cmd - no room for another dialog observer (%d) - that module's part of dialogs is NOT handled.",
+                      g_dialogObsCount);
+        return false;
+    }
     g_dialogObs[g_dialogObsCount++] = fn;
     return true;
 }

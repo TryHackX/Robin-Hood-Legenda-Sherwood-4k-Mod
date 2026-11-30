@@ -10,6 +10,8 @@
 #include "coop_cam.h"
 #include "coop_barrier.h"
 #include "coop_contest.h"
+#include "coop_sync.h"
+#include "coop_saveroot.h"
 #include "../config.h"
 #include "../logger.h"
 #include "../test_harness.h"
@@ -215,12 +217,15 @@ void Install() {
     Cam::Install();                  // WP-11c (WP-INT): the session camera block (coop_cam) - before cmd: it sees co rec / play / stop
     Barrier::Install();              // WP-12 (WP-INT): the write barrier and the HUD control test (coop_barrier) - before cmd
     Contest::Install();              // WP-12b (WP-INT): the contested state - sprites, titbits (coop_contest) - before cmd
+    SaveRoot::Install();             // WP-13 (WP-INT): the co-op save folder - six operands of WinMain (coop_saveroot)
+    Sync::Install();                 // WP-13 (WP-INT): loads, PostInitialize, SAVE_POINT as phases (coop_sync) - before cmd: its stage 400 first
     Cmd::Install();                 // WP-10a (WP-INT): the command core and its test verbs (coop_cmd, coop_test)
     Logger::Info("Coop: installed - %d hooks.", g_hooks.load());
 }
 
 void LateInit() {
     if (!g_enabled) return;
+    SaveRoot::LateInit();            // WP-13 (WP-INT): the profile copied into the co-op save folder (before WinMain reads it)
     Logger::Info("Coop: Game.exe starts - no listening socket and no connection until the session is opened on command.");
 }
 

@@ -99,6 +99,12 @@ namespace Coop::Hash {
     bool DeepAvailable();                // the hook and the prologue check passed
     void CensusNext(const char* leaf);   // test: the next full hash writes every raw block into <OutDir()><leaf>
 
+    // WP-13 (WP-INT): every raw block the game's own archives move through 0x005F52B0 (not this module's hash), after
+    // the original - a load fills the engine's fields from the file there, so coop_sync takes the session camera from
+    // the file's bytes before the load clamps them to the local view. nullptr = none. Game thread.
+    using RawWatch = void (*)(const uint8_t* p, uint32_t n);
+    void SetRawWatch(RawWatch fn);
+
     // The test session (co rec / co play) as this module runs it, for the barrier's file: false = none.
     bool Session(char* name, size_t nameSize, char* tag, size_t tagSize, uint32_t* sessionTick);
     const char* OutDir();                // <game>\tools\out\harness\ (with the backslash)

@@ -1103,8 +1103,14 @@ void OnRawWrite(const uint8_t* p, uint32_t n, uintptr_t ret0) {
     if (endRec && d.inRec) { d.titSum += Mix(d.recH); d.inRec = false; }
 }
 
+RawWatch g_rawWatch = nullptr;          // WP-13: coop_sync's watch during a load (SetRawWatch)
+
 int __fastcall Hook_Raw(uint8_t* ar, void* edx, const uint8_t* p, uint32_t n) {
-    if (ar != g_ar || !g_running) return o_Raw(ar, edx, p, n);
+    if (ar != g_ar || !g_running) {
+        const int r = o_Raw(ar, edx, p, n);
+        if (g_rawWatch) g_rawWatch(p, n);
+        return r;
+    }
     OnRawWrite(p, n, reinterpret_cast<uintptr_t>(_ReturnAddress()));
     *reinterpret_cast<uint32_t*>(ar + 0x0C) += n;      // the position, as the original keeps it
     *reinterpret_cast<int32_t*>(ar + 0x14) = 0;
@@ -1746,6 +1752,8 @@ bool Session(char* name, size_t nameSize, char* tag, size_t tagSize, uint32_t* s
 }
 
 const char* OutDir() { return g_dir; }
+
+void SetRawWatch(RawWatch fn) { g_rawWatch = fn; }
 
 void DumpNext(const char* why) {
     Lock lock;

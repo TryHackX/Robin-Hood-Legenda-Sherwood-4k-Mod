@@ -36,7 +36,7 @@ namespace {
     struct Stage { int priority; const char* name; BeforeFn before; AfterFn after; };
     struct Pulse { int priority; const char* name; PulseFn fn; };
     struct Pass  { int priority; const char* name; PassFn fn; };
-    constexpr int kMaxStages = 24, kMaxPulses = 16, kMaxPasses = 16;
+    constexpr int kMaxStages = 32, kMaxPulses = 16, kMaxPasses = 16;   // stages: 24 -> 32 in WP-13 (WP-INT; 26 used)
     Stage g_stages[kMaxStages];
     Pulse g_pulses[kMaxPulses];
     Pass  g_passes[kMaxPasses];

@@ -115,6 +115,7 @@ namespace {
             // WP-21b (WP-INT): the laboratory's host / client (co host / co join) - the role and the session password
             // (a test value; never logged, the buffer wiped)
             if (Env("SHERWOODFIX_COOP_ROLE", v, sizeof(v))) c.host = _stricmp(v, "join") != 0;
+            if (Env("SHERWOODFIX_COOP_MAXPLAYERS", v, sizeof(v))) c.maxPlayers = std::atoi(v);   // WP-21c (WP-INT): the A2.5 attacker's place
             if (Env("SHERWOODFIX_COOP_PASSWORD", v, sizeof(v))) {
                 std::snprintf(c.password, sizeof(c.password), "%s", v);
                 SecureZeroMemory(v, sizeof(v));

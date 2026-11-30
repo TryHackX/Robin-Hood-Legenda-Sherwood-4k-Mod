@@ -50,7 +50,8 @@
 //                                tick of this run is compared with the reference in the lockstep itself
 //   co ls peer freeze MS         the peer stands for MS ms (this instance's gate waits after D ticks)
 //   co ls peer lag MS            the wire's delay, both ways
-//   co ls delay D [at T]         SET_DELAY: D from epoch tick T on (the frame T carries it; T omitted: the next frame)
+//   co ls delay D [at T]         SET_DELAY: D from epoch tick T on (the frame T carries it; T omitted: the next frame) - a manual
+//                                D switches the host's D from the RTT off (WP-21c, §3.4); co ls autodelay on|off
 //   co ls inject T               the peer's hash of epoch tick T flipped: the divergence must be reported at T
 //   co ls burst K [PASSES]       K extra ticks without a frame per loop pass (0 = off)
 //   co ls deep N                 the core of the full hash mixed into the lockstep hash every N ticks (0 = light only);
@@ -63,7 +64,15 @@
 //   co net                       the network's state: role, players, handshake, SYNC, counters, RTT
 //   co lag MS [JITTER]           the transport delays what this side sends (Net::SetSimLag); co freeze MS - its thread
 //                                plays dead (Net::DebugStall)
+//   co corrupt raw | ev CAT CODE PARAM ARG [FLAGS]   (test) 16 bytes without framing (Net::DebugSendRaw) / one event that
+//                                skips the sender's check, in the next frame - the receivers must refuse it (WP-21c)
+//   co valid                     the validation's counters (coop_valid)
 //   co lshelp, co nethelp
+// WP-21c: HELLO protocol 2 (coop_valid.h) - Game.exe by its code and data, the language folder, the data manifest of
+// DATA\ and the language folder, Renderer, the HUD band (FullHeightView x UIScale); REJECT with the reason on both sides;
+// WELCOME with the host's identity digest (the client checks it too); the session's messages in their order (INPUT and
+// SYNC_READY only after WELCOME, one HELLO per connection); every received frame through Valid::OnReceipt before the core,
+// every local command through Valid::OnSend before it goes into a frame.
 // Test mode: SHERWOODFIX_COOP_PEER=echo|ref:NAME:TAG, SHERWOODFIX_COOP_LSDEEP=N, SHERWOODFIX_COOP_LSLAG=MS; the network's
 // settings: SHERWOODFIX_COOP_ADDR, _PORT, _PASSWORD (coop.cpp).
 // During a test session (co rec / co play, coop_hash's) every tick goes into <game>\tools\out\harness\
@@ -88,5 +97,9 @@ namespace Coop::Session {
     // of its own yet (the process ends through watchdog's ExitProcess hook - the system closes the sockets, the other
     // side sees the link lost): one call from there is WP-INT.
     void Shutdown(const char* why);
+
+    // WP-21c: coop_cmd's command stage refused a command at its execution (Valid::OnExecute -> Refuse: a protocol error of
+    // its sender). The host drops that client in the next pulse; a client leaves a host that sent it. Game thread.
+    void RefuseSender(int player, uint8_t reason, const char* why);
 }
 #endif

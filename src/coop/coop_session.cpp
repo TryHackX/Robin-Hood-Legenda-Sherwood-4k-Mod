@@ -9,8 +9,11 @@
 #include "coop_proto_lockstep.h"
 #include "coop_proto_net.h"
 #include "coop_proto_cmd.h"
+#include "coop_valid.h"
+#include "../config.h"
 #include "../logger.h"
 #include "../test_harness.h"
+#include "../ui_scale.h"
 
 #include <windows.h>
 #include <intrin.h>
@@ -60,23 +63,27 @@ struct Lock {
 
 // ---- the session's messages on the wire (docs\COOP_PLAN.md appendix B: application types 0x30..0x4F; WP-21b) -------
 // Little-endian, fixed sizes (REJECT: a text of 1..200 bytes). The transport checks type, direction and size before
-// anything here reads a byte (NetTypeRule); every field is checked again here.
-enum : uint8_t {
-    T_HELLO      = 0x30,   // client -> host: who I am
-    T_WELCOME    = 0x31,   // host -> client: accepted (player number, D0, N of the hash, the host's name)
-    T_REJECT     = 0x32,   // host -> client: refused - u8 reason, u8 0, the reason in Polish; the host drops the link
-    T_SYNC_READY = 0x33,   // client -> host: my load is done - H0 (core and session camera; total for the log)
-    T_SYNC_GO    = 0x34,   // host -> client: the epoch begins - number, players, D0, N, the host's H0
-    T_SYNC_ABORT = 0x35,   // host -> client: your H0 differs from mine - no epoch with this load (the retry: WP-22)
-    T_PARK       = 0x36,   // host -> client: an epoch began without you - your frame window stays parked
-};
-constexpr uint16_t kSessionProto = 1;
-// HELLO: +0 u16 version | +2 u16 last epoch (0 = none) | +4 u32 CRC-32 of winmm.dll | +8 u32 its size | +12 u32 Game.exe's
-// size | +16 u32 its PE time stamp | +20 u32 its CRC-32 (the byte 0x116 taken as 0) | +24 u16 x87 control word | +26 u8 the
-// client's InputDelay (not binding) | +27 u8 flags 0 | +28 name[32] | +60 CPU[48] | +108 u32 0
-constexpr size_t kHelloLen = 112;
-// WELCOME: +0 u16 version | +2 u8 the client's player number | +3 u8 D0 | +4 u16 N (core every N ticks) | +6 u16 0 | +8 name[32]
-constexpr size_t kWelcomeLen = 40;
+// anything here reads a byte (NetTypeRule); every field is checked again here. The numbers, the HELLO / WELCOME layout
+// (protocol 2, WP-21c: Game.exe by its code and data, the language, the data manifest, the settings) and the REJECT
+// reasons are in coop_valid.h (ValidProto) - the hostile test client of A2.5 (tools\cooptest\net) uses the same.
+//   T_HELLO      client -> host: who I am (kHelloLen; a protocol-1 HELLO of 112 bytes still passes the transport and is
+//                refused with its reason)
+//   T_WELCOME    host -> client: accepted (player number, D0, N of the hash, the host's name, its identity digest)
+//   T_REJECT     host -> client: refused - u8 reason, u8 0, the reason in Polish; the host drops the link
+//   T_SYNC_READY client -> host: my load is done - H0 (core and session camera; total for the log)
+//   T_SYNC_GO    host -> client: the epoch begins - number, players, D0, N, the host's H0
+//   T_SYNC_ABORT host -> client: your H0 differs from mine - no epoch with this load (the retry: WP-22)
+//   T_PARK       host -> client: an epoch began without you - your frame window stays parked
+using ValidProto::T_HELLO;
+using ValidProto::T_WELCOME;
+using ValidProto::T_REJECT;
+using ValidProto::T_SYNC_READY;
+using ValidProto::T_SYNC_GO;
+using ValidProto::T_SYNC_ABORT;
+using ValidProto::T_PARK;
+using ValidProto::kSessionProto;
+using ValidProto::kHelloLen;
+using ValidProto::kWelcomeLen;
 constexpr size_t kRejectMin = 3, kRejectMax = 202;
 // SYNC_READY: +0 u32 load serial | +4 u32 file size | +8 u32 file CRC | +12 u64 H0 core | +20 u64 H0 camera | +28 u64 H0
 // total | +36 u32 level tick of H0 | +40 u16 last epoch | +42 u16 0 | +44 file[28]
@@ -91,13 +98,13 @@ constexpr size_t kAbortLen = 24;
 constexpr size_t kParkLen = 4;
 constexpr double kHelloDeadlineMs = 10000.0;
 
-enum : uint8_t { RJ_VERSION = 1, RJ_BUILD = 2, RJ_EXE = 3, RJ_STATE = 4 };
+using namespace ValidProto;     // RJ_* reasons, H_* / W_* offsets, kGroups, IdentityDigest
 
 constexpr NetTypeRule kRules[] = {
     { T_INPUT, static_cast<uint8_t>(kNetFromClient | kNetFromHost | kNetWindowed | kNetStamp | kNetRelay),
       static_cast<uint16_t>(kInputMinLen), static_cast<uint16_t>(kInputMaxLen), static_cast<uint8_t>(kInputStampOffset) },
-    { T_HELLO,      kNetFromClient, static_cast<uint16_t>(kHelloLen),  static_cast<uint16_t>(kHelloLen),  0 },
-    { T_WELCOME,    kNetFromHost,   static_cast<uint16_t>(kWelcomeLen), static_cast<uint16_t>(kWelcomeLen), 0 },
+    { T_HELLO,      kNetFromClient, static_cast<uint16_t>(kHelloV1Len), static_cast<uint16_t>(kHelloLen), 0 },
+    { T_WELCOME,    kNetFromHost,   static_cast<uint16_t>(kWelcomeV1Len), static_cast<uint16_t>(kWelcomeLen), 0 },
     { T_REJECT,     kNetFromHost,   static_cast<uint16_t>(kRejectMin), static_cast<uint16_t>(kRejectMax), 0 },
     { T_SYNC_READY, kNetFromClient, static_cast<uint16_t>(kReadyLen),  static_cast<uint16_t>(kReadyLen),  0 },
     { T_SYNC_GO,    kNetFromHost,   static_cast<uint16_t>(kGoLen),     static_cast<uint16_t>(kGoLen),     0 },
@@ -200,7 +207,7 @@ Stats     g_st;
 
 // ---- the network (WP-21b) ---------------------------------------------------------------------------------------------
 enum NetRole : int { NR_OFF = 0, NR_HOST = 1, NR_CLIENT = 2 };
-enum PeerSt : uint8_t { PS_FREE = 0, PS_AUTHED, PS_WELCOMED, PS_LOST };
+enum PeerSt : uint8_t { PS_FREE = 0, PS_AUTHED, PS_WELCOMED, PS_LOST, PS_REJECTED };   // PS_REJECTED: REJECT sent, dropped at dropAt
 enum NetReq : LONG { REQ_NONE = 0, REQ_HOST, REQ_JOIN, REQ_JOIN_BAD, REQ_LEAVE };
 struct Peer {                           // the host's view of client slot s
     uint8_t  st;
@@ -209,19 +216,23 @@ struct Peer {                           // the host's view of client slot s
     uint64_t core, camera, total;
     uint16_t lastEpoch;
     double   since;                     // PS_AUTHED: since when (HELLO deadline)
+    double   dropAt;                    // PS_REJECTED: the link is dropped then, unless the client left after the REJECT
+    uint8_t  dropDetail;
     uint32_t abortedCore;               // the last H0 refused (one log line per H0)
     char     name[32];
     char     file[28];
 };
 struct Ident {                          // who this machine is (HELLO); computed once, at the first start of the network
     bool     done;
-    uint32_t buildCrc, buildSize, exeSize, exeStamp, exeCrc;
+    uint32_t buildCrc, buildSize;
     uint16_t x87;
     char     cpu[48];
+    uint8_t  hello[kHelloLen];          // this machine's HELLO (protocol 2) without the epoch and the name - WP-21c
+    uint64_t digest;                    // IdentityDigest(hello): the hard part in one number (WELCOME carries the host's)
 };
 struct NetCount {
     uint32_t polled, msgs, inputs, hellos, welcomes, rejects, readies, gos, aborts, parks, sendFail, rejectedFrames, inputsIgnored,
-             lost, restored, joinFails, fatal, refusedGo, dropped;
+             lost, restored, joinFails, fatal, refusedGo, dropped, validDrops, orderDrops, relayIgnored, execDrops;
 };
 Net*      g_net = nullptr;              // made on the first "co host" / "co join"; Shutdown() and reused - never deleted
 int       g_role = NR_OFF;              // while the transport runs
@@ -249,6 +260,24 @@ volatile LONG g_netReq = REQ_NONE;      // verbs -> game thread
 char      g_reqAddr[128] = {};          // (g_lock) co join ADDR
 volatile LONG g_lagReqMean = -1, g_lagReqJitter = 0, g_netFreezeReq = 0;
 char      g_netDesc[1400] = "net role=off";   // "co net" (g_lock)
+// WP-21c: protocol errors found while a tick runs (Valid::OnExecute in the command stage) - acted on in the pulse
+volatile LONG g_execDropMask = 0;       // host: players to drop
+volatile LONG g_execDropReason = 0;
+// WP-21c: D from the measured RTT (docs\COOP_PLAN.md §3.4) - the host, once a second in an epoch: per client the last 8
+// RTT samples of the transport; RTT = their median, jitter = the mean deviation from it without the largest sample (one
+// stall or freeze is no latency); D = ceil((RTT + 2 jitter) / tick) + 1 within [D0, 15]; raised at once, lowered after 10
+// seconds of a lower value; "co ls delay" (a manual D) switches it off, "co ls autodelay on|off"
+struct RttHist { uint32_t s[8]; int n, pos; };
+RttHist   g_rtt[kMaxPlayers];
+bool      g_autoDelay = true;
+double    g_lastAutoDelay = 0.0;
+int       g_lowerVotes = 0;
+uint32_t  g_autoChanges = 0;
+uint32_t  g_autoRtt = 0, g_autoJitter = 0, g_autoTarget = 0;
+// "co corrupt" (test): a raw garbage block, or one event that skips the sender's check, into the next frame closed
+volatile LONG g_corruptRaw = 0;
+bool      g_corruptEvPending = false;   // (g_lock)
+CmdProto::CmdEvent g_corruptEv;
 
 // the test session's file coop_<s>_<tag>_ls.txt
 FILE*     g_lsFile = nullptr;
@@ -841,6 +870,62 @@ bool FileCrc(const wchar_t* path, long long zeroAt, uint32_t& crc, uint32_t& siz
     return true;
 }
 
+// The profile's fields the plan wants in the log (§4.7; binding are the host's in SYNC_GO): [[0x006C0E48]+0x28]
+void ProfileFields(uint32_t& v1C, uint8_t& v51, uint8_t& v53) {
+    v1C = 0; v51 = v53 = 0;
+    uint32_t prof = 0;
+    if (!ReadMem(0x006C0E48 + 0x28, &prof, 4) || !prof) return;
+    ReadMem(prof + 0x1C, &v1C, 4);
+    ReadMem(prof + 0x51, &v51, 1);
+    ReadMem(prof + 0x53, &v53, 1);
+}
+
+// This machine's HELLO (protocol 2, coop_valid.h): Game.exe by its code and data (not the whole file: a "4GB patch" flips
+// one bit of the PE header - the coordinator, 2026-11-30), the language, the data manifest, the settings that reach the
+// simulation. Hard conditions at the host (HostHello): protocol, build, Game.exe's code, language, manifest, Renderer = 1,
+// the HUD band of the camera's clamps in the tick (FullHeightView x UIScale - until the WP-INT "canonical band").
+void BuildIdentityHello() {
+    uint8_t* m = g_id.hello;
+    std::memset(m, 0, kHelloLen);
+    Put16(m + H_VERSION, kSessionProto);
+    Put32(m + H_BUILD_CRC, g_id.buildCrc);
+    Put32(m + H_BUILD_SIZE, g_id.buildSize);
+    const ExeId& exe = Valid::GetExeId();
+    Put32(m + H_EXE_SIZE, exe.size);
+    Put32(m + H_EXE_STAMP, exe.stamp);
+    Put32(m + H_EXE_CODE, exe.codeCrc);
+    Put16(m + H_X87, g_id.x87);
+    m[H_DELAY] = g_d0;
+    m[H_FLAGS] = g_test ? 1 : 0;
+    std::memcpy(m + H_CPU, g_id.cpu, std::strlen(g_id.cpu) < 47 ? std::strlen(g_id.cpu) : 47);
+    Put16(m + H_EXE_CHAR, exe.characteristics);
+    const Valid::Manifest& man = Valid::GetManifest();
+    Put16(m + H_LANG, man.lang);
+    const SherwoodConfig& cfg = SherwoodConfig::Get();
+    const int factor = UiScale::Factor();
+    m[H_RENDERER] = static_cast<uint8_t>(cfg.renderer);
+    m[H_FULLH] = cfg.fullHeightView ? 1 : 0;
+    m[H_UISCALE] = static_cast<uint8_t>(cfg.uiScale < 0 ? 0 : (cfg.uiScale > 255 ? 255 : cfg.uiScale));
+    m[H_UIFACTOR] = static_cast<uint8_t>(factor);
+    Put16(m + H_BAND, cfg.fullHeightView ? 80u * static_cast<unsigned>(factor) : 80u);     // widescreen_patch.cpp: hudStrip
+    Put16(m + H_WIDTH, static_cast<uint32_t>(cfg.width));
+    Put16(m + H_HEIGHT, static_cast<uint32_t>(cfg.height));
+    m[H_HDVIEW] = cfg.hdView ? 1 : 0;
+    m[H_SMOOTHZOOM] = cfg.smoothZoom ? 1 : 0;
+    uint32_t p1C; uint8_t p51, p53;
+    ProfileFields(p1C, p51, p53);
+    Put32(m + H_PROF1C, p1C);
+    m[H_PROF51] = p51;
+    m[H_PROF53] = p53;
+    Put32(m + H_FILES, man.files);
+    Put64(m + H_MANIFEST, man.all);
+    m[H_NGROUPS] = static_cast<uint8_t>(kGroups);
+    for (int g = 0; g < kGroups; ++g) Put64(m + H_GROUPS + 8 * g, man.group[g]);
+    Put32(m + H_TICKMS, Coop::TickMs());
+    g_id.digest = IdentityDigest(m);
+    Put64(m + H_DIGEST, g_id.digest);
+}
+
 void ComputeIdentity() {
     if (g_id.done) return;
     g_id.done = true;
@@ -850,13 +935,6 @@ void ComputeIdentity() {
                            reinterpret_cast<LPCWSTR>(&ComputeIdentity), &self) &&
         GetModuleFileNameW(self, path, MAX_PATH)) {
         FileCrc(path, -1, g_id.buildCrc, g_id.buildSize);
-    }
-    if (GetModuleFileNameW(nullptr, path, MAX_PATH)) FileCrc(path, 0x116, g_id.exeCrc, g_id.exeSize);
-    const auto* base = reinterpret_cast<const uint8_t*>(GetModuleHandleW(nullptr));
-    if (base) {
-        const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
-        const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS32*>(base + dos->e_lfanew);
-        g_id.exeStamp = nt->FileHeader.TimeDateStamp;
     }
     uint16_t cw = 0;
     __asm fnstcw cw;
@@ -875,8 +953,26 @@ void ComputeIdentity() {
     } else {
         std::snprintf(g_id.cpu, sizeof(g_id.cpu), "?");
     }
-    Logger::Info("Coop: session - this machine: winmm.dll %u bytes CRC %08X, Game.exe %u bytes CRC %08X (the byte 0x116 as 0) stamp %08X, x87 %04X, "
-                 "CPU '%s'.", g_id.buildSize, g_id.buildCrc, g_id.exeSize, g_id.exeCrc, g_id.exeStamp, g_id.x87, g_id.cpu);
+    BuildIdentityHello();
+    const uint8_t* m = g_id.hello;
+    Logger::Info("Coop: session - this machine: winmm.dll %u bytes CRC %08X, Game.exe code %08X (PE Characteristics %04X), language %u, data %016llX "
+                 "(%u files), Renderer %u, FullHeightView %u, UIScale %u (in force %u) -> HUD band %u, %ux%u, x87 %04X, CPU '%s'; profile +0x1C=%u "
+                 "+0x51=%u +0x53=%u; identity digest %016llX.", g_id.buildSize, g_id.buildCrc, Get32(m + H_EXE_CODE), Get16(m + H_EXE_CHAR),
+                 Get16(m + H_LANG), static_cast<unsigned long long>(Get64(m + H_MANIFEST)), Get32(m + H_FILES), m[H_RENDERER], m[H_FULLH],
+                 m[H_UISCALE], m[H_UIFACTOR], Get16(m + H_BAND), Get16(m + H_WIDTH), Get16(m + H_HEIGHT), g_id.x87, g_id.cpu, Get32(m + H_PROF1C),
+                 m[H_PROF51], m[H_PROF53], static_cast<unsigned long long>(g_id.digest));
+    if (g_test) {
+        // test mode: this machine's HELLO for the hostile client of A2.5 (tools\cooptest\net coop_attack - it presents the
+        // same identity, so the host welcomes it and its frames reach the validation)
+        char file[MAX_PATH];
+        const char* lab = TestHarness::LabName();
+        std::snprintf(file, sizeof(file), "%scoop_hello_%s.bin", Hash::OutDir(), (lab && lab[0]) ? lab : "self");
+        FILE* f = _fsopen(file, "wb", _SH_DENYNO);
+        if (f) {
+            std::fwrite(m, 1, kHelloLen, f);
+            std::fclose(f);
+        }
+    }
 }
 
 void MyName(char* out, size_t size) {
@@ -895,21 +991,35 @@ bool SendMsg(int slot, uint8_t type, const uint8_t* p, size_t n, const char* wha
 }
 
 void SendHello() {
-    uint8_t m[kHelloLen] = {};
-    Put16(m + 0, kSessionProto);
-    Put16(m + 2, g_ls->Epoch());
-    Put32(m + 4, g_id.buildCrc);
-    Put32(m + 8, g_id.buildSize);
-    Put32(m + 12, g_id.exeSize);
-    Put32(m + 16, g_id.exeStamp);
-    Put32(m + 20, g_id.exeCrc);
-    Put16(m + 24, g_id.x87);
-    m[26] = g_d0;
+    uint8_t m[kHelloLen];
+    std::memcpy(m, g_id.hello, kHelloLen);
+    Put16(m + H_EPOCH, g_ls->Epoch());
     char name[32];
     MyName(name, sizeof(name));
-    std::memcpy(m + 28, name, std::strlen(name) < 31 ? std::strlen(name) : 31);
-    std::memcpy(m + 60, g_id.cpu, std::strlen(g_id.cpu) < 47 ? std::strlen(g_id.cpu) : 47);
-    if (SendMsg(0, T_HELLO, m, sizeof(m), "HELLO")) Logger::Info("Coop: session - HELLO to the host (player %u, '%s', last epoch %u).", g_me, name, g_ls->Epoch());
+    std::memcpy(m + H_NAME, name, std::strlen(name) < 31 ? std::strlen(name) : 31);
+    if (SendMsg(0, T_HELLO, m, sizeof(m), "HELLO")) {
+        Logger::Info("Coop: session - HELLO to the host (player %u, '%s', last epoch %u, protocol %u, identity digest %016llX).", g_me, name, g_ls->Epoch(),
+                     kSessionProto, static_cast<unsigned long long>(g_id.digest));
+    }
+}
+
+// A refusal of the session (the order of its messages) or of the validation (coop_valid) at the host: player `slot` is
+// dropped - BYE(Kicked) with detail `detail` (0x40 + reason / 0x80 + the core's error) - and his place is free.
+void DropForProtocol(int slot, uint8_t detail, const char* what, const char* why) {
+    if (slot < 1 || slot >= kMaxPlayers || !g_net) return;
+    ++g_nc.validDrops;
+    Logger::Warn("Coop: session - player %d DROPPED for a protocol error: %s - %s (BYE detail 0x%02X).", slot, what, why, detail);
+    LsLine("E protocol-drop player=%d detail=0x%02X what=%s\n", slot, detail, what);
+    g_net->DropPeer(slot, detail);
+    g_peer[slot] = Peer{};
+}
+
+// client: the host broke the protocol - the session leaves it (the pulse stops the transport)
+void LeaveForProtocol(const char* what, const char* why) {
+    ++g_nc.validDrops;
+    std::snprintf(g_stopWhy, sizeof(g_stopWhy), "the host broke the protocol: %s - %.100s", what, why);
+    g_stopReq = true;
+    Logger::Warn("Coop: session - %s.", g_stopWhy);
 }
 
 void SendReject(int slot, uint8_t reason, const char* text) {
@@ -922,56 +1032,113 @@ void SendReject(int slot, uint8_t reason, const char* text) {
     SendMsg(slot, T_REJECT, m, n + 2, "REJECT");
     ++g_nc.rejects;
     Logger::Warn("Coop: session - player %d REFUSED (%u): %s - the link is dropped.", slot, reason, text);
-    g_net->DropPeer(slot, reason);
+    // WP-21c: not at once - the transport applies a DropPeer before the messages queued with it (coop_net: commands, then
+    // the outgoing items), so the REJECT would never arrive (measured: handshake_20261130_185703.txt, 3 of 4 refusals came
+    // to the client as a bare "Kicked"). The client leaves by itself after the REJECT; whoever does not is dropped in 1.5 s.
     g_peer[slot] = Peer{};
+    g_peer[slot].st = PS_REJECTED;
+    g_peer[slot].dropAt = NowMs() + 1500.0;
+    g_peer[slot].dropDetail = reason;
 }
 
-// host: HELLO of client `slot`
-void HostHello(int slot, const uint8_t* m) {
+// host: HELLO of client `slot` (n bytes: protocol 2 has kHelloLen; a protocol-1 HELLO is refused by its version)
+void HostHello(int slot, const uint8_t* m, size_t n) {
     ++g_nc.hellos;
     Peer& p = g_peer[slot];
-    const uint16_t ver = static_cast<uint16_t>(Get16(m + 0));
-    const uint32_t bCrc = Get32(m + 4), bSize = Get32(m + 8), eSize = Get32(m + 12), eStamp = Get32(m + 16), eCrc = Get32(m + 20);
+    const uint8_t* me = g_id.hello;
+    const uint16_t ver = static_cast<uint16_t>(Get16(m + H_VERSION));
     char name[32], cpu[48];
-    CopyName(name, sizeof(name), m + 28, 32);
-    CopyName(cpu, sizeof(cpu), m + 60, 48);
-    Logger::Info("Coop: session - HELLO from player %d '%s': session protocol %u, winmm.dll %u bytes CRC %08X, Game.exe %u bytes CRC %08X stamp %08X, "
-                 "x87 %04X (here %04X), CPU '%s', InputDelay %u, last epoch %u.", slot, name, ver, bSize, bCrc, eSize, eCrc, eStamp,
-                 static_cast<unsigned>(Get16(m + 24)), g_id.x87, cpu, m[26], static_cast<unsigned>(Get16(m + 2)));
+    CopyName(name, sizeof(name), m + H_NAME, 32);
+    CopyName(cpu, sizeof(cpu), m + H_CPU, 48);
     char text[200];
-    if (ver != kSessionProto) {
+    if (ver != kSessionProto || n != kHelloLen) {
+        Logger::Info("Coop: session - HELLO from player %d '%s': session protocol %u (%u bytes).", slot, name, ver, static_cast<unsigned>(n));
         std::snprintf(text, sizeof(text), "Inna wersja protokolu sesji: gospodarz %u, klient %u - zainstaluj te sama wersje moda.", kSessionProto, ver);
         SendReject(slot, RJ_VERSION, text);
         return;
     }
-    if (bCrc != g_id.buildCrc || bSize != g_id.buildSize) {
+    Logger::Info("Coop: session - HELLO from player %d '%s': winmm.dll %u bytes CRC %08X, Game.exe code %08X (%u bytes, stamp %08X, PE Characteristics "
+                 "%04X; here %04X), language %u, data %016llX (%u files), Renderer %u, FullHeightView %u, UIScale %u (in force %u) -> HUD band %u, "
+                 "%ux%u, x87 %04X (here %04X), CPU '%s', InputDelay %u, tick %u ms, profile +0x1C=%u +0x51=%u +0x53=%u, last epoch %u, digest %016llX.",
+                 slot, name, Get32(m + H_BUILD_SIZE), Get32(m + H_BUILD_CRC), Get32(m + H_EXE_CODE), Get32(m + H_EXE_SIZE), Get32(m + H_EXE_STAMP),
+                 Get16(m + H_EXE_CHAR), Get16(me + H_EXE_CHAR), Get16(m + H_LANG), static_cast<unsigned long long>(Get64(m + H_MANIFEST)),
+                 Get32(m + H_FILES), m[H_RENDERER], m[H_FULLH], m[H_UISCALE], m[H_UIFACTOR], Get16(m + H_BAND), Get16(m + H_WIDTH),
+                 Get16(m + H_HEIGHT), Get16(m + H_X87), g_id.x87, cpu, m[H_DELAY], Get32(m + H_TICKMS), Get32(m + H_PROF1C), m[H_PROF51],
+                 m[H_PROF53], Get16(m + H_EPOCH), static_cast<unsigned long long>(Get64(m + H_DIGEST)));
+    if (Get32(m + H_BUILD_CRC) != g_id.buildCrc || Get32(m + H_BUILD_SIZE) != g_id.buildSize) {
         std::snprintf(text, sizeof(text), "Inna budowa moda (winmm.dll): gospodarz %08X/%u B, klient %08X/%u B - obaj musza miec ten sam plik.",
-                      g_id.buildCrc, g_id.buildSize, bCrc, bSize);
+                      g_id.buildCrc, g_id.buildSize, Get32(m + H_BUILD_CRC), Get32(m + H_BUILD_SIZE));
         SendReject(slot, RJ_BUILD, text);
         return;
     }
-    if (eCrc != g_id.exeCrc || eSize != g_id.exeSize || eStamp != g_id.exeStamp) {
-        std::snprintf(text, sizeof(text), "Inny Game.exe: gospodarz %08X/%u B, klient %08X/%u B - potrzebna ta sama wersja gry (GOG).", g_id.exeCrc,
-                      g_id.exeSize, eCrc, eSize);
+    if (Get32(m + H_EXE_CODE) != Get32(me + H_EXE_CODE)) {
+        std::snprintf(text, sizeof(text), "Inny Game.exe (kod i dane programu): gospodarz %08X, klient %08X - potrzebna ta sama wersja gry (GOG).",
+                      Get32(me + H_EXE_CODE), Get32(m + H_EXE_CODE));
         SendReject(slot, RJ_EXE, text);
+        return;
+    }
+    if (Get16(m + H_LANG) != Get16(me + H_LANG)) {
+        std::snprintf(text, sizeof(text), "Inny jezyk gry: gospodarz %u, klient %u - obaj musza miec ta sama wersje jezykowa.", Get16(me + H_LANG),
+                      Get16(m + H_LANG));
+        SendReject(slot, RJ_LANG, text);
+        return;
+    }
+    if (Get64(m + H_MANIFEST) != Get64(me + H_MANIFEST) || Get32(m + H_FILES) != Get32(me + H_FILES)) {
+        int g = 0;
+        while (g < kGroups && Get64(m + H_GROUPS + 8 * g) == Get64(me + H_GROUPS + 8 * g)) ++g;
+        char group[40];
+        std::snprintf(group, sizeof(group), "%s", g < kGroups ? GroupName(g) : "liczba plikow");
+        if (g == 9 || g == 10) {        // the language folder's groups: its real name
+            char* lt = std::strstr(group, "<lang>");
+            if (lt) {
+                char tail[32];
+                std::snprintf(tail, sizeof(tail), "%s", lt + 6);
+                std::snprintf(lt, sizeof(group) - static_cast<size_t>(lt - group), "%u%s", Get16(me + H_LANG), tail);
+            }
+        }
+        std::snprintf(text, sizeof(text), "Inne pliki danych gry w %s (gospodarz %016llX, klient %016llX; plikow %u / %u) - potrzebna ta sama instalacja.",
+                      group, static_cast<unsigned long long>(g < kGroups ? Get64(me + H_GROUPS + 8 * g) : Get64(me + H_MANIFEST)),
+                      static_cast<unsigned long long>(g < kGroups ? Get64(m + H_GROUPS + 8 * g) : Get64(m + H_MANIFEST)), Get32(me + H_FILES),
+                      Get32(m + H_FILES));
+        SendReject(slot, RJ_DATA, text);
+        return;
+    }
+    if (m[H_RENDERER] != 1 || me[H_RENDERER] != 1) {
+        std::snprintf(text, sizeof(text), "Renderer musi byc 1 u obu (gospodarz %u, klient %u) - ustaw Renderer=1 w SherwoodFix.ini.", me[H_RENDERER],
+                      m[H_RENDERER]);
+        SendReject(slot, RJ_SETTINGS, text);
+        return;
+    }
+    if (Get16(m + H_BAND) != Get16(me + H_BAND)) {
+        std::snprintf(text, sizeof(text), "Inny pas HUD w kamerze (FullHeightView / UIScale): gospodarz %u px (%u / %u), klient %u px (%u / %u) - ustawcie "
+                      "to samo.", Get16(me + H_BAND), me[H_FULLH], me[H_UIFACTOR], Get16(m + H_BAND), m[H_FULLH], m[H_UIFACTOR]);
+        SendReject(slot, RJ_SETTINGS, text);
+        return;
+    }
+    if (IdentityDigest(m) != g_id.digest) {             // (every hard field compared above; a guard for a field added later)
+        std::snprintf(text, sizeof(text), "Inna tozsamosc (%016llX, gospodarz %016llX).", static_cast<unsigned long long>(IdentityDigest(m)),
+                      static_cast<unsigned long long>(g_id.digest));
+        SendReject(slot, RJ_SETTINGS, text);
         return;
     }
     p.st = PS_WELCOMED;
     p.ready = false;
-    p.lastEpoch = static_cast<uint16_t>(Get16(m + 2));
+    p.lastEpoch = static_cast<uint16_t>(Get16(m + H_EPOCH));
     std::snprintf(p.name, sizeof(p.name), "%s", name);
     uint8_t w[kWelcomeLen] = {};
-    Put16(w + 0, kSessionProto);
-    w[2] = static_cast<uint8_t>(slot);
-    w[3] = g_d0;
+    Put16(w + W_VERSION, kSessionProto);
+    w[W_PLAYER] = static_cast<uint8_t>(slot);
+    w[W_D0] = g_d0;
     const uint16_t deep = static_cast<uint16_t>(g_deepEvery < 0 ? 0 : (g_deepEvery > 0xFFFF ? 0xFFFF : g_deepEvery));
-    Put16(w + 4, deep);
-    char me[32];
-    MyName(me, sizeof(me));
-    std::memcpy(w + 8, me, std::strlen(me) < 31 ? std::strlen(me) : 31);
+    Put16(w + W_DEEP, deep);
+    char hn[32];
+    MyName(hn, sizeof(hn));
+    std::memcpy(w + W_NAME, hn, std::strlen(hn) < 31 ? std::strlen(hn) : 31);
+    Put64(w + W_DIGEST, g_id.digest);
     if (SendMsg(slot, T_WELCOME, w, sizeof(w), "WELCOME")) {
         ++g_nc.welcomes;
-        Logger::Info("Coop: session - WELCOME to player %d '%s' (D0=%u, the core every %u ticks).", slot, name, g_d0, deep);
+        Logger::Info("Coop: session - WELCOME to player %d '%s' (D0=%u, the core every %u ticks; the same build, Game.exe code, language, data and "
+                     "settings).", slot, name, g_d0, deep);
     }
 }
 
@@ -980,7 +1147,10 @@ void HostReady(int slot, const uint8_t* m) {
     ++g_nc.readies;
     Peer& p = g_peer[slot];
     if (p.st != PS_WELCOMED) {
-        NoteLimited(g_st.anomalies, 10, "SYNC_READY from player %d before its WELCOME - ignored.", slot);
+        // WP-21c: the order of the session's messages (§3.7 item 5) - a protocol error
+        ++g_nc.orderDrops;
+        Valid::CountOrder();
+        DropForProtocol(slot, static_cast<uint8_t>(kDropDetail + V_ORDER), "SYNC_READY before WELCOME", "the order of the session's messages");
         return;
     }
     p.ready = true;
@@ -1021,7 +1191,7 @@ bool HostTryStart(Tick::Info& t) {
     uint8_t members = 1;
     for (int s = 1; s < kMaxPlayers; ++s) {
         Peer& p = g_peer[s];
-        if (p.st == PS_FREE) continue;
+        if (p.st == PS_FREE || p.st == PS_REJECTED) continue;
         ++connected;
         if (p.st != PS_WELCOMED) continue;
         ++welcomed;
@@ -1151,22 +1321,61 @@ bool ClientApplyGo() {
     return true;
 }
 
-// a received INPUT: the core checks it whole (WP-20 §2.7); Rejected - the host drops that client, a client ends its epoch
+// A received INPUT (WP-21c): first the session's order (the host: only from a welcomed client), then coop_valid - every
+// command and control record by the allow-list, the hero ids and actions (Valid::OnReceipt) - and only then the lockstep
+// core, which checks the frame whole (WP-20 §2.7). A refusal at the host drops that client (BYE Kicked, detail 0x40 +
+// reason / 0x80 + the core's error); at a client a frame of the host ends the session with it, a frame of another client
+// (relayed by the host's transport before the host's game thread saw it) is dropped here - the host drops its sender.
 void OnNetInput(const NetEvent& ev) {
     ++g_nc.inputs;
+    const uint8_t* p = ev.data.data();
+    const size_t n = ev.data.size();
+    const uint8_t player = n > kInputStampOffset ? p[kInputStampOffset] : 0xFF;     // stamped by the host's transport
+    if (g_role == NR_HOST && (ev.slot < 1 || ev.slot >= kMaxPlayers || g_peer[ev.slot].st != PS_WELCOMED)) {
+        ++g_nc.orderDrops;
+        Valid::CountOrder();
+        DropForProtocol(ev.slot, static_cast<uint8_t>(kDropDetail + V_ORDER), "INPUT before WELCOME", "the order of the session's messages");
+        return;
+    }
     if (!g_ls->InEpoch()) { ++g_nc.inputsIgnored; return; }
+    // the validation of the content: only frames of the running epoch (older ones the core drops silently; the
+    // transport's window already refused newer ones)
+    if (n >= kInputHeader && static_cast<uint16_t>(Get16(p)) == g_ls->Epoch()) {
+        Valid::Info vi;
+        if (!Valid::OnReceipt(p, n, player, vi)) {
+            char what[96];
+            std::snprintf(what, sizeof(what), "frame %u: %s (category %u code %u param %u arg %u, event %d)", Get32(p + 2),
+                          ValidProto::ReasonText(vi.reason), vi.cat, vi.code, vi.param, vi.arg, vi.event);
+            if (g_role == NR_HOST) {
+                DropForProtocol(ev.slot, static_cast<uint8_t>(kDropDetail + vi.reason), what, vi.why);
+            } else if (player == kHostPlayer) {
+                LeaveForProtocol(what, vi.why);
+            } else {
+                ++g_nc.relayIgnored;
+                NoteLimited(g_st.anomalies, 20, "a frame of player %u relayed by the host REFUSED here (%s: %s) - dropped; the host drops its sender.",
+                            player, what, vi.why);
+            }
+            return;
+        }
+    }
     LsInputInfo info;
     const int from = g_role == NR_HOST ? static_cast<int>(ev.slot) : 0;
-    const LsInput r = g_ls->OnInput(ev.data.data(), ev.data.size(), from, &info);
+    const LsInput r = g_ls->OnInput(p, n, from, &info);
     if (r == LsInput::Ignored) { ++g_st.ignored; return; }
     if (r != LsInput::Rejected) return;
     ++g_nc.rejectedFrames;
-    Logger::Warn("Coop: session - the frame %u (epoch %u) of player %u from %s REJECTED: %s / %s.", info.frame, info.epoch, info.player,
+    Logger::Warn("Coop: session - the frame %u (epoch %u) of player %u from %s REJECTED by the lockstep core: %s / %s.", info.frame, info.epoch, info.player,
                  g_role == NR_HOST ? "a client" : "the host", Lockstep::ErrorText(info.error), InputErrText(info.parse));
     if (g_role == NR_HOST) {
-        g_net->DropPeer(from, 0);
-        g_peer[from].st = PS_FREE;
-        g_peer[from].ready = false;
+        Valid::CountCore();
+        char what[64];
+        std::snprintf(what, sizeof(what), "frame %u rejected by the lockstep core", info.frame);
+        DropForProtocol(from, static_cast<uint8_t>(kCoreDetail + static_cast<uint8_t>(info.error)), what, Lockstep::ErrorText(info.error));
+    } else if (info.player != kHostPlayer && info.player != 0xFF) {
+        // another client's frame (relayed): not the host's fault - the host's core rejects it too and drops its sender
+        ++g_nc.relayIgnored;
+        NoteLimited(g_st.anomalies, 20, "a relayed frame of player %u rejected by the core here (%s) - ignored; the host drops its sender.", info.player,
+                    Lockstep::ErrorText(info.error));
     } else {
         EndEpochNow("a frame of the host was rejected (the resync: WP-22)");
     }
@@ -1187,6 +1396,7 @@ void HostEvent(const NetEvent& ev) {
         case NetEventKind::PeerJoined:
             if (!slotOk) break;
             g_peer[s] = Peer{};
+            g_rtt[s] = RttHist{};
             g_peer[s].st = PS_AUTHED;
             g_peer[s].since = NowMs();
             Logger::Info("Coop: session - player %d joined (%.*s) - waiting for its HELLO.", s, static_cast<int>(ev.data.size() < 60 ? ev.data.size() : 60),
@@ -1218,9 +1428,14 @@ void HostEvent(const NetEvent& ev) {
             ++g_nc.msgs;
             if (ev.type == T_INPUT) { OnNetInput(ev); break; }
             if (!slotOk) break;
-            if (ev.type == T_HELLO && ev.data.size() == kHelloLen) {
-                if (g_peer[s].st == PS_AUTHED || g_peer[s].st == PS_WELCOMED) HostHello(s, ev.data.data());
-                else NoteLimited(g_st.anomalies, 10, "HELLO from player %d in state %u - ignored.", s, g_peer[s].st);
+            if (ev.type == T_HELLO && ev.data.size() >= kHelloV1Len && ev.data.size() <= kHelloLen) {
+                // one HELLO per connection (Joined / LinkRestored): a second one is out of the session's order (WP-21c)
+                if (g_peer[s].st == PS_AUTHED) HostHello(s, ev.data.data(), ev.data.size());
+                else {
+                    ++g_nc.orderDrops;
+                    Valid::CountOrder();
+                    DropForProtocol(s, static_cast<uint8_t>(kDropDetail + V_ORDER), "a second HELLO", "the order of the session's messages");
+                }
             } else if (ev.type == T_SYNC_READY && ev.data.size() == kReadyLen) {
                 HostReady(s, ev.data.data());
             } else {
@@ -1275,21 +1490,37 @@ void ClientEvent(const NetEvent& ev) {
         case NetEventKind::Message:
             ++g_nc.msgs;
             if (ev.type == T_INPUT) { OnNetInput(ev); break; }
-            if (ev.type == T_WELCOME && ev.data.size() == kWelcomeLen) {
+            if (ev.type == T_WELCOME && ev.data.size() >= kWelcomeV1Len && ev.data.size() <= kWelcomeLen) {
                 const uint8_t* m = ev.data.data();
                 ++g_nc.welcomes;
-                g_hostD0 = m[3];
-                g_hostDeep = static_cast<uint16_t>(Get16(m + 4));
-                CopyName(g_hostName, sizeof(g_hostName), m + 8, 32);
-                if (Get16(m) != kSessionProto || m[2] != g_me) {
-                    Logger::Warn("Coop: session - WELCOME with protocol %u / player %u (this side %u / %u) - the session leaves.",
-                                 static_cast<unsigned>(Get16(m)), m[2], kSessionProto, g_me);
-                    std::snprintf(g_stopWhy, sizeof(g_stopWhy), "a WELCOME that does not fit");
+                if (g_welcomed || !g_joined) { LeaveForProtocol("a WELCOME out of order", "the order of the session's messages"); break; }
+                g_hostD0 = m[W_D0];
+                g_hostDeep = static_cast<uint16_t>(Get16(m + W_DEEP));
+                CopyName(g_hostName, sizeof(g_hostName), m + W_NAME, 32);
+                if (Get16(m) != kSessionProto || ev.data.size() != kWelcomeLen || m[W_PLAYER] != g_me) {
+                    Logger::Warn("Coop: session - WELCOME with protocol %u (%u bytes) / player %u (this side %u / %u) - the session leaves.",
+                                 static_cast<unsigned>(Get16(m)), static_cast<unsigned>(ev.data.size()), m[W_PLAYER], kSessionProto, g_me);
+                    std::snprintf(g_stopWhy, sizeof(g_stopWhy), "Inna wersja protokolu sesji u gospodarza (%u, tu %u) - zainstaluj te sama wersje moda.",
+                                  static_cast<unsigned>(Get16(m)), kSessionProto);
+                    g_stopReq = true;
+                    break;
+                }
+                // the client's own check of the host (§4.7 "on both sides"): the host's identity digest = this machine's
+                const uint64_t hd = Get64(m + W_DIGEST);
+                if (hd != g_id.digest) {
+                    Logger::Warn("Coop: session - WELCOME from the host '%s' with identity digest %016llX, this machine %016llX - the host did not "
+                                 "check the handshake: the session leaves.", g_hostName, static_cast<unsigned long long>(hd),
+                                 static_cast<unsigned long long>(g_id.digest));
+                    std::snprintf(g_stopWhy, sizeof(g_stopWhy), "Gospodarz ma inna gre, dane albo ustawienia (tozsamosc %016llX, tu %016llX).",
+                                  static_cast<unsigned long long>(hd), static_cast<unsigned long long>(g_id.digest));
                     g_stopReq = true;
                     break;
                 }
                 g_welcomed = true;
-                Logger::Info("Coop: session - WELCOME from the host '%s': player %u, D0=%u, the core every %u ticks.", g_hostName, g_me, g_hostD0, g_hostDeep);
+                Logger::Info("Coop: session - WELCOME from the host '%s': player %u, D0=%u, the core every %u ticks; the host's identity = this "
+                             "machine's (%016llX).", g_hostName, g_me, g_hostD0, g_hostDeep, static_cast<unsigned long long>(hd));
+            } else if (!g_welcomed && (ev.type == T_SYNC_GO || ev.type == T_SYNC_ABORT || ev.type == T_PARK)) {
+                LeaveForProtocol("SYNC_GO / SYNC_ABORT / PARK before WELCOME", "the order of the session's messages");
             } else if (ev.type == T_REJECT && ev.data.size() >= kRejectMin) {
                 ++g_nc.rejects;
                 char text[204];
@@ -1460,11 +1691,33 @@ void CloseAndAttempt(uint32_t attempt) {
             }
             for (int k = 0; k < n; ++k) {
                 if (items[k].ctl) continue;
+                // WP-21c: the sender's side of the validation - what the others would refuse is not sent (a replay's
+                // recording, a live command the allow-list does not know)
+                Valid::Info vi;
+                if (!Valid::OnSend(items[k].ev, g_ls->LocalPlayer(), vi)) {
+                    NoteLimited(g_st.addFail, 20, "command %u of frame %u (category %u code %u param %u arg %u) NOT SENT - the others would refuse it: %s (%s).",
+                                items[k].seq, target, vi.cat, vi.code, vi.param, vi.arg, ValidProto::ReasonText(vi.reason), vi.why);
+                    continue;
+                }
                 uint8_t raw[CmdProto::kCmdEventSize];
                 CmdProto::Encode(items[k].ev, raw);
                 const LsResult r = g_ls->AddEvent(raw, sizeof(raw));
                 if (r == LsResult::Ok && lf.nEv < kMaxEvents) { lf.evSeq[lf.nEv++] = items[k].seq; ok[k] = true; ++g_st.eventsIn; }
                 else NoteLimited(g_st.addFail, 10, "command %u of frame %u not taken by the core: %s.", items[k].seq, target, Lockstep::ResultText(r));
+            }
+            // "co corrupt ev" (test): one event that skips the sender's check - the receivers must refuse it
+            {
+                Lock lock;
+                if (g_corruptEvPending && g_test) {
+                    g_corruptEvPending = false;
+                    uint8_t raw[CmdProto::kCmdEventSize];
+                    CmdProto::Encode(g_corruptEv, raw);
+                    const LsResult r = g_ls->AddEvent(raw, sizeof(raw));
+                    if (r == LsResult::Ok && lf.nEv < kMaxEvents) lf.evSeq[lf.nEv++] = 0xFFFFFFFFu;
+                    Logger::Warn("Coop: session - TEST: co corrupt - category %u code %u param %u arg %u (flags %02X) put into frame %u unchecked: %s.",
+                                 g_corruptEv.cat, g_corruptEv.code, g_corruptEv.param, g_corruptEv.arg, g_corruptEv.flags, target, Lockstep::ResultText(r));
+                    LsLine("E corrupt frame=%u cat=%u code=%u param=%u arg=%u\n", target, g_corruptEv.cat, g_corruptEv.code, g_corruptEv.param, g_corruptEv.arg);
+                }
             }
             int kept = 0;
             for (int k = 0; k < n; ++k) if (ok[k]) items[kept++] = items[k];
@@ -1686,6 +1939,7 @@ const char* PeerStName(const Peer& p) {
         case PS_AUTHED:   return "authed";
         case PS_WELCOMED: return p.ready ? "ready" : "welcomed";
         case PS_LOST:     return "lost";
+        case PS_REJECTED: return "rejected";
         default:          return "free";
     }
 }
@@ -1717,12 +1971,16 @@ void UpdateNetDescription() {
     std::snprintf(buf, sizeof(buf),
                   "net role=%s state=%s me=%u port=%u%s epoch=%u in=%d readySent=%u goHeld=%d host='%s' D0=%u N=%u rtt=%u end='%s' polled=%u msgs=%u "
                   "inputs=%u(ignored %u, rejected %u) hellos=%u welcomes=%u rejects=%u readies=%u gos=%u(refused %u) aborts=%u parks=%u sendFail=%u "
-                  "lost=%u restored=%u joinFails=%u fatal=%u | accepted=%u authOk=%u badMac=%u authTimeout=%u closedEarly=%u refused=%u banned=%u "
+                  "lost=%u restored=%u joinFails=%u fatal=%u protoDrops=%u orderDrops=%u execDrops=%u relayIgnored=%u autoD=%s(rtt %u jitter %u "
+                  "target %u changes %u) | accepted=%u authOk=%u "
+                  "badMac=%u authTimeout=%u closedEarly=%u refused=%u banned=%u "
                   "proto=%u stale=%u relayed=%u overflow=%u bytesIn=%llu bytesOut=%llu keyMs=%u",
                   RoleName(g_role), state, g_me, g_net ? static_cast<unsigned>(g_net->ListenPort()) : 0u, peers, g_epochNo,
                   g_ls->InEpoch() ? 1 : 0, g_readySerial, g_goHeldValid ? 1 : 0, g_hostName, g_hostD0, g_hostDeep, rtt, g_netEnd, g_nc.polled, g_nc.msgs,
                   g_nc.inputs, g_nc.inputsIgnored, g_nc.rejectedFrames, g_nc.hellos, g_nc.welcomes, g_nc.rejects, g_nc.readies, g_nc.gos, g_nc.refusedGo,
-                  g_nc.aborts, g_nc.parks, g_nc.sendFail, g_nc.lost, g_nc.restored, g_nc.joinFails, g_nc.fatal, s.accepted, s.authOk, s.authBadMac,
+                  g_nc.aborts, g_nc.parks, g_nc.sendFail, g_nc.lost, g_nc.restored, g_nc.joinFails, g_nc.fatal, g_nc.validDrops, g_nc.orderDrops,
+                  g_nc.execDrops, g_nc.relayIgnored, g_autoDelay ? "on" : "off", g_autoRtt, g_autoJitter, g_autoTarget, g_autoChanges, s.accepted,
+                  s.authOk, s.authBadMac,
                   s.authTimeout, s.authClosedEarly, s.authRefused, s.refusedBanned, s.protoErrors, s.staleFrames, s.relayed, s.overflow,
                   static_cast<unsigned long long>(s.bytesIn), static_cast<unsigned long long>(s.bytesOut), s.keyDeriveMs);
     Lock lock;
@@ -1744,6 +2002,54 @@ void PassSession(void* pGameV) {
     UpdateDescription();
 }
 
+// WP-21c: the host's D from the clients' RTT (see g_rtt) - SET_DELAY into the next frame closed, the same tick everywhere
+void AutoDelay(double now) {
+    if (g_role != NR_HOST || !g_autoDelay || !g_ls->InEpoch() || now - g_lastAutoDelay < 1000.0) return;
+    g_lastAutoDelay = now;
+    const uint8_t members = g_ls->Members();
+    uint32_t need = 0, rttW = 0, jitW = 0;
+    int worst = -1, samples = 0;
+    for (int s = 1; s < kMaxPlayers; ++s) {
+        NetPeerStats ps{};
+        if (!(members & (1u << s)) || !g_net->GetPeerStats(s, ps) || !ps.rttMs) continue;
+        RttHist& h = g_rtt[s];
+        h.s[h.pos] = ps.rttMs;
+        h.pos = (h.pos + 1) % 8;
+        if (h.n < 8) ++h.n;
+        uint32_t v[8];
+        std::memcpy(v, h.s, sizeof(v));
+        for (int i = 1; i < h.n; ++i) for (int k = i; k > 0 && v[k - 1] > v[k]; --k) { const uint32_t t = v[k]; v[k] = v[k - 1]; v[k - 1] = t; }
+        const uint32_t med = v[h.n / 2];
+        uint32_t dev = 0;
+        for (int i = 0; i + 1 < h.n; ++i) dev += v[i] > med ? v[i] - med : med - v[i];     // without the largest (v[n-1])
+        const uint32_t jit = h.n > 1 ? dev / static_cast<uint32_t>(h.n - 1) : 0;
+        if (med + 2 * jit >= need) { need = med + 2 * jit; rttW = med; jitW = jit; worst = s; samples = h.n; }
+    }
+    if (worst < 0 || samples < 3) return;
+    const uint32_t tick = Coop::TickMs() ? Coop::TickMs() : 40u;
+    uint32_t target = (need + tick - 1) / tick + 1;
+    if (target < g_d0) target = g_d0;
+    if (target > kMaxDelay) target = kMaxDelay;
+    g_autoRtt = rttW;
+    g_autoJitter = jitW;
+    g_autoTarget = target;
+    const uint32_t cur = g_ls->Delay();
+    bool change = false;
+    if (target > cur) { change = true; g_lowerVotes = 0; }
+    else if (target < cur) { if (++g_lowerVotes >= 10) { change = true; g_lowerVotes = 0; } }
+    else g_lowerVotes = 0;
+    if (!change) return;
+    {
+        Lock lock;
+        g_delayReqD = static_cast<LONG>(target);
+        g_delayReqAt = -1;
+    }
+    ++g_autoChanges;
+    Logger::Info("Coop: session - D %u -> %u from the RTT of player %d: median %u ms, jitter %u ms (D = ceil((RTT + 2 jitter) / %u ms) + 1, "
+                 "within %u..%u) - SET_DELAY in the next frame.", cur, target, worst, rttW, jitW, tick, g_d0, kMaxDelay);
+    LsLine("E auto-delay D=%u->%u rtt=%u jitter=%u player=%d\n", cur, target, rttW, jitW, worst);
+}
+
 // pulse 100 kPulseNet: the verbs' requests, then the transport (throttled: the pulse comes up to ~730 000 times a second)
 void PulseNet() {
     if (!g_ls) return;
@@ -1763,10 +2069,34 @@ void PulseNet() {
         if (fz > 0) {
             g_net->DebugStall(static_cast<uint32_t>(fz));
             Logger::Info("Coop: session - TEST: the network thread plays dead for %ld ms.", fz);
+            LsLine("E net-freeze ms=%ld tick=%u\n", fz, g_ls->NextTick());
+        }
+        if (InterlockedExchange(&g_corruptRaw, 0)) {
+            // "co corrupt raw" (test): bytes without framing into the authenticated stream - the peer's transport ends the link
+            static const uint8_t kJunk[16] = { 0xFF, 0x7F, 0x01, 0xEE, 0x13, 0x37, 0x00, 0x00, 0xDE, 0xAD, 0xBE, 0xEF, 0x42, 0x42, 0x42, 0x42 };
+            const NetResult r = g_net->DebugSendRaw(g_role == NR_HOST ? 1 : 0, kJunk, sizeof(kJunk));
+            Logger::Warn("Coop: session - TEST: co corrupt raw - 16 bytes without framing to %s: %s.", g_role == NR_HOST ? "player 1" : "the host",
+                         Net::ResultText(r));
+        }
+        // WP-21c: commands refused at execution (Valid::OnExecute in the command stage) - their senders now
+        const LONG mask = InterlockedExchange(&g_execDropMask, 0);
+        if (mask && g_role == NR_HOST) {
+            for (int s = 1; s < kMaxPlayers; ++s) {
+                if (!(mask & (1L << s)) || g_peer[s].st == PS_FREE) continue;
+                ++g_nc.execDrops;
+                DropForProtocol(s, static_cast<uint8_t>(kDropDetail + static_cast<uint8_t>(g_execDropReason)), "a command refused at its execution",
+                                ValidProto::ReasonText(static_cast<uint8_t>(g_execDropReason)));
+            }
         }
         NetPump(256);
+        AutoDelay(now);
         if (g_role == NR_HOST) {
             for (int s = 1; s < kMaxPlayers; ++s) {
+                if (g_peer[s].st == PS_REJECTED && now >= g_peer[s].dropAt) {
+                    g_net->DropPeer(s, g_peer[s].dropDetail);
+                    g_peer[s] = Peer{};
+                    continue;
+                }
                 if (g_peer[s].st != PS_AUTHED || now - g_peer[s].since < kHelloDeadlineMs) continue;
                 Logger::Warn("Coop: session - player %d sent no HELLO within %.0f s - the link is dropped.", s, kHelloDeadlineMs / 1000.0);
                 g_net->DropPeer(s, RJ_STATE);
@@ -1799,7 +2129,40 @@ void PulseSession() {
 // ---- the verbs (harness thread) -------------------------------------------------------------------------------------
 bool NetVerbs(const char* verb, const char* args, char* out, size_t size) {
     if (!std::strcmp(verb, "nethelp")) {
-        std::snprintf(out, size, "ok co host | co join [ADDR] [badpass] | co leave | co net | co lag MS [JITTER] | co freeze MS");
+        std::snprintf(out, size, "ok co host | co join [ADDR] [badpass] | co leave | co net | co lag MS [JITTER] | co freeze MS | "
+                                 "co corrupt raw | co corrupt ev CAT CODE PARAM ARG [FLAGS] | co valid");
+        return true;
+    }
+    if (!std::strcmp(verb, "corrupt")) {
+        // WP-21c (test): what a hostile player would send - "raw": 16 bytes without framing (the transport's protocol
+        // error); "ev": one event that skips the sender's check, in the next frame closed (the receivers refuse it)
+        if (!g_test) { std::snprintf(out, size, "err test mode only"); return true; }
+        char kind[8] = {};
+        unsigned cat = 0, code = 0, param = 0, arg = 0, flags = CmdProto::F_HAS_WORLD;
+        const int n = std::sscanf(args, "%7s %u %u %u %u %x", kind, &cat, &code, &param, &arg, &flags);
+        if (n >= 1 && !std::strcmp(kind, "raw")) {
+            InterlockedExchange(&g_corruptRaw, 1);
+            std::snprintf(out, size, "ok 16 raw bytes go out at the next pulse");
+            return true;
+        }
+        if (n < 5 || std::strcmp(kind, "ev") || cat > 255 || code > 0xFFFF) {
+            std::snprintf(out, size, "err usage: co corrupt raw | co corrupt ev CAT CODE PARAM ARG [FLAGS hex]");
+            return true;
+        }
+        Lock lock;
+        std::memset(&g_corruptEv, 0, sizeof(g_corruptEv));
+        g_corruptEv.kind = CmdProto::K_TRANSLATOR;
+        g_corruptEv.cat = static_cast<uint8_t>(cat);
+        g_corruptEv.code = static_cast<uint16_t>(code);
+        g_corruptEv.param = param;
+        g_corruptEv.arg = arg;
+        g_corruptEv.flags = static_cast<uint8_t>(n >= 6 ? flags : (CmdProto::F_HAS_WORLD | (cat == 2 && arg ? CmdProto::F_ARG_ELEMENT : 0)));
+        g_corruptEv.pointer[0] = 640.0f; g_corruptEv.pointer[1] = 360.0f;
+        g_corruptEv.zoom = 1.0f;
+        g_corruptEv.viewport[0] = 1280.0f; g_corruptEv.viewport[1] = 720.0f;
+        g_corruptEv.world[0] = 100.0f; g_corruptEv.world[1] = 100.0f;
+        g_corruptEvPending = true;
+        std::snprintf(out, size, "ok category %u code %u param %u arg %u goes into the next frame unchecked", cat, code, param, arg);
         return true;
     }
     if (!std::strcmp(verb, "net")) {
@@ -1856,7 +2219,7 @@ bool Verbs(const char* verb, const char* args, char* out, size_t size) {
     if (NetVerbs(verb, args, out, size)) return true;
     if (!std::strcmp(verb, "lshelp")) {
         std::snprintf(out, size, "ok co ls | co ls peer echo|off|ref NAME TAG (next epoch) | co ls peer freeze MS | co ls peer lag MS | "
-                                 "co ls delay D [at T] | co ls inject T | co ls burst K [PASSES] | co ls deep N | co nethelp");
+                                 "co ls delay D [at T] | co ls autodelay on|off | co ls inject T | co ls burst K [PASSES] | co ls deep N | co nethelp");
         return true;
     }
     if (std::strcmp(verb, "ls")) return false;
@@ -1904,7 +2267,14 @@ bool Verbs(const char* verb, const char* args, char* out, size_t size) {
             g_delayReqD = dv;
             g_delayReqAt = at;
         }
-        std::snprintf(out, size, "ok SET_DELAY %ld in the frame of epoch tick %ld (or the first frame closed after it)", dv, at);
+        g_autoDelay = false;                    // a manual D: the RTT rule stays off until "co ls autodelay on"
+        std::snprintf(out, size, "ok SET_DELAY %ld in the frame of epoch tick %ld (or the first frame closed after it); D from the RTT off", dv, at);
+        return true;
+    }
+    if (!std::strcmp(a, "autodelay")) {
+        if (std::strcmp(b, "on") && std::strcmp(b, "off")) { std::snprintf(out, size, "err usage: co ls autodelay on|off"); return true; }
+        g_autoDelay = b[1] == 'n';
+        std::snprintf(out, size, "ok D from the RTT (the host, §3.4) %s", b);
         return true;
     }
     if (!std::strcmp(a, "inject")) {
@@ -2011,6 +2381,20 @@ void Describe(char* out, size_t size) {
 
 int LocalPlayer() { return (g_role == NR_CLIENT && g_joined) ? g_me : 0; }
 
+void RefuseSender(int player, uint8_t reason, const char* why) {
+    if (g_role == NR_HOST && player >= 1 && player < kMaxPlayers) {
+        // dropped in the pulse (not inside the tick's command stage)
+        InterlockedExchange(&g_execDropReason, reason);
+        InterlockedOr(&g_execDropMask, 1L << player);
+        Logger::Warn("Coop: session - a command of player %d refused at its execution (%s: %s) - he is dropped.", player,
+                     ValidProto::ReasonText(reason), why ? why : "-");
+    } else if (g_role == NR_CLIENT && player == kHostPlayer) {
+        char what[64];
+        std::snprintf(what, sizeof(what), "a command refused at its execution (%s)", ValidProto::ReasonText(reason));
+        LeaveForProtocol(what, why ? why : "-");
+    }
+}
+
 void Shutdown(const char* why) {
     if (!g_installed || !Coop::OnMainThread()) return;
     NetStop(why && why[0] ? why : "the session ends");
@@ -2077,6 +2461,7 @@ bool Install() {
     const bool pulse = Tick::AddPulse(Tick::kPulseSession, "session: the virtual peer, notices", &PulseSession);
     const bool pass = Tick::AddPass(kPassPriority, "session: catch-up ticks without a frame", &PassSession);
     AddCommands("coop_session", &Verbs);
+    Valid::Install();                           // WP-21c: "co valid" (the checks themselves are called from here and coop_cmd)
     if (!ok || !pulse || !pass || !pulseNet) {
         Logger::Error("Coop: session - not every stage / pulse / pass could be registered (stages %d, pulses %d/%d, pass %d) - see the lines above.",
                       ok ? 1 : 0, pulseNet ? 1 : 0, pulse ? 1 : 0, pass ? 1 : 0);

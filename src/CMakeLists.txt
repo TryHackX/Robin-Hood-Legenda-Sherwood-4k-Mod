@@ -109,6 +109,7 @@ if(SHERWOODFIX_COOP)
         coop/coop_saveroot.cpp
         coop/coop_lockstep.cpp
         coop/coop_session.cpp
+        coop/coop_valid.cpp
         coop/coop_net.cpp
     )
     target_compile_definitions(winmm PRIVATE SHERWOODFIX_COOP=1)

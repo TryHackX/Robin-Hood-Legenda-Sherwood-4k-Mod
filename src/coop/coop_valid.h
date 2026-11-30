@@ -1,0 +1,501 @@
+#pragma once
+// coop_valid.h - the co-op validation of everything that comes from the network, and the handshake's data
+// (work package WP-21c; docs\COOP_PLAN.md §3.7 item 5 and its table, §4.7; notes docs\coop\WP-21c.md).
+//
+// Two parts:
+//   * Coop::ValidProto - pure C++ (no Windows headers, no allocation, no global state): the rules of one command
+//     (CmdEvent, coop_proto_cmd.h) and of one INPUT frame (coop_proto_lockstep.h) as far as the bytes decide them,
+//     the session's message numbers and the HELLO layout, Game.exe's identity over its code and data. The test
+//     programs of tools\cooptest\net include this header (coop_attack: the hostile client of A2.5).
+//   * Coop::Valid (only in a SHERWOODFIX_COOP build) - the DLL's side: the checks at receipt (coop_session, before the
+//     lockstep core sees a frame), at the sender (a local command before it goes into a frame - a correct player never
+//     sends what the others refuse) and at execution (coop_cmd, the command stage: the hero resolved in the party, the
+//     hero's action, the floats bounded - the same on every machine), the data manifest (DATA\ and the language
+//     folder, computed once per process) and "co valid".
+//
+// What a refusal means: at receipt or in a frame's execution a command that a correct player cannot make is a
+// PROTOCOL ERROR - the host drops that client (BYE Kicked, detail = 0x40 + reason), a client leaves a host that sent
+// one; a command that a correct player CAN make but that the state no longer allows (the hero left the party between
+// the sending and the execution) is skipped on every machine the same way.
+
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+
+#include "coop_proto_cmd.h"
+#include "coop_proto_lockstep.h"
+#include "coop_proto_net.h"
+
+namespace Coop::ValidProto {
+using CmdProto::CmdEvent;
+
+// ---- reasons (the BYE detail of a validation drop is kDropDetail + reason) -------------------------------------------
+enum Reason : uint8_t {
+    V_OK = 0,
+    V_STRUCTURE,      // the INPUT frame's structure (lengths, counts)
+    V_SIZE,           // an event of another size than CmdProto::kCmdEventSize
+    V_KIND,           // a kind that does not exist, or a reserved one (HUD / camp commands: WP-32, WP-61)
+    V_CATEGORY,       // a category other than 0 / 1 / 2
+    V_FLAGS,          // unknown flag bits, F_HAS_TARGET (plan B), an argument kind that does not fit, no world point
+    V_FLOAT,          // a float that is not finite or out of its bounds
+    V_FORBIDDEN,      // a code that never travels: category 0 codes 11, 12, 41, 44 (save, load, mission start, map),
+                      // 21 (the 400 ms tick), 36, 37 (the developer console)
+    V_HOST_ONLY,      // category 0 code 42 (end of the mission) from a client
+    V_INTERNAL,       // a code that only the game makes inside itself (loads, scripts, the translator's follow-ups)
+    V_LOCAL,          // a code of the LOCAL class: the live translator only, never in a frame
+    V_UNKNOWN,        // a code on no list
+    V_PARAM,          // the parameter out of its range
+    V_ARG,            // the argument: must be 0 / must be a hero / not a hero of this level's party
+    V_ACTION,         // the parameter is not one of the hero's three actions
+    V_CTL,            // a control record: not from the host, an unknown kind, a wrong size or value
+    V_ORDER,          // a message out of the session's order (INPUT / SYNC_READY before WELCOME, a second HELLO ...)
+    V_COUNT
+};
+inline constexpr uint8_t kDropDetail = 0x40;        // BYE detail of a validation drop: 0x40 + reason
+inline constexpr uint8_t kCoreDetail = 0x80;        // ... of a frame the lockstep core rejected: 0x80 + LsError
+
+inline const char* ReasonText(uint8_t r) {
+    switch (r) {
+        case V_OK:        return "ok";
+        case V_STRUCTURE: return "frame structure";
+        case V_SIZE:      return "event size";
+        case V_KIND:      return "kind";
+        case V_CATEGORY:  return "category";
+        case V_FLAGS:     return "flags";
+        case V_FLOAT:     return "float";
+        case V_FORBIDDEN: return "forbidden code";
+        case V_HOST_ONLY: return "host-only code";
+        case V_INTERNAL:  return "internal code";
+        case V_LOCAL:     return "local code";
+        case V_UNKNOWN:   return "unknown code";
+        case V_PARAM:     return "parameter";
+        case V_ARG:       return "argument";
+        case V_ACTION:    return "action";
+        case V_CTL:       return "control record";
+        case V_ORDER:     return "message order";
+        default:          return "?";
+    }
+}
+
+// ---- the allow-list (docs\COOP_PLAN.md §3.3 classes, §3.7 table; docs\coop\WP-30a.md §5; WP-21c §2) ---------------
+enum ParamRule : uint8_t {
+    PR_ZERO,          // 0
+    PR_SLOT,          // a hero's action slot 0..2 (indexes [pc+slot*4+0x514] ... without a check in the game)
+    PR_HUD,           // the HUD's panel index 0..2 (codes 5 / 9: RHGame 0x005130C0 / 0x00513110 -> 0x005D8F20 indexes its
+                      // three panels and calls through them - WP-21c narrows the plan's "u16" to what 0x00514470 gives)
+    PR_BIN,           // 0 / 1
+    PR_WHEEL,         // category 1 subtype 2: 0..2
+    PR_BUTTONS,       // category 1 subtype 3: flags, not 0, a subset of 0xDB
+    PR_ACTION,        // 0, or (with a hero) one of the hero's three actions (code 22)
+    PR_ACTION_REQ,    // one of the hero's three actions (codes 35 / 36: the panel's buttons, 0x0048FB50 ...)
+};
+enum ArgRule : uint8_t {
+    AR_NONE,          // categories 0 / 1: no argument (CmdProto::Decode checks it)
+    AR_ZERO,          // category 2: argument 0
+    AR_OPT_HERO,      // 0 or a hero of the party
+    AR_HERO,          // a hero of the party
+};
+struct Rule {
+    uint8_t refuse;   // V_OK = allowed (SIMULATION, or host-only at the host), else the reason of the refusal
+    uint8_t param;    // ParamRule
+    uint8_t arg;      // ArgRule
+};
+
+inline Rule RuleOf(uint8_t cat, uint32_t code, bool fromHost) {
+    if (cat == 1) {
+        switch (code) {
+            case 1: return { V_OK, PR_ZERO, AR_NONE };        // move (0x00549120: parameter 0)
+            case 2: return { V_OK, PR_WHEEL, AR_NONE };
+            case 3: return { V_OK, PR_BUTTONS, AR_NONE };
+            default: return { V_UNKNOWN, PR_ZERO, AR_NONE };
+        }
+    }
+    if (cat == 0) {
+        switch (code) {
+            case 13: case 14: case 15: case 16: case 17: case 18: case 26: case 27: case 39:
+                return { V_OK, PR_ZERO, AR_NONE };            // keys and HUD of the SIMULATION class (0x005490F0: 0)
+            case 42:
+                return { fromHost ? V_OK : V_HOST_ONLY, PR_ZERO, AR_NONE };   // the end of the mission, the host's frame
+            case 11: case 12: case 41: case 44: case 21: case 36: case 37:
+                return { V_FORBIDDEN, PR_ZERO, AR_NONE };
+            case 1: case 2: case 3: case 4: case 5: case 6: case 7: case 8: case 9: case 10: case 19: case 20: case 23:
+            case 24: case 35: case 38: case 40: case 45:
+                return { V_LOCAL, PR_ZERO, AR_NONE };
+            case 22: case 25: case 28: case 29: case 30: case 31: case 32: case 33: case 34: case 43: case 46:
+                return { V_INTERNAL, PR_ZERO, AR_NONE };
+            default:
+                return { V_UNKNOWN, PR_ZERO, AR_NONE };
+        }
+    }
+    if (cat == 2) {
+        switch (code) {
+            case 1: case 3: case 10: return { V_OK, PR_SLOT, AR_OPT_HERO };
+            case 4: case 38:         return { V_OK, PR_ZERO, AR_ZERO };
+            case 5: case 9:          return { V_OK, PR_HUD, AR_ZERO };
+            case 13: case 18:        return { V_OK, PR_ZERO, AR_OPT_HERO };
+            case 14: case 39:        return { V_OK, PR_ZERO, AR_HERO };
+            case 21:                 return { V_OK, PR_SLOT, AR_ZERO };
+            case 22:                 return { V_OK, PR_ACTION, AR_OPT_HERO };
+            case 35: case 36:        return { V_OK, PR_ACTION_REQ, AR_HERO };
+            case 37:                 return { V_OK, PR_BIN, AR_ZERO };
+            case 41: case 42:        return { V_LOCAL, PR_ZERO, AR_NONE };
+            case 2: case 6: case 7: case 8: case 11: case 12: case 15: case 16: case 17: case 19: case 20: case 23: case 25:
+            case 26: case 27: case 28: case 29: case 30: case 31: case 32: case 33: case 40:
+                return { V_INTERNAL, PR_ZERO, AR_NONE };
+            default:
+                return { V_UNKNOWN, PR_ZERO, AR_NONE };
+        }
+    }
+    return { V_CATEGORY, PR_ZERO, AR_NONE };
+}
+
+// The bounds of the floats (pixels of the game's frame; world pixels; the engine's zoom). Wide enough for every screen
+// and map a player can have (4K and more, the smooth zoom 1..4 of the HD view, a level that fills the screen below 1),
+// narrow enough that nothing the game computes from them overflows. At execution the world point and the camera are
+// clamped to the level's map as well (Valid::OnExecute).
+inline constexpr float kPointerMin = -64.0f, kPointerMax = 16384.0f;
+inline constexpr float kWorldMin = -16384.0f, kWorldMax = 65536.0f;
+inline constexpr float kZoomMin = 0.05f, kZoomMax = 16.0f;
+inline constexpr float kViewportMin = 16.0f, kViewportMax = 16384.0f;
+
+inline bool InRange(float v, float lo, float hi) { return CmdProto::SaneFloat(v) && v >= lo && v <= hi; }
+
+inline void Why(char* why, size_t size, const char* text) {
+    if (!why || !size) return;
+    size_t n = std::strlen(text);
+    if (n >= size) n = size - 1;
+    std::memcpy(why, text, n);
+    why[n] = 0;
+}
+
+// What the bytes of ONE command decide (after CmdProto::Decode said D_OK): the code's class, the parameter's range, the
+// argument's kind, the flags, the floats. The hero behind an id and his actions need the game's state (Valid::*).
+inline uint8_t CheckEvent(const CmdEvent& e, bool fromHost, char* why, size_t whySize) {
+    if (e.kind != CmdProto::K_TRANSLATOR) { Why(why, whySize, "a reserved kind (HUD / camp commands come with WP-32 / WP-61)"); return V_KIND; }
+    if (e.cat > 2) { Why(why, whySize, "category above 2"); return V_CATEGORY; }
+    const Rule r = RuleOf(e.cat, e.code, fromHost);
+    if (r.refuse != V_OK) {
+        switch (r.refuse) {
+            case V_FORBIDDEN: Why(why, whySize, "a code that never travels (save, load, mission start, map, 400 ms tick, console)"); break;
+            case V_HOST_ONLY: Why(why, whySize, "the end of the mission (category 0 code 42) from a client"); break;
+            case V_INTERNAL:  Why(why, whySize, "a code only the game makes inside itself"); break;
+            case V_LOCAL:     Why(why, whySize, "a LOCAL code (never in a frame)"); break;
+            case V_UNKNOWN:   Why(why, whySize, "a code on no list"); break;
+            default:          Why(why, whySize, "category"); break;
+        }
+        return r.refuse;
+    }
+    // flags: the world point always (the sender's ScreenToWorld; without it the receiver would compute one from the
+    // command's camera), never the plan-B target
+    if (e.flags & ~CmdProto::F_KNOWN) { Why(why, whySize, "unknown flag bits"); return V_FLAGS; }
+    if (e.flags & CmdProto::F_HAS_TARGET) { Why(why, whySize, "F_HAS_TARGET (plan B of 4.4 is not in this build)"); return V_FLAGS; }
+    if (!(e.flags & CmdProto::F_HAS_WORLD)) { Why(why, whySize, "no world point (F_HAS_WORLD)"); return V_FLAGS; }
+    const uint8_t argKind = e.flags & CmdProto::F_ARG_MASK;
+    // parameter
+    bool pOk = true;
+    switch (r.param) {
+        case PR_ZERO:       pOk = e.param == 0; break;
+        case PR_SLOT:       pOk = e.param <= 2; break;
+        case PR_HUD:        pOk = e.param <= 2; break;
+        case PR_BIN:        pOk = e.param <= 1; break;
+        case PR_WHEEL:      pOk = e.param <= 2; break;
+        case PR_BUTTONS:    pOk = e.param != 0 && (e.param & ~0xDBu) == 0; break;
+        case PR_ACTION:     pOk = e.param <= 0xFFFF && (e.param == 0 || e.arg != 0); break;  // an action needs its hero
+        case PR_ACTION_REQ: pOk = e.param <= 0xFFFF; break;
+        default:            pOk = false; break;
+    }
+    if (!pOk) { Why(why, whySize, "the parameter is out of its range"); return V_PARAM; }
+    // argument
+    switch (r.arg) {
+        case AR_NONE:
+            if (argKind != CmdProto::F_ARG_NONE || e.arg != 0) { Why(why, whySize, "an argument where none belongs"); return V_FLAGS; }
+            break;
+        case AR_ZERO:
+            if (argKind != CmdProto::F_ARG_NONE || e.arg != 0) { Why(why, whySize, "the argument must be 0"); return V_ARG; }
+            break;
+        case AR_OPT_HERO:
+            if (argKind != CmdProto::F_ARG_NONE && argKind != CmdProto::F_ARG_ELEMENT) { Why(why, whySize, "the argument is not a hero"); return V_FLAGS; }
+            if ((argKind == CmdProto::F_ARG_ELEMENT) != (e.arg != 0)) { Why(why, whySize, "the argument's kind and value disagree"); return V_FLAGS; }
+            break;
+        case AR_HERO:
+            if (argKind != CmdProto::F_ARG_ELEMENT || e.arg == 0) { Why(why, whySize, "a hero of the party is required"); return V_ARG; }
+            break;
+    }
+    // floats (CmdProto::Decode checked finite and +-1e6)
+    if (!InRange(e.pointer[0], kPointerMin, kPointerMax) || !InRange(e.pointer[1], kPointerMin, kPointerMax)) {
+        Why(why, whySize, "the pointer is outside any game frame"); return V_FLOAT;
+    }
+    if (!InRange(e.camera[0], kWorldMin, kWorldMax) || !InRange(e.camera[1], kWorldMin, kWorldMax) ||
+        !InRange(e.world[0], kWorldMin, kWorldMax) || !InRange(e.world[1], kWorldMin, kWorldMax)) {
+        Why(why, whySize, "the camera or the world point is outside any map"); return V_FLOAT;
+    }
+    if (!InRange(e.zoom, kZoomMin, kZoomMax)) { Why(why, whySize, "the zoom is outside 0.05..16"); return V_FLOAT; }
+    if (!InRange(e.viewport[0], kViewportMin, kViewportMax) || !InRange(e.viewport[1], kViewportMin, kViewportMax)) {
+        Why(why, whySize, "the viewport is outside 16..16384"); return V_FLOAT;
+    }
+    return V_OK;
+}
+
+// CmdProto::Decode + CheckEvent
+inline uint8_t CheckEventBytes(const uint8_t* p, size_t n, bool fromHost, CmdEvent& e, char* why, size_t whySize) {
+    std::memset(&e, 0, sizeof(e));
+    const CmdProto::DecodeResult d = CmdProto::Decode(p, n, e);
+    switch (d) {
+        case CmdProto::D_OK:       break;
+        case CmdProto::D_SIZE:     Why(why, whySize, "an event of another size"); return V_SIZE;
+        case CmdProto::D_KIND:     Why(why, whySize, "a kind that does not exist"); return V_KIND;
+        case CmdProto::D_RESERVED: Why(why, whySize, "a reserved kind (HUD / camp commands come with WP-32 / WP-61)"); return V_KIND;
+        case CmdProto::D_CATEGORY: Why(why, whySize, "category above 2"); return V_CATEGORY;
+        case CmdProto::D_FLAGS:    Why(why, whySize, "flags / the argument's kind"); return V_FLAGS;
+        case CmdProto::D_FLOAT:    Why(why, whySize, "a float that is not finite or out of +-1e6 / the zoom out of 0.01..100"); return V_FLOAT;
+    }
+    return CheckEvent(e, fromHost, why, whySize);
+}
+
+// a control record of an INPUT frame (coop_proto_lockstep.h): only the host's, only the kinds this build makes
+inline uint8_t CheckCtl(uint8_t kind, const uint8_t* data, size_t len, bool fromHost, char* why, size_t whySize) {
+    if (!fromHost) { Why(why, whySize, "a control record from a client"); return V_CTL; }
+    if (kind == LockProto::C_SET_DELAY) {
+        if (len != 1 || data[0] > LockProto::kMaxDelay) { Why(why, whySize, "SET_DELAY of a wrong size or value"); return V_CTL; }
+        return V_OK;
+    }
+    if (kind == LockProto::C_SAVE_POINT) {
+        if (len != 0) { Why(why, whySize, "SAVE_POINT with a payload"); return V_CTL; }
+        return V_OK;
+    }
+    Why(why, whySize, "a control kind this build does not make (DROP_PLAYER, DESELECT_ALL, TEST_CHEAT, unknown)");
+    return V_CTL;
+}
+
+// A whole INPUT payload of player `sender` (the host stamped the number): its structure, its control records, every
+// command - what the bytes decide. badEvent = the index of the refused command (-1: the structure or a control record).
+inline uint8_t CheckInput(const uint8_t* p, size_t n, uint8_t sender, int* badEvent, CmdEvent* badEv, char* why, size_t whySize) {
+    if (badEvent) *badEvent = -1;
+    LockProto::InputView v;
+    const LockProto::InputErr pe = LockProto::ParseInput(p, n, v);
+    if (pe != LockProto::InputErr::None) { Why(why, whySize, LockProto::InputErrText(pe)); return V_STRUCTURE; }
+    const bool fromHost = sender == LockProto::kHostPlayer;
+    size_t off = 0;
+    for (unsigned i = 0; i < v.h.nCtl; ++i) {
+        const uint8_t kind = v.ctl[off], len = v.ctl[off + 1];
+        const uint8_t r = CheckCtl(kind, v.ctl + off + 2, len, fromHost, why, whySize);
+        if (r != V_OK) return r;
+        off += 2u + len;
+    }
+    off = 0;
+    for (unsigned i = 0; i < v.h.nEvents; ++i) {
+        const uint8_t len = v.events[off];
+        CmdEvent e;
+        const uint8_t r = CheckEventBytes(v.events + off + 1, len, fromHost, e, why, whySize);
+        if (r != V_OK) {
+            if (badEvent) *badEvent = static_cast<int>(i);
+            if (badEv) *badEv = e;
+            return r;
+        }
+        off += 1u + len;
+    }
+    return V_OK;
+}
+
+// ---- the session's messages (coop_session; docs\COOP_PLAN.md appendix B, application types 0x30..0x4F) --------------
+enum : uint8_t {
+    T_HELLO      = 0x30,   // client -> host: who I am (protocol 2: kHelloLen bytes; protocol 1 had 112 - refused with its reason)
+    T_WELCOME    = 0x31,   // host -> client: accepted
+    T_REJECT     = 0x32,   // host -> client: refused - u8 reason, u8 0, the reason in Polish (ASCII)
+    T_SYNC_READY = 0x33,
+    T_SYNC_GO    = 0x34,
+    T_SYNC_ABORT = 0x35,
+    T_PARK       = 0x36,
+};
+inline constexpr uint16_t kSessionProto = 2;          // WP-21c: HELLO with the language, the data, the settings
+inline constexpr size_t kHelloV1Len = 112;            // WP-21b's HELLO (still let through by the transport: refused with its reason)
+inline constexpr size_t kHelloLen = 256;
+inline constexpr size_t kWelcomeV1Len = 40;
+inline constexpr size_t kWelcomeLen = 48;             // + the host's identity digest
+inline constexpr int    kGroups = 11;                 // the data manifest's groups (GroupName)
+
+// HELLO (protocol 2), little-endian:
+//   +0 u16 version | +2 u16 last epoch | +4 u32 CRC-32 of winmm.dll | +8 u32 its size | +12 u32 Game.exe's size (log)
+//   +16 u32 its PE time stamp (log) | +20 u32 CRC of its code and data (ExeIdentity; the hard condition) | +24 u16 x87 word
+//   +26 u8 InputDelay (not binding) | +27 u8 flags (bit 0: test mode) | +28 name[32] | +60 CPU[48]
+//   +108 u16 Game.exe's PE Characteristics (log; 0x0020 = LARGE_ADDRESS_AWARE) | +110 u16 language (the folder's number)
+//   +112 u8 Renderer | +113 u8 FullHeightView | +114 u8 UIScale (INI) | +115 u8 the interface's factor in force
+//   +116 u16 the HUD band of the camera's clamps in the tick (FullHeightView ? 80 x factor : 80; the hard condition)
+//   +118 u16 internal width | +120 u16 height | +122 u8 HDView | +123 u8 SmoothZoom | +124 u32 profile +0x1C (log)
+//   +128 u8 profile +0x51 | +129 u8 +0x53 | +130 u16 0 | +132 u32 files in the manifest | +136 u64 the manifest's digest
+//   +144 u8 groups (kGroups) | +145 u8 0 | +146 u16 0 | +148 kGroups x u64 the groups' digests | +236 u32 tick ms (log)
+//   +240 u64 the identity digest (IdentityDigest of the hard fields) | +248 u64 0
+enum : size_t {
+    H_VERSION = 0, H_EPOCH = 2, H_BUILD_CRC = 4, H_BUILD_SIZE = 8, H_EXE_SIZE = 12, H_EXE_STAMP = 16, H_EXE_CODE = 20, H_X87 = 24,
+    H_DELAY = 26, H_FLAGS = 27, H_NAME = 28, H_CPU = 60, H_EXE_CHAR = 108, H_LANG = 110, H_RENDERER = 112, H_FULLH = 113,
+    H_UISCALE = 114, H_UIFACTOR = 115, H_BAND = 116, H_WIDTH = 118, H_HEIGHT = 120, H_HDVIEW = 122, H_SMOOTHZOOM = 123,
+    H_PROF1C = 124, H_PROF51 = 128, H_PROF53 = 129, H_FILES = 132, H_MANIFEST = 136, H_NGROUPS = 144, H_GROUPS = 148,
+    H_TICKMS = 236, H_DIGEST = 240,
+};
+static_assert(H_GROUPS + kGroups * 8 <= H_TICKMS, "HELLO groups overlap");
+// WELCOME (protocol 2): +0 u16 version | +2 u8 the client's player number | +3 u8 D0 | +4 u16 N | +6 u16 0 | +8 name[32]
+//   | +40 u64 the host's identity digest (the client compares it with its own - a host that skipped a check is left)
+enum : size_t { W_VERSION = 0, W_PLAYER = 2, W_D0 = 3, W_DEEP = 4, W_NAME = 8, W_DIGEST = 40 };
+
+// REJECT reasons
+enum : uint8_t { RJ_VERSION = 1, RJ_BUILD = 2, RJ_EXE = 3, RJ_STATE = 4, RJ_LANG = 5, RJ_DATA = 6, RJ_SETTINGS = 7 };
+
+// the manifest's groups: DATA\<dir> by the first folder, the language folder split into its texts and the rest
+inline const char* GroupName(int g) {
+    static const char* const kNames[kGroups] = {
+        "DATA\\Levels", "DATA\\Characters", "DATA\\Animations", "DATA\\Configuration", "DATA\\Text", "DATA\\Interface",
+        "DATA\\Sounds", "DATA\\Musics", "DATA (other files)", "<lang>\\Data\\Text", "<lang> (other files)" };
+    return (g >= 0 && g < kGroups) ? kNames[g] : "?";
+}
+
+inline uint64_t Fnv64(uint64_t h, const void* data, size_t n) {
+    const auto* p = static_cast<const uint8_t*>(data);
+    for (size_t i = 0; i < n; ++i) { h ^= p[i]; h *= 1099511628211ull; }
+    return h;
+}
+inline constexpr uint64_t kFnv64Init = 14695981039346656037ull;
+
+// The hard part of a HELLO in one number (the host puts its own into WELCOME): protocol, build, Game.exe's code and data,
+// language, the data manifest, Renderer = 1, the HUD band.
+inline uint64_t IdentityDigest(const uint8_t* hello) {
+    uint64_t h = kFnv64Init;
+    h = Fnv64(h, hello + H_VERSION, 2);
+    h = Fnv64(h, hello + H_BUILD_CRC, 8);
+    h = Fnv64(h, hello + H_EXE_CODE, 4);
+    h = Fnv64(h, hello + H_LANG, 2);
+    h = Fnv64(h, hello + H_RENDERER, 1);
+    h = Fnv64(h, hello + H_BAND, 2);
+    h = Fnv64(h, hello + H_FILES, 12);
+    return h;
+}
+
+// ---- Game.exe's identity (the coordinator, 2026-11-30): the code and data, not the whole file ------------------------
+// Two of the user's PCs have Game.exe files differing in ONE byte - file offset 0x116, the PE header's Characteristics
+// (0x012F here, 0x010F on the laptop: the LARGE_ADDRESS_AWARE bit of a "4GB patch") - and replay the same simulation.
+// So the handshake compares a CRC-32 over the sections with code or initialised data (not .rsrc / .reloc: resources and
+// relocations are no logic): each one's name, virtual address, virtual size, raw size, flags and raw bytes, plus the
+// entry point, the image base and the image size. Left out: the DOS stub, Characteristics, CheckSum, the time stamp, the
+// linker versions, DllCharacteristics, the stack / heap sizes - fields a patch tool may touch without touching the code.
+struct ExeId {
+    bool     ok;
+    uint32_t codeCrc;          // the hard condition
+    uint32_t size, stamp;      // the file's size, the PE time stamp (logged)
+    uint16_t characteristics;  // FileHeader.Characteristics (logged)
+    uint16_t sections;         // sections in the CRC
+    uint32_t codeBytes;        // raw bytes in the CRC
+};
+inline uint32_t Rd32(const uint8_t* p) { return uint32_t(p[0]) | (uint32_t(p[1]) << 8) | (uint32_t(p[2]) << 16) | (uint32_t(p[3]) << 24); }
+inline uint16_t Rd16(const uint8_t* p) { return uint16_t(p[0] | (p[1] << 8)); }
+
+inline bool ExeIdentity(const uint8_t* f, size_t n, ExeId& id) {
+    std::memset(&id, 0, sizeof(id));
+    id.size = static_cast<uint32_t>(n);
+    if (n < 0x40 || f[0] != 'M' || f[1] != 'Z') return false;
+    const uint32_t nt = Rd32(f + 0x3C);
+    if (nt > n || n - nt < 24 || std::memcmp(f + nt, "PE\0\0", 4) != 0) return false;
+    const uint16_t nSec = Rd16(f + nt + 6), optSize = Rd16(f + nt + 20);
+    id.stamp = Rd32(f + nt + 8);
+    id.characteristics = Rd16(f + nt + 22);
+    const size_t opt = nt + 24;
+    if (n - opt < optSize || optSize < 0x60 || Rd16(f + opt) != 0x10B) return false;    // PE32 only
+    uint32_t crc = 0;
+    // the entry point, the image base, the image size
+    crc = NetProto::Crc32(crc, f + opt + 16, 4);
+    crc = NetProto::Crc32(crc, f + opt + 28, 4);
+    crc = NetProto::Crc32(crc, f + opt + 56, 4);
+    const size_t secTab = opt + optSize;
+    if (nSec == 0 || nSec > 96 || secTab > n || n - secTab < size_t(nSec) * 40) return false;
+    for (unsigned i = 0; i < nSec; ++i) {
+        const uint8_t* s = f + secTab + size_t(i) * 40;
+        const uint32_t ch = Rd32(s + 36);
+        if (!(ch & (0x00000020u | 0x00000040u))) continue;                          // code / initialised data
+        if (!std::memcmp(s, ".rsrc\0\0\0", 8) || !std::memcmp(s, ".reloc\0\0", 8)) continue;
+        const uint32_t rawSize = Rd32(s + 16), rawPtr = Rd32(s + 20);
+        if (rawPtr > n || rawSize > n - rawPtr) return false;
+        crc = NetProto::Crc32(crc, s, 8);           // name
+        crc = NetProto::Crc32(crc, s + 8, 4);       // virtual size
+        crc = NetProto::Crc32(crc, s + 12, 4);      // virtual address
+        crc = NetProto::Crc32(crc, s + 16, 4);      // raw size
+        crc = NetProto::Crc32(crc, s + 36, 4);      // flags
+        crc = NetProto::Crc32(crc, f + rawPtr, rawSize);
+        ++id.sections;
+        id.codeBytes += rawSize;
+    }
+    if (!id.sections) return false;
+    id.codeCrc = crc;
+    id.ok = true;
+    return true;
+}
+
+} // namespace Coop::ValidProto
+
+#if SHERWOODFIX_COOP
+#include "coop.h"
+
+namespace Coop::Valid {
+    using ValidProto::Reason;
+
+    struct Info {
+        uint8_t  reason;            // ValidProto::Reason
+        int      event;             // the refused command's index in its frame (-1 = none / the frame / a control record)
+        uint8_t  cat;
+        uint16_t code;
+        uint32_t param, arg;
+        char     why[112];
+    };
+
+    // At receipt (coop_session, game thread, BEFORE the lockstep core): a whole INPUT payload of player `sender` (stamped by
+    // the host). Everything the bytes decide, and - where the level's state can be read now (a level runs, no load) - the
+    // hero ids (a hero of this level's party, now or before) and the heroes' actions. false = a protocol error.
+    bool OnReceipt(const uint8_t* p, size_t n, uint8_t sender, Info& info);
+
+    // At the sender (coop_session, the frame being closed): the same rules for a local command - a correct player never
+    // sends what the others refuse. false = not sent (logged by the caller).
+    bool OnSend(const CmdProto::CmdEvent& e, uint8_t player, Info& info);
+
+    // At execution (coop_cmd, the command stage of the tick - the same state on every machine): the command rebuilt from
+    // checked scalars. Skip = not executed (the hero left the party meanwhile); Refuse = not executed AND a protocol
+    // error of its sender (an id that was never a hero of this level, an action the hero does not have).
+    enum class Verdict : uint8_t { Ok, Skip, Refuse };
+    struct Exec {
+        uint32_t cat, code, param;
+        uint32_t argPtr;            // the hero (pointer of THIS machine) or 0
+        float    pos[2];            // category 1: the event's position
+        float    camera[2], zoom, viewport[2], world[2];
+        bool     hasWorld;
+        bool     clamped;           // the world point or the camera was moved into the map
+    };
+    Verdict OnExecute(uint8_t* E, const CmdProto::CmdEvent& e, uint8_t player, Exec& out, Info& info);
+
+    // The command stage (coop_cmd, before the commands of the tick): the party's ids join the level's set; a new RHGame
+    // (coop_cmd, when the translator objects are made / released) starts the set anew.
+    void NoteParty(uint8_t* E);
+    void LevelReset();
+
+    // counters of coop_session's own drops (the order of the session's messages; the core's rejections)
+    void CountOrder();
+    void CountCore();
+
+    // ---- the handshake's data (coop_session HELLO) --------------------------------------------------------------------
+    struct Manifest {
+        bool     done, ok;
+        uint16_t lang;              // the language folder's number (1045); 0 = none found
+        char     langDir[16];
+        uint32_t files, contentFiles;
+        uint64_t contentBytes;
+        uint64_t all;
+        uint64_t group[ValidProto::kGroups];
+        uint32_t groupFiles[ValidProto::kGroups];
+        uint32_t ms;
+    };
+    // DATA\ (without Savegame* and *.log) and the language folder: per group the sorted list of (path, size) and, for the
+    // files of the logic (DATA\Levels *.rhm / *.scb / *.rhp, Characters, Animations, Configuration, Text, robinhood.dic,
+    // <lang>\Data\Text), the CRC-32 of the content. Computed once per process (the first co host / co join), then cached.
+    const Manifest& GetManifest();
+    // Game.exe's identity over its code and data (ValidProto::ExeIdentity of the file on disk) - once per process
+    const ValidProto::ExeId& GetExeId();
+
+    bool Install();                 // from Session::Install(): "co valid"
+    void Describe(char* out, size_t size);
+}
+#endif

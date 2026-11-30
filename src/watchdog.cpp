@@ -4,6 +4,7 @@
 #include "logger.h"
 #include "test_harness.h"
 #include "window_manager.h"
+#include "coop/coop_session.h"
 
 #include <MinHook.h>
 #include <tlhelp32.h>
@@ -238,6 +239,9 @@ namespace {
     // and nothing in it is needed: end the process now.
     VOID WINAPI Hook_ExitProcess(UINT code) {
         if (!g_exiting.exchange(true)) {
+#if SHERWOODFIX_COOP
+            if (Coop::Enabled()) Coop::Session::Shutdown("the game ends");     // WP-21c (WP-INT): BYE(Leaving), not a reset
+#endif
             g_stop.store(true, std::memory_order_relaxed);
             Diag::StopProfiler();
             Logger::Info("ExitProcess(%u) on thread %lu - ending the process directly.", code, GetCurrentThreadId());

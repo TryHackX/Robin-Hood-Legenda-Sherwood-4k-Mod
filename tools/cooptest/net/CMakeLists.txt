@@ -41,3 +41,16 @@ target_compile_options(net_test PRIVATE /W4 /utf-8 /permissive-)
 # checks that neither is loaded before the first Host() / Join().
 target_link_libraries(net_test PRIVATE ws2_32 bcrypt advapi32 delayimp)
 target_link_options(net_test PRIVATE /DELAYLOAD:ws2_32.dll /DELAYLOAD:bcrypt.dll)
+
+# coop_attack (WP-21c, criterion A2.5): the hostile client against a laboratory host instance - malformed and hostile
+# frames, messages out of order, HELLOs that differ; --exetest: Game.exe's identity (LARGE_ADDRESS_AWARE only vs a code
+# byte). The rules come from src\coop\coop_valid.h (the pure part, Coop::ValidProto). Loopback only.
+add_executable(coop_attack
+    coop_attack.cpp
+    ${SRC_DIR}/coop/coop_net.cpp
+)
+target_include_directories(coop_attack PRIVATE ${SRC_DIR}/coop ${SRC_DIR})
+target_compile_definitions(coop_attack PRIVATE SHERWOODFIX_COOP=1 WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS)
+target_compile_options(coop_attack PRIVATE /W4 /utf-8 /permissive-)
+target_link_libraries(coop_attack PRIVATE ws2_32 bcrypt advapi32 delayimp)
+target_link_options(coop_attack PRIVATE /DELAYLOAD:ws2_32.dll /DELAYLOAD:bcrypt.dll)

@@ -6,6 +6,7 @@
 #include "coop_proto_lockstep.h"
 #include "coop_sync.h"
 #include "coop_session.h"
+#include "coop_valid.h"
 #include "../logger.h"
 
 #include <windows.h>
@@ -225,12 +226,6 @@ int TeamIndexOf(uint8_t* E, uint32_t hero) {
     for (int i = 0; i < n; ++i) if (b[i] == hero) return i;
     return -1;
 }
-uint32_t TeamById(uint8_t* E, uint32_t id) {
-    const int n = TeamCount(E);
-    const auto* b = At<uint32_t*>(E, E_TeamBegin);
-    for (int i = 0; i < n; ++i) if (b[i] && U32(reinterpret_cast<const uint8_t*>(b[i]), 0x0C) == id) return b[i];
-    return 0;
-}
 // the selected heroes' element ids in list order (the list E+0x49F8: sentinel node {next, prev, value})
 int ReadSelection(uint8_t* E, uint32_t* ids, int max, uint32_t* ptrs = nullptr) {
     const uint32_t count = U32(E, E_SelCount);
@@ -395,11 +390,18 @@ void Execute(const Item& it, uint8_t* E) {
     x.ev = it.ev;
     uint8_t* obj = it.player < kMaxPlayers ? g_player[it.player] : nullptr;
     alignas(8) uint8_t ev[0x20];
-    uint32_t argPtr = 0;
-    if (!obj) x.skip = "no translator for that player";
-    else if (it.ev.kind != K_TRANSLATOR) x.skip = "a reserved kind (not executed by this build)";
-    else if (it.ev.cat == 2 && it.ev.arg && !(argPtr = TeamById(E, it.ev.arg))) x.skip = "the hero is not in the party";
-    else if (!BuildEvent(ev, it.ev.cat, it.ev.code, it.ev.param, argPtr, it.ev.pointer)) x.skip = "category";
+    // WP-21c: the command rebuilt from checked scalars (coop_valid) - the allow-list, the hero of THIS machine's party, his
+    // action, the floats bounded and the world point / camera inside the map - the same verdict on every machine; a
+    // command a correct player cannot make is also a protocol error of its sender (the session drops him)
+    Valid::Exec v{};
+    Valid::Info vi{};
+    const Valid::Verdict vd = Valid::OnExecute(E, it.ev, it.player, v, vi);
+    if (vd != Valid::Verdict::Ok) {
+        x.skip = vd == Valid::Verdict::Skip ? "the hero is not in the party any more" : ValidProto::ReasonText(vi.reason);
+        if (vd == Valid::Verdict::Refuse) Session::RefuseSender(it.player, vi.reason, vi.why);
+    }
+    else if (!obj) x.skip = "no translator for that player";
+    else if (!BuildEvent(ev, v.cat, v.code, v.param, v.argPtr, v.pos)) x.skip = "category";
     if (x.skip) {
         ++g_n.skipped;
         NoteLimited(g_n.anomalies, 20, "command %u of player %u (category %u code %u) not executed at tick %u: %s.", it.seq,
@@ -413,12 +415,12 @@ void Execute(const Item& it, uint8_t* E) {
     std::memcpy(view, E + E_Viewport, 8);
     std::memcpy(&zoom, E + E_Zoom, 4);
     const uint8_t inputOn = E[E_InputOn];
-    std::memcpy(E + E_Camera, it.ev.camera, 8);
-    std::memcpy(E + E_Viewport, it.ev.viewport, 8);
-    std::memcpy(E + E_Zoom, &it.ev.zoom, 4);
+    std::memcpy(E + E_Camera, v.camera, 8);
+    std::memcpy(E + E_Viewport, v.viewport, 8);
+    std::memcpy(E + E_Zoom, &v.zoom, 4);
     E[E_InputOn] = 1;
-    g_s2wArmed = (it.ev.flags & F_HAS_WORLD) != 0;
-    std::memcpy(g_s2wWorld, it.ev.world, 8);
+    g_s2wArmed = v.hasWorld;
+    std::memcpy(g_s2wWorld, v.world, 8);
     g_exec = &x;
     {
         ContextScope context(Ctx::Command, it.player);
@@ -431,8 +433,8 @@ void Execute(const Item& it, uint8_t* E) {
     // it made (centring on a hero) when the live camera stood where it was when the command was taken
     float now[2];
     std::memcpy(now, E + E_Camera, 8);
-    const bool moved = std::memcmp(now, it.ev.camera, 8) != 0;
-    const bool liveWasThere = std::memcmp(cam, it.ev.camera, 8) == 0;
+    const bool moved = std::memcmp(now, v.camera, 8) != 0;
+    const bool liveWasThere = std::memcmp(cam, v.camera, 8) == 0;
     if (moved && it.player == LocalPlayer() && liveWasThere) x.camKept = true;
     else std::memcpy(E + E_Camera, cam, 8);
     std::memcpy(E + E_Viewport, view, 8);
@@ -530,6 +532,7 @@ bool StageCommands(Tick::Info& t) {
     const uint32_t T = g_levelTick;
     if (!g_levelStarted) LevelStart(E);
     if (g_obs && g_obs->phaseStart) g_obs->phaseStart(T, E);
+    Valid::NoteParty(E);                    // WP-21c: the party's ids join this level's set (a hero who leaves stays known)
     RunFrame(T, E);                         // the frame of T+D was closed at stage 100 (coop_session, WP-21a)
     g_fightBefore = Fighting(E);            // the condition of the Tick block 0x004C7633 (trial, see StageTickEnd)
     g_levelTick = T + 1;
@@ -701,14 +704,16 @@ uint32_t TakeSession(uint8_t* tr, uint8_t* ev, uint32_t cat, uint32_t code, uint
                      g_levelTick + static_cast<uint32_t>(Delay()));
         return 0;
     }
-    if (code == 12) {
-        // the quick load: at once, locally; it ends the epoch with a load (coop_session; -> SYNC, WP-22); the open frame goes
-        ++g_n.loads;
+    if (code == 12 || code == 41 || code == 44) {
+        // the quick load (12), the mission's start (41) and the campaign map (44): at once, locally - never in a frame
+        // (docs\COOP_PLAN.md §3.3; WP-21c: the clients' validation refuses them from the network, so the host must not send
+        // them); each ends the epoch (a load / another RHGame / the map - the SYNC that follows: WP-22, WP-41a)
+        if (code == 12) ++g_n.loads;
         const uint32_t r = o_Translator(tr, nullptr, ev);
-        ResetQueue("the quick load (category 0 code 12) ran at once");
+        ResetQueue(code == 12 ? "the quick load (category 0 code 12) ran at once" : "category 0 code 41 / 44 ran at once (the host's dialog)");
         return r;
     }
-    return TakeSimulation(tr, ev, cat, code, param, true);     // 41, 42, 44: events of the host's frame
+    return TakeSimulation(tr, ev, cat, code, param, true);     // 42: an event of the host's frame
 }
 
 uint32_t TopLevel(uint8_t* tr, uint8_t* ev) {
@@ -879,6 +884,7 @@ void MakeObjects(uint8_t* game) {
     g_levelStarted = false;
     g_worldIn = false;
     g_seq = 0;
+    Valid::LevelReset();                // WP-21c: a new RHGame - the set of its party's ids starts anew
     g_ok = ok;
     if (ok) SetLiveTranslator(live);     // LiveTranslator() = the live object for the whole level
     Logger::Info("Coop: cmd - RHGame %p: translator objects %s - live %p, world %p, player 0 %p; listeners %d (copied %d); the swing "

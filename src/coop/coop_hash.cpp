@@ -675,6 +675,12 @@ const Range kSpriteContested[] = { {0x193, 0x194}, {0x1A0, 0x1B1} };
 // reader), S+0x19A..0x19D (the drawn frame's size: the drawing's 0x005BA130). S+0x193 and the rectangle S+0x1A0 are
 // contested and set canonically by coop_contest before the phases.
 const Range kSpriteMask[] = { {0x18A, 0x18C}, {0x192, 0x193}, {0x19A, 0x19E} };
+// G0 (H0 for SYNC): S+0x184 (u16, the sprite's current animation frame, written 0x005B5F0B) of a few sprites is left
+// different by the load path - in place (the same RHGame) / through a new RHGame (docs\coop\WP-13.md §4.3: the only
+// difference of H0's core) - and tick 0 sets it again before anything reads it (the replays: the light hash, rand()
+// and the full hash's core equal from tick 0). Out of H0 only (DeepLoad); the hash after a tick keeps it.
+const Range kSpriteLoadMask[] = { {0x184, 0x186} };
+bool g_loadMask = false;   // set by DeepLoad() for its one hash
 // WP-12b: RHTitbits' records whose +0x06 (animation) / +0x08 (frame) / +0x0A (sub-step) are the drawing's - kinds 1, 2,
 // 13 (0x005C675F) and 14 (0x005C67C1) step them per drawn frame when on screen, kind 9 (0x005C4FFF) chooses them and
 // RHTitbits::Update only cycles them (0x005C7EFA); nothing else reads them. Other kinds' +0x08 is a lifetime counter of
@@ -950,6 +956,7 @@ void OnRawWrite(const uint8_t* p, uint32_t n, uintptr_t ret0) {
                         clsOff = off;
                         exactSpr = s;
                         if (g_sprLocal) cut(kSpriteMask, std::size(kSpriteMask), off);
+                        if (g_loadMask) cut(kSpriteLoadMask, std::size(kSpriteLoadMask), off);
                         ccut(kSpriteContested, std::size(kSpriteContested), off);
                     }
                 }
@@ -1719,6 +1726,13 @@ bool Valid() { return g_valid; }
 uint64_t LightNow(uint8_t* engine, int* elements) { return LightNowImpl(engine, elements); }
 
 bool Deep(uint8_t* engine, uint8_t* game, int slot, DeepInfo& out, const char* why) { return DeepImpl(engine, game, slot, out, why); }
+
+bool DeepLoad(uint8_t* engine, uint8_t* game, DeepInfo& out, const char* why) {
+    g_loadMask = true;
+    const bool ok = DeepImpl(engine, game, -1, out, why);
+    g_loadMask = false;
+    return ok;
+}
 
 const DeepInfo* DeepOfAttempt(uint8_t* engine, uint8_t* game, uint32_t attempt) {
     if (g_cacheAttempt != attempt) {

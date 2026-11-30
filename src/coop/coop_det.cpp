@@ -5,6 +5,7 @@
 #include "coop_tick.h"
 #include "../logger.h"
 #include "../timing.h"
+#include "../test_harness.h"
 
 #include <windows.h>
 #include <intrin.h>
@@ -14,6 +15,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <iterator>
 
 #pragma intrinsic(_ReturnAddress)
 
@@ -364,6 +366,52 @@ uint32_t __fastcall Hook_PathStart(void* self, void* edx) {
     return r;
 }
 
+// G0 (A1.4): the noise probe - what the hidden sources WOULD have given an NPC in a phase: the game's own query
+// 0x005B3C40 (thiscall(source, float pos[3]), ret 4 -> ax; reads the source's flag +0x4C and points, writes nothing) at
+// the NPC's position [S+0x10] (as 0x0048A8CA..0x0048A938 does) for each source of the list (0x005B4E00, thiscall(list,
+// i), ret 4). Diagnosis only (co noise probe on|off, test: SHERWOODFIX_COOP_NOISEPROBE=1): a scene exercises the guards'
+// hearing when a source reaches an NPC above its decayed noise ("raised").
+using PFN_SrcAt  = uint8_t*(__fastcall*)(uint8_t* list, void* edx, uint32_t i);
+using PFN_SrcVol = uint32_t(__fastcall*)(uint8_t* src, void* edx, const float* pos);
+constexpr uintptr_t kAddrSrcAt = 0x005B4E00, kAddrSrcVol = 0x005B3C40;
+struct NoiseProbe {
+    bool     on;
+    uint32_t calls, hits, raised, maxVol, firstTick, nNpc;
+    uint32_t npc[32];
+};
+NoiseProbe g_probe{};
+
+void ProbeSources(uint8_t* npc, uint8_t* list, uint32_t noise) {
+    const uint32_t b = *reinterpret_cast<const uint32_t*>(list + 8), e = *reinterpret_cast<const uint32_t*>(list + 0xC);
+    if (!b || e <= b) return;
+    const uint32_t n = (e - b) / 4;
+    const uint8_t* S = *reinterpret_cast<uint8_t* const*>(npc + 0x50);
+    if (!S) return;
+    float pos[3];
+    std::memcpy(pos, S + 0x10, sizeof(pos));
+    ++g_probe.calls;
+    uint32_t best = 0, bestI = 0;
+    for (uint32_t i = 0; i < n; ++i) {
+        uint8_t* src = reinterpret_cast<PFN_SrcAt>(kAddrSrcAt)(list, nullptr, i);
+        if (!src) continue;
+        const uint32_t v = reinterpret_cast<PFN_SrcVol>(kAddrSrcVol)(src, nullptr, pos) & 0xFFFFu;
+        if (v > best) { best = v; bestI = i; }
+    }
+    if (!best) return;
+    ++g_probe.hits;
+    if (best > g_probe.maxVol) g_probe.maxVol = best;
+    if (best <= (noise & 0xFFFFu)) return;
+    if (!g_probe.raised) g_probe.firstTick = Cmd::LevelTick();
+    ++g_probe.raised;
+    const uint32_t id = *reinterpret_cast<const uint32_t*>(npc + 0xC);
+    for (uint32_t k = 0; k < g_probe.nNpc; ++k) if (g_probe.npc[k] == id) return;
+    if (g_probe.nNpc < std::size(g_probe.npc)) {
+        g_probe.npc[g_probe.nNpc++] = id;
+        Logger::Info("Coop: det - noise probe: NPC %u at %.0f,%.0f - source %u of %u would give %u over its noise %u (level tick %u).",
+                     id, pos[0], pos[1], bestI, n, best, noise & 0xFFFFu, Cmd::LevelTick());
+    }
+}
+
 // the NPC's ambient noise (§2.9): the sources' list hidden for the call - no source counts, the noise only decays (the
 // game's own code: the same value whoever asks first at a tick - the tick's NPC step or the drawing 0x004D4C81)
 uint32_t __fastcall Hook_Noise(uint8_t* npc, void* edx) {
@@ -382,6 +430,7 @@ uint32_t __fastcall Hook_Noise(uint8_t* npc, void* edx) {
     *end = *begin;
     const uint32_t r = o_noise(npc, edx);
     *end = keep;
+    if (g_probe.on && Context() != Ctx::Live) ProbeSources(npc, src, r);
     return r;
 }
 
@@ -760,7 +809,9 @@ bool Verbs(const char* verb, const char* args, char* out, size_t size) {
     if (!std::strcmp(verb, "noise")) {
         if (!std::strcmp(args, "det")) g_noiseGame = false;
         else if (!std::strcmp(args, "game")) g_noiseGame = true;
-        else if (*args) { std::snprintf(out, size, "err usage: co noise det|game"); return true; }
+        else if (!std::strcmp(args, "probe on")) g_probe.on = true;
+        else if (!std::strcmp(args, "probe off")) g_probe.on = false;
+        else if (*args) { std::snprintf(out, size, "err usage: co noise det|game|probe on|probe off"); return true; }
         std::snprintf(out, size, "ok noise=%s (%s)", g_noiseGame ? "game" : "det",
                       g_noiseGame ? "the original: the sound sources registered by drawing count" : "no sound source counts - the NPC's noise only decays");
         return true;
@@ -886,6 +937,11 @@ void Describe(char* out, size_t size) {
                       "dialogs%u/%u/%u)", g_volOn ? "on" : "off", v.snapshots, v.restores, v.noSnapshot, v.elements, v.changed70, v.changed71,
                       v.changed92, v.changedA0, v.changedA4, v.frameZeroed, v.missing, v.dialogSaves, v.dialogRestores, v.dialogSkipped);
     }
+    const size_t used = std::strlen(out);
+    if (g_probe.on && used < size) {
+        std::snprintf(out + used, size - used, " probe=calls%u/hits%u/raised%u/npcs%u/max%u/first%u", g_probe.calls, g_probe.hits,
+                      g_probe.raised, g_probe.nNpc, g_probe.maxVol, g_probe.firstTick);
+    }
 }
 
 bool Install() {
@@ -914,6 +970,11 @@ bool Install() {
     Tick::AddStage(kStageCwBack, "det: the live x87 word back (if another)", nullptr, &StageCwBack);
     Cmd::AddDialogObserver(&OnDialogInPhase);
     AddCommands("coop_det", &Verbs);
+    if (TestHarness::Enabled()) {
+        char v[8] = {};
+        const DWORD n = GetEnvironmentVariableA("SHERWOODFIX_COOP_NOISEPROBE", v, sizeof(v));
+        g_probe.on = n > 0 && n < sizeof(v) && v[0] == '1';
+    }
     g_installed = true;
     const bool all = g_hRand && g_hSrand && g_hTime && g_hStep && g_hStart && g_hNoise && g_hSay;
     if (all) {

@@ -476,7 +476,9 @@ void TakeH0(uint8_t* E, uint8_t* game) {
             Hash::CensusNext(leaf);
         }
     }
-    const bool ok = Hash::DeepAvailable() && Hash::Deep(E, game, -1, d, "H0 (WP-13: after the load)") && d.ok;
+    // G0: without S+0x184 - in place and through a new RHGame the same H0 (core and camera; the total keeps the
+    // contested state, which the drawing before H0 changes and coop_contest sets canonically before the phases)
+    const bool ok = Hash::DeepAvailable() && Hash::DeepLoad(E, game, d, "H0 (WP-13: after the load)") && d.ok;
     g_last.h0Valid = ok;
     g_last.h0Total = ok ? d.total : 0;
     g_last.h0Core = ok ? d.core : 0;

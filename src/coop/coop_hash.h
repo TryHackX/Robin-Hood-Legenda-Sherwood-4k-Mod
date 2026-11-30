@@ -91,6 +91,9 @@ namespace Coop::Hash {
     // The full hash now. Game thread, a level running, not inside a dialog loop. slot 0 / 1 keeps its parts (per
     // element, per sub-serializer, per field of the engine) for DiffParts(); -1 keeps none.
     bool Deep(uint8_t* engine, uint8_t* game, int slot, DeepInfo& out, const char* why);
+    // G0: H0 of a load - the full hash without the sprites' S+0x184 (the animation frame tick 0 sets again; the load
+    // path - in place or a new RHGame - leaves it different). SYNC compares H0's core and camera (docs\coop\G0.md).
+    bool DeepLoad(uint8_t* engine, uint8_t* game, DeepInfo& out, const char* why);
     // The full hash of the tick of this attempt (after the tick; computed once per attempt, slot 0) - the barrier's
     // and the session's line share it.
     const DeepInfo* DeepOfAttempt(uint8_t* engine, uint8_t* game, uint32_t attempt);

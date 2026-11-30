@@ -51,6 +51,10 @@ const uint8_t kPrologPostInit[] = { 0x6A, 0xFF, 0x68, 0xC8, 0x14, 0x65, 0x00, 0x
 const uint8_t kPrologMenuCtor[] = { 0x6A, 0xFF, 0x68, 0x36, 0x52, 0x66, 0x00, 0x64, 0xA1, 0x00, 0x00, 0x00, 0x00 };
 const uint8_t kPrologInit[]     = { 0x64, 0xA1, 0x00, 0x00, 0x00, 0x00, 0x6A, 0xFF, 0x68, 0x78, 0xC1, 0x65, 0x00 };
 const uint8_t kPrologMsg[]      = { 0x64, 0xA1, 0x00, 0x00, 0x00, 0x00, 0x6A, 0xFF, 0x68, 0x8B, 0xB5, 0x66, 0x00 };
+// WP-22: the profiles' save (Profiles: every profile with its fields and slots), thiscall(mgr = 0x006C0E48), ret; callers
+// 0x0050F2AA (the copy onto Continue), 0x005102C4, 0x00512E67 (the quick save), menus 0x0052ED44 ..., options 0x0053xxxx
+constexpr uintptr_t kAddrProfSave = 0x0055E160;
+const uint8_t kPrologProfSave[] = { 0x6A, 0xFF, 0x68, 0x90, 0x98, 0x66, 0x00, 0x64, 0xA1, 0x00, 0x00, 0x00, 0x00 };
 
 // functions this module calls (checked at Install; the ones another module hooks may start with E9)
 constexpr uintptr_t kFnGetProfile = 0x0055DBB0;      // thiscall(mgr) -> profile
@@ -107,6 +111,7 @@ using PFN_PostInit  = void(__fastcall*)(uint8_t* script, void* edx);
 using PFN_MenuCtor  = void*(__fastcall*)(uint8_t* menu, void* edx, void* wm);
 using PFN_Init      = void(__fastcall*)(uint8_t* E, void* edx);
 using PFN_Msg       = uint32_t(__cdecl*)(uint32_t a, uint32_t msg);
+using PFN_ProfSave  = void(__fastcall*)(void* mgr, void* edx);
 using PFN_GetProf   = uint8_t*(__fastcall*)(void* mgr, void* edx);
 using PFN_SlotPath  = VcStr*(__fastcall*)(uint8_t* save, void* edx, VcStr* out);
 using PFN_SlotRead  = void(__fastcall*)(uint8_t* save, void* edx);
@@ -130,6 +135,7 @@ PFN_PostInit o_PostInit = nullptr;
 PFN_MenuCtor o_MenuCtor = nullptr;
 PFN_Init     o_Init = nullptr;
 PFN_Msg      o_Msg = nullptr;
+PFN_ProfSave o_ProfSave = nullptr;
 
 template <class T> T& At(uint8_t* p, int off) { return *reinterpret_cast<T*>(p + off); }
 
@@ -159,6 +165,12 @@ bool      g_loadReqHold = false;
 char      g_saveKey[64] = {};
 int       g_saveAt = -1;             // session tick (-1: the next tick)
 bool      g_savePath = false;        // at a tick with a path result waiting
+// WP-22
+volatile LONG g_resyncReq = 0;       // host: SAVE "CoopSync" + its load in place at the end of the next pass
+volatile LONG g_profSaveReq = 0;     // test: the profiles' save now (co profile save TAG [raw])
+char      g_profSaveTag[32] = {};
+bool      g_profSaveRaw = false;
+bool      g_profRaw = false;         // inside a raw test save: the hook does not swap
 
 // the profile's own values while the session's are in it
 struct OwnProfile { bool valid; uint8_t* profile; uint32_t v1C; uint8_t v51, v53; };
@@ -171,7 +183,8 @@ SaveInfo  g_lastSave{};
 
 struct Counters {
     uint32_t loads, loadsInPlace, loadsMine, loadsNoLevel, menuLoads, levelLoads, saves, savePoints, savePointsQuick, foreignSaves,
-             continueSkipped, postInits, inits, msgs1001, heldPostInit, heldHold, h0, h0Failed, menus, refused;
+             continueSkipped, postInits, inits, msgs1001, heldPostInit, heldHold, h0, h0Failed, menus, refused,
+             resyncs, resyncFails, zoomBack, zoomKept, profSwaps, profSaves;
 };
 Counters  g_n{};
 uint32_t  g_notes = 0;
@@ -514,6 +527,11 @@ uint8_t DoLoad(uint8_t* game, void* edx, uint32_t level, uint8_t* save, uint32_t
     const bool inPlace = g_lastPassGame == game;
     uint8_t* world = Cmd::WorldObject();
     if (inPlace) Cam::BeforeLoad();
+    // WP-22: the local zoom before the load (the file brings the saver's E+0x475C, not its index E+0x4898) - and whether
+    // a zoom animation runs now (then the zoom is left as the load makes it)
+    float zoomBefore = 0.0f;
+    std::memcpy(&zoomBefore, E + E_Zoom, 4);
+    const bool zoomAnim = E[E_ZoomAnim] || E[E_Refresh] == 3 || E[E_Refresh] == 4 || E[E_ZoomFlagA] || E[E_ZoomFlagB];
     const LARGE_INTEGER t0 = [] { LARGE_INTEGER q; QueryPerformanceCounter(&q); return q; }();
     uint8_t r = 0;
     uint32_t seedBefore = 0;
@@ -559,6 +577,22 @@ uint8_t DoLoad(uint8_t* game, void* edx, uint32_t level, uint8_t* save, uint32_t
         Note(g_notes, 10, "load of '%s': the file's camera was not seen (raw block watch %s) - the session copy from the engine (local view).",
              key, Hash::DeepAvailable() ? "on" : "NOT available");
     }
+    // WP-22 (A2.4): in place the player's zoom comes back BEFORE his camera (Cam clips it with the zoom) - E+0x475C only (the index E+0x4898 is the
+    // player's already; a request through the target E+0x4764 broke it - WP-11c §7 item 3). The session's view is its
+    // own canonical block (coop_cam), so this is drawing only.
+    float zoomAfter = 0.0f;
+    std::memcpy(&zoomAfter, E + E_Zoom, 4);
+    if (inPlace && r != 0 && zoomAfter != zoomBefore && zoomBefore > 0.0f) {
+        if (!zoomAnim) {
+            std::memcpy(E + E_Zoom, &zoomBefore, 4);
+            ++g_n.zoomBack;
+            Note(g_notes, 20, "load in place: the local zoom %.2f back (the file had %.2f).", zoomBefore, zoomAfter);
+            zoomAfter = zoomBefore;
+        } else {
+            ++g_n.zoomKept;
+            Note(g_notes, 20, "load in place during a zoom animation: the file's zoom %.2f kept (the player had %.2f).", zoomAfter, zoomBefore);
+        }
+    }
     const bool camOn = Cam::SessionOn();
     Cam::AfterLoad(inPlace, mine ? "co load (WP-13)" : "a load of the game (WP-13)");
     // the local view: in place Cam put the player's camera back; a new level (or the session camera off) keeps the
@@ -584,6 +618,12 @@ uint8_t DoLoad(uint8_t* game, void* edx, uint32_t level, uint8_t* save, uint32_t
     g_last.mine = mine;
     std::memcpy(g_last.sessionCam, sessionCam, 8);
     std::memcpy(g_last.localCam, localCam, 8);
+    std::snprintf(g_last.path, sizeof(g_last.path), "%s", path);
+    g_last.level = fileLevel;
+    g_last.ok = r != 0;
+    g_last.zoomBefore = zoomBefore;
+    g_last.zoomAfter = zoomAfter;
+    g_last.doneMs = static_cast<double>(t1.QuadPart) * 1000.0 / static_cast<double>(fq.QuadPart);
     g_h0Pending = r != 0;
     g_h0Game = game;
     if (mine && g_myLoadHold) { g_hold = true; g_myLoadHold = false; }
@@ -594,8 +634,8 @@ uint8_t DoLoad(uint8_t* game, void* edx, uint32_t level, uint8_t* save, uint32_t
                  seedBefore, Det::SharedState(), sessionCam[0], sessionCam[1], localCam[0], localCam[1], postInit ? "done in the file" : "to come",
                  ms);
     FileLine("load %u file=%s size=%u crc=%08X header=%d level=%08X how=%s mine=%d ok=%u holdrand=%08X scam=%.1f,%.1f local=%.1f,%.1f postinit=%s "
-             "ms=%.1f", g_last.serial, key, size, crc, header ? 1 : 0, fileLevel, inPlace ? "inplace" : "newgame", mine ? 1 : 0, r, Det::SharedState(),
-             sessionCam[0], sessionCam[1], localCam[0], localCam[1], postInit ? "done" : "pending", ms);
+             "zoom=%.2f->%.2f ms=%.1f", g_last.serial, key, size, crc, header ? 1 : 0, fileLevel, inPlace ? "inplace" : "newgame", mine ? 1 : 0, r,
+             Det::SharedState(), sessionCam[0], sessionCam[1], localCam[0], localCam[1], postInit ? "done" : "pending", zoomBefore, zoomAfter, ms);
     return r;
 }
 
@@ -737,6 +777,30 @@ uint32_t __cdecl Hook_Msg(uint32_t a, uint32_t msg) {
     return r;
 }
 
+// WP-22: the profiles' save while the session's fields are in the profile - the profile's OWN values go into the file
+// (Profiles of the co-op folder never holds what a SYNC put in), the session's are back right after the write
+void __fastcall Hook_ProfSave(void* mgr, void* edx) {
+    uint8_t* prof = (OnMainThread() && g_own.valid && !g_profRaw) ? Profile() : nullptr;
+    if (!prof || prof != g_own.profile) {
+        o_ProfSave(mgr, edx);
+        return;
+    }
+    const uint32_t s1C = At<uint32_t>(prof, P_Difficulty);
+    const uint8_t s51 = prof[P_Look51], s53 = prof[P_Marks53];
+    At<uint32_t>(prof, P_Difficulty) = g_own.v1C;
+    prof[P_Look51] = g_own.v51;
+    prof[P_Marks53] = g_own.v53;
+    o_ProfSave(mgr, edx);
+    At<uint32_t>(prof, P_Difficulty) = s1C;
+    prof[P_Look51] = s51;
+    prof[P_Marks53] = s53;
+    ++g_n.profSwaps;
+    Note(g_notes, 20, "the profiles' save from %08X while the session's fields are in: written with the profile's own 1C=%u 51=%u 53=%u, the "
+         "session's 1C=%u 51=%u 53=%u back after it.", static_cast<unsigned>(reinterpret_cast<uintptr_t>(_ReturnAddress())), g_own.v1C, g_own.v51,
+         g_own.v53, s1C, s51, s53);
+    FileLine("profiles-save own=%u/%u/%u session=%u/%u/%u", g_own.v1C, g_own.v51, g_own.v53, s1C, s51, s53);
+}
+
 // ---- tick stages, the pass, the pulse ----------------------------------------------------------------------------------
 // 250: the gate - co load ... hold, and PostInitialize still to come (§3.5 step 5); H0 when it opens after a load
 bool StageGate(Tick::Info& t) {
@@ -785,6 +849,24 @@ void OnPass(void* pGame) {
     uint8_t* game = static_cast<uint8_t*>(pGame);
     g_lastPassGame = game;
     g_menu = nullptr;                         // a level runs: the main menu is gone
+    // WP-22: the host's SYNC from the state now - SAVE "CoopSync", then its load in place (below, in this pass)
+    if (g_resyncReq && game && Cmd::LevelActive() && At<int32_t>(game, G_State) == 0) {
+        InterlockedExchange(&g_resyncReq, 0);
+        if (g_loadReq) {
+            ++g_n.resyncFails;
+            Logger::Warn("Coop: sync - the SYNC's save not made: a load ('%s') waits already - it is the SYNC's state.", g_loadKey);
+        } else if (!SavePoint(kSyncSlot, Cmd::LevelTick(), 0)) {
+            ++g_n.resyncFails;
+            Logger::Error("Coop: sync - the SYNC's save '%s' failed at level tick %u - no SYNC.", kSyncSlot, Cmd::LevelTick());
+            FileLine("resync-failed tick=%u", Cmd::LevelTick());
+        } else {
+            ++g_n.resyncs;
+            std::snprintf(g_loadKey, sizeof(g_loadKey), "%s", kSyncSlot);
+            g_loadReqHold = false;
+            InterlockedExchange(&g_loadReq, 1);
+            FileLine("resync-save tick=%u", Cmd::LevelTick());
+        }
+    }
     if (!g_loadReq || !game || !Cmd::LevelActive() || At<int32_t>(game, G_State) != 0) return;
     char err[160] = {};
     uint8_t* save = SlotFor(g_loadKey, false, err, sizeof(err));
@@ -808,7 +890,23 @@ void OnPass(void* pGame) {
 
 // the pulse: a "co load" while the main menu is the dialog on top - its own "load" result, as its button sets it
 // (0x0052ED80 .. 0x0052EDC9: [menu+0xA44] = 7, [menu+0xA48] = save, [menu+0xA40] = 3, 0x00544B30)
+void ProfileSaveNow() {
+    InterlockedExchange(&g_profSaveReq, 0);
+    g_profRaw = g_profSaveRaw;
+    GameFn<PFN_ProfSave>(kAddrProfSave)(reinterpret_cast<void*>(kAddrProfileMgr), nullptr);   // through the hook
+    g_profRaw = false;
+    ++g_n.profSaves;
+    char from[MAX_PATH], to[MAX_PATH];
+    std::snprintf(from, sizeof(from), "%s\\Profiles", SaveRoot::Active() ? SaveRoot::Root() : "Data\\Savegame");
+    std::snprintf(to, sizeof(to), "%scoop_profiles_%s.bin", g_dir, g_profSaveTag);
+    const bool copied = CopyFileA(from, to, FALSE) != 0;
+    Logger::Info("Coop: sync - TEST: the profiles saved now (co profile save %s%s) -> %s copied %s.", g_profSaveTag, g_profSaveRaw ? " raw" : "", from,
+                 copied ? "ok" : "FAILED");
+    FileLine("profiles-test tag=%s raw=%d copied=%d", g_profSaveTag, g_profSaveRaw ? 1 : 0, copied ? 1 : 0);
+}
+
 void Pulse() {
+    if (g_profSaveReq && OnMainThread()) ProfileSaveNow();
     if (!g_loadReq) return;
     uint8_t* m = g_menu;
     if (!m || Cmd::LevelActive()) return;
@@ -935,6 +1033,21 @@ bool Verbs(const char* verb, const char* args, char* out, size_t size) {
         std::sscanf(args, "%15s%n", sub, &used);
         uint8_t* prof = Profile();
         if (!prof) { std::snprintf(out, size, "err no profile"); return true; }
+        if (!std::strcmp(sub, "save")) {
+            // WP-22 (test): the profiles' save now, on the game thread (the pulse), its file copied for the comparison
+            char tag[32] = {}, raw[8] = {};
+            if (std::sscanf(args + used, "%31s %7s", tag, raw) < 1 || !ValidKey(tag)) {
+                std::snprintf(out, size, "err usage: co profile save TAG [raw]");
+                return true;
+            }
+            std::snprintf(g_profSaveTag, sizeof(g_profSaveTag), "%s", tag);
+            g_profSaveRaw = !std::strcmp(raw, "raw");
+            InterlockedExchange(&g_profSaveReq, 1);
+            std::snprintf(out, size, "ok the profiles' save at the next pulse%s -> tools\\out\\harness\\coop_profiles_%s.bin; in memory 1C=%u 51=%u 53=%u "
+                          "(session's values %s)", g_profSaveRaw ? " (raw: no swap)" : "", tag, At<uint32_t>(prof, P_Difficulty), prof[P_Look51],
+                          prof[P_Marks53], g_own.valid ? "IN" : "not in");
+            return true;
+        }
         if (!std::strcmp(sub, "insert") || !std::strcmp(sub, "own")) {
             ProfileFields f{};
             if (!ParseFields(args + used, f)) { std::snprintf(out, size, "err usage: co profile %s 1C=N 53=N 51=N (one or more)", sub); return true; }
@@ -1042,6 +1155,46 @@ bool RequestLoad(const char* key, bool hold, char* err, size_t errSize) {
 
 void Go() { InterlockedExchange(&g_goReq, 1); }
 
+bool SyncFilePath(char* out, size_t size, char* err, size_t errSize) {
+    out[0] = 0;
+    if (!g_installed || !g_fnOk) { std::snprintf(err, errSize, "the load / save phases are not installed"); return false; }
+    if (!SaveRoot::Active()) { std::snprintf(err, errSize, "the save folder is not the co-op one - a file from the network is not written"); return false; }
+    uint8_t* profile = Profile();
+    char folder[MAX_PATH];
+    if (!profile || !ProfileFolder(profile, folder, sizeof(folder))) { std::snprintf(err, errSize, "no profile folder"); return false; }
+    // the folder must be the co-op root's (as the game gets it: "Data\Savegame_coop\Profile_NNN\")
+    const char* root = SaveRoot::Root();
+    const size_t n = std::strlen(root);
+    if (!n || _strnicmp(folder, root, n) != 0 || (folder[n] != '\\' && folder[n] != '/')) {
+        std::snprintf(err, errSize, "the profile's folder %s is not inside %s", folder, root);
+        return false;
+    }
+    std::snprintf(out, size, "%s%s", folder, kSyncSlot);
+    return true;
+}
+
+bool RequestResync(char* err, size_t errSize) {
+    if (!g_installed || !g_fnOk) { std::snprintf(err, errSize, "the load / save phases are not installed"); return false; }
+    if (!Cmd::LevelActive()) { std::snprintf(err, errSize, "no level runs"); return false; }
+    InterlockedExchange(&g_resyncReq, 1);
+    return true;
+}
+
+bool ResyncPending() { return g_resyncReq != 0; }
+
+bool RequestSyncLoad(char* err, size_t errSize) {
+    if (!g_installed || !g_fnOk) { std::snprintf(err, errSize, "the load / save phases are not installed"); return false; }
+    if (g_loadReq) {
+        if (!_stricmp(g_loadKey, kSyncSlot)) return true;          // the same slot waits already (its file is the new one)
+        std::snprintf(err, errSize, "a load of '%s' waits", g_loadKey);
+        return false;
+    }
+    std::snprintf(g_loadKey, sizeof(g_loadKey), "%s", kSyncSlot);
+    g_loadReqHold = false;
+    InterlockedExchange(&g_loadReq, 1);
+    return true;
+}
+
 bool LastLoad(LoadInfo& out) {
     out = g_last;
     return g_last.serial != 0;
@@ -1084,7 +1237,8 @@ void Describe(char* out, size_t size) {
                   "ok sync fn=%d level=%d state=%d postinit=%u hold=%d h0pending=%d loadReq=%d saveReq=%d | last load %u '%s' size=%u crc=%08X %s%s "
                   "h0=%d total=%016llX core=%016llX camera=%016llX before lt %u scam=%.1f,%.1f local=%.1f,%.1f | last savepoint %u '%s' tick=%u ok=%d "
                   "%.1f ms | n: loads=%u inplace=%u mine=%u menu=%u level=%u nolevel=%u savepoints=%u quick=%u foreign=%u continueKept=%u postinit=%u "
-                  "init=%u msg1001=%u heldPostInit=%u heldHold=%u h0=%u/%u refused=%u menus=%u (menu %p depth %u/%u) | root=%s",
+                  "init=%u msg1001=%u heldPostInit=%u heldHold=%u h0=%u/%u refused=%u menus=%u (menu %p depth %u/%u) | resyncs=%u/%u zoomBack=%u "
+                  "zoomKept=%u profSwaps=%u profSaves=%u zoom=%.2f->%.2f | root=%s",
                   g_fnOk ? 1 : 0, Cmd::LevelActive() ? 1 : 0, state, postInit, g_hold ? 1 : 0, g_h0Pending ? 1 : 0, static_cast<int>(g_loadReq),
                   static_cast<int>(g_saveReq), g_last.serial, g_last.file[0] ? g_last.file : "-", g_last.size, g_last.crc,
                   g_last.inPlace ? "inplace" : "newgame", g_last.mine ? " mine" : "", g_last.h0Valid ? 1 : 0,
@@ -1094,7 +1248,8 @@ void Describe(char* out, size_t size) {
                   g_lastSave.ms, g_n.loads, g_n.loadsInPlace, g_n.loadsMine, g_n.menuLoads, g_n.levelLoads, g_n.loadsNoLevel, g_n.savePoints,
                   g_n.savePointsQuick, g_n.foreignSaves, g_n.continueSkipped, g_n.postInits, g_n.inits, g_n.msgs1001, g_n.heldPostInit,
                   g_n.heldHold, g_n.h0, g_n.h0 + g_n.h0Failed, g_n.refused, g_n.menus, static_cast<void*>(g_menu), g_menuDepthSeen, g_menuDepth0,
-                  SaveRoot::Active() ? SaveRoot::Root() : "(the game's)");
+                  g_n.resyncs, g_n.resyncs + g_n.resyncFails, g_n.zoomBack, g_n.zoomKept, g_n.profSwaps, g_n.profSaves, g_last.zoomBefore,
+                  g_last.zoomAfter, SaveRoot::Active() ? SaveRoot::Root() : "(the game's)");
 }
 
 bool Install() {
@@ -1126,6 +1281,8 @@ bool Install() {
                       "level script Initialize", "coop_sync") ? 1 : 0;
     hooks += HookGame(kAddrScriptMsg, kPrologMsg, sizeof(kPrologMsg), reinterpret_cast<void*>(&Hook_Msg), reinterpret_cast<void**>(&o_Msg),
                       "level script message", "coop_sync") ? 1 : 0;
+    hooks += HookGame(kAddrProfSave, kPrologProfSave, sizeof(kPrologProfSave), reinterpret_cast<void*>(&Hook_ProfSave),
+                      reinterpret_cast<void**>(&o_ProfSave), "the profiles' save", "coop_sync") ? 1 : 0;
     if (!o_SaveLoad) {
         // without the load's hook nothing else here makes sense - the others out again
         if (o_Continue) UnhookGame(kAddrContinue, "copy onto Continue");
@@ -1133,6 +1290,7 @@ bool Install() {
         if (o_MenuCtor) UnhookGame(kAddrMenuCtor, "main menu constructor");
         if (o_Init) UnhookGame(kAddrInit, "level script Initialize");
         if (o_Msg) UnhookGame(kAddrScriptMsg, "level script message");
+        if (o_ProfSave) UnhookGame(kAddrProfSave, "the profiles' save");
         g_fnOk = false;
         Logger::Error("Coop: sync - the hook on 0x00511340 is not there - no load / save phases.");
         return false;
@@ -1143,9 +1301,9 @@ bool Install() {
     Tick::AddPulse(Tick::kPulseSync, "sync: a co load in the main menu", &Pulse);
     AddCommands("coop_sync", &Verbs);
     g_installed = true;
-    Logger::Info("Coop: sync - installed: %d of 6 hooks; loads, Initialize before a load, the camp's 1001 and PostInitialize as phases, the "
-                 "session camera from the file's bytes, SAVE_POINT without the zoom gate, Continue kept for this module's files; co synchelp.",
-                 hooks);
+    Logger::Info("Coop: sync - installed: %d of 7 hooks; loads, Initialize before a load, the camp's 1001 and PostInitialize as phases, the "
+                 "session camera from the file's bytes, SAVE_POINT without the zoom gate, Continue kept for this module's files, the profiles' "
+                 "save with the own fields (WP-22); co synchelp.", hooks);
     return true;
 }
 

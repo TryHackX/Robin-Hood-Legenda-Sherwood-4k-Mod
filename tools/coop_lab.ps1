@@ -101,6 +101,15 @@
 #                                            a level script with one byte changed (refused), 2560x1440 with UIScale 2 (the HUD
 #                                            band 160 against 80: refused). Every change only in coopmirror\<client>, put back in
 #                                            finally and checked by its hash. Report tools\out\coop\lab\handshake_<stamp>.txt
+# WP-22 (docs\coop\WP-22.md): -Pair is a SYNC now - only the HOST loads -LoadSlot ("co load <slot> hold", "co go"); the client
+# waits in the main menu and gets the host's file (SYNC_BEGIN + FILE_*), loads it without a click and answers SYNC_READY.
+#   -Pair ... [-HostRec]                     the host records ("co rec <s>") instead of replaying - no recording needed
+#   -Pair ... [-JoinAt T]                    the client joins only at the host's session tick T (the host plays alone before)
+#   -Pair ... [-RestartClientAt T]           at the host's session tick T the client's process is ended by its id, started
+#                                            again, arms "co rec <s2>r" and joins (a new player; the host needs
+#                                            SHERWOODFIX_COOP_MAXPLAYERS=3 in -HostEnv while the lost place waits 120 s)
+#   -Pair ... [-ExpectDivergence]            a divergence is the test (co corrupt seed): the last epoch must be clean
+#   -Actions may hold "co resync" (the host's SYNC now), "co load SLOT" (the host's level change), "co syncbad" (client)
 # Entering the mission (Enter-FromMenu): after the load the tick counter has to STAND (the pause menu) before
 # "Kontynuuj" is clicked, and to grow after it (WP-00 section 8 item 1: once in ~15 entries the first tick fell
 # between two reads and the instance stayed in the menu).
@@ -119,7 +128,8 @@ param(
     [ValidateSet('0', '1')][string]$Coop = '', [string]$CoopAddr = '', [int]$CoopPort = 0, [string]$SaveRoot = '', [int]$TickMs = 0,
     [switch]$Pair, [string]$SessionB = '', [string]$LoadSlot = 'Continue', [string]$Password = '', [switch]$BadPassword, [string]$Stalls = '',
     [switch]$KillClient, [string]$HostEnv = '', [string]$ClientEnv = '',
-    [string]$Actions = '', [string]$Attack = '', [int]$AttackAt = 300, [string]$CorruptClient = '', [switch]$Handshake, [string]$Cases = ''
+    [string]$Actions = '', [string]$Attack = '', [int]$AttackAt = 300, [string]$CorruptClient = '', [switch]$Handshake, [string]$Cases = '',
+    [switch]$HostRec, [int]$JoinAt = 0, [int]$RestartClientAt = 0, [switch]$ExpectDivergence
 )
 $dumpEveryGiven = $PSBoundParameters.ContainsKey('DumpEvery')
 # -Coop 1: the instances run with co-op on - the probe is not installed (WP-00), -Run records and replays through the
@@ -1549,6 +1559,10 @@ function Invoke-Pair {
     if ($Session -notmatch '^[A-Za-z0-9-]{1,24}$') { throw '-Pair needs -Session (the recording the host replays)' }
     if ($Tag -notmatch '^[A-Za-z0-9-]{1,24}$' -or $Tag -eq 'rec' -or $Tag -eq 'events') { throw "-Tag: letters, digits and '-' only, not 'rec'" }
     $sessC = if ($SessionB) { $SessionB } else { "$Session-c" }
+    # WP-22: the host records instead of replaying (-HostRec): its files are coop_<s>_rec_*
+    $hostMode = if ($HostRec) { 'rec' } else { 'play' }
+    $hostTag = if ($HostRec) { 'rec' } else { $Tag }
+    $clientNow = $sessC
     if ($sessC -notmatch '^[A-Za-z0-9-]{1,24}$') { throw "-SessionB: letters, digits and '-' only" }
     if ($LoadSlot -notmatch '^[A-Za-z0-9_-]{1,40}$' -or $LoadSlot -eq 'Restart') { throw '-LoadSlot: a slot name of the profile, not Restart' }
     $port = if ($CoopPort -gt 0) { $CoopPort } else { 28100 }
@@ -1580,6 +1594,7 @@ function Invoke-Pair {
         $hostVars['SHERWOODFIX_COOP_MAXPLAYERS'] = '3'
     }
     $attackDone = $false
+    $joined = $false; $restarted = $false
     New-Item -ItemType Directory -Force $labOut | Out-Null
     $stamp = Get-Date -Format 'yyyyMMdd_HHmmss'
     $report = New-Object System.Collections.Generic.List[string]
@@ -1594,7 +1609,8 @@ function Invoke-Pair {
         $hdH = Assert-Inside (Get-HarnessDir $hn); $hdC = Assert-Inside (Get-HarnessDir $cn)
         New-Item -ItemType Directory -Force $hdH, $hdC | Out-Null
         # an earlier run's files under these names would be compared if this run never started
-        Remove-Listed @('hash', 'dump', 'rand', 'run', 'exec', 'deep', 'ls', 'census', 'view', 'trap', 'cam' | ForEach-Object { Join-Path $hdH "coop_${Session}_${Tag}_$_.txt" })
+        Remove-Listed @('hash', 'dump', 'rand', 'run', 'exec', 'deep', 'ls', 'census', 'view', 'trap', 'cam' | ForEach-Object { Join-Path $hdH "coop_${Session}_${hostTag}_$_.txt" })
+        Remove-Listed @('coop_sync.txt' | ForEach-Object { Join-Path $hdH $_; Join-Path $hdC $_ })
         Remove-Listed (@('hash', 'dump', 'rand', 'run', 'exec', 'deep', 'ls', 'census', 'view', 'trap', 'cam' | ForEach-Object { Join-Path $hdC "coop_${sessC}_rec_$_.txt" }) + @(Join-Path $hdC "coop_${sessC}_cmds.txt"))
         $recLeaves = @("coop_${Session}_cmds.txt", "coop_${Session}_rec_exec.txt")
         if ($RecFrom -and $RecFrom -ne $hn) {
@@ -1605,14 +1621,15 @@ function Invoke-Pair {
             }
             $report.Add("$hn replays the recording made in ${RecFrom}: copied")
         }
-        if (-not (Test-Path -LiteralPath (Join-Path $hdH $recLeaves[0]))) { throw "no recording '$Session' in instance $hn ($hdH)" }
+        if (-not $HostRec -and -not (Test-Path -LiteralPath (Join-Path $hdH $recLeaves[0]))) { throw "no recording '$Session' in instance $hn ($hdH)" }
         foreach ($n in @($hn, $cn)) {
             $p = Start-Instance $n; $started += $n; $state[$n].Pid = $p.Id
             $report.Add("started $n PID=$($p.Id) as the $(if ($n -eq $hn) { 'host' } else { 'client' })")
         }
         foreach ($n in @($hn, $cn)) { $err = Wait-MainMenu $n; if ($err) { throw "${n}: $err" } }
         # the test sessions armed in the main menu: their tick 0 is the first tick of the loaded level = epoch tick 0
-        $a = Send-Lab $hn "co play $Session $Tag"; $report.Add("$hn $a"); if ($a -notmatch '^ok armed') { throw "the host's replay did not arm: $a" }
+        $a = if ($HostRec) { Send-Lab $hn "co rec $Session" } else { Send-Lab $hn "co play $Session $Tag" }
+        $report.Add("$hn $a"); if ($a -notmatch '^ok armed') { throw "the host's session did not arm: $a" }
         $a = Send-Lab $cn "co rec $sessC"; $report.Add("$cn $a"); if ($a -notmatch '^ok armed') { throw "the client's session did not arm: $a" }
         # the network
         $report.Add("$hn $(Send-Lab $hn 'co host')")
@@ -1630,17 +1647,22 @@ function Invoke-Pair {
             $report.Add("$hn co net (after the wrong password): $hnet")
             $checks['badPassword'] = ($w.Ok -and $w.Text -match 'AuthFailed' -and (Get-CoField $hnet 'badMac') -eq '1' -and (Get-CoField $hnet 'authOk') -eq '0')
         }
-        $report.Add("$cn $(Send-Lab $cn 'co join')")
-        $w = Wait-Answer $cn 'co net' { param($t) (Get-CoField $t 'state') -eq 'welcomed' } 30
-        $report.Add("$cn co net: $($w.Text)")
-        if (-not $w.Ok) { throw 'the client was not welcomed' }
-        $report.Add("$hn co net: $(Send-Lab $hn 'co net')")
-        # both load the same slot from the main menu and hold; then co go at both - the epoch: SYNC_READY / SYNC_GO
-        foreach ($n in @($hn, $cn)) {
+        $joinClient = {
+            param($who)
+            $report.Add("$who $(Send-Lab $who 'co join')")
+            $w = Wait-Answer $who 'co net' { param($t) (Get-CoField $t 'state') -eq 'welcomed' } 30
+            $report.Add("$who co net: $($w.Text)")
+            if (-not $w.Ok) { throw 'the client was not welcomed' }
+            $report.Add("$hn co net: $(Send-Lab $hn 'co net')")
+        }
+        if ($JoinAt -le 0) { & $joinClient $cn }
+        # WP-22: only the host loads; the client gets the file by the SYNC (SYNC_BEGIN + FILE_*), loads it from its main menu
+        $loaders = @($hn)
+        foreach ($n in $loaders) {
             $r = Send-Lab $n "co load $LoadSlot hold"; $report.Add("$n co load $LoadSlot hold: $r")
             if ($r -notmatch '^ok') { throw "co load at ${n}: $r" }
         }
-        foreach ($n in @($hn, $cn)) {
+        foreach ($n in $loaders) {
             $w = Wait-Answer $n 'co sync' { param($t) $t -match 'level=1 ' -and $t -match 'last load [1-9]' } 90
             $report.Add("$n loaded: $($w.Text)")
             if (-not $w.Ok) { throw "${n}: the load did not happen" }
@@ -1656,11 +1678,11 @@ function Invoke-Pair {
             return "moveto $x $y -> $(Send-Lab $n "moveto $x $y"); click -> $(Send-Lab $n 'click')"
         }
         Start-Sleep -Milliseconds 2000
-        if ($pauseClick) { foreach ($n in @($hn, $cn)) { $report.Add("$n the pause menu's 'Kontynuuj': $(& $clickPause $n)") } }
+        if ($pauseClick) { foreach ($n in $loaders) { $report.Add("$n the pause menu's 'Kontynuuj': $(& $clickPause $n)") } }
         Start-Sleep -Milliseconds 500
-        foreach ($n in @($hn, $cn)) { $report.Add("$n co go: $(Send-Lab $n 'co go')") }
+        foreach ($n in $loaders) { $report.Add("$n co go: $(Send-Lab $n 'co go')") }
         # H0 is taken when the load gate opens (after co go and the pause menu); one more click where it does not come
-        foreach ($n in @($hn, $cn)) {
+        foreach ($n in $loaders) {
             $w = Wait-Answer $n 'co sync' { param($t) $t -match ' h0=1 ' } 12
             if (-not $w.Ok -and $pauseClick) {
                 $report.Add("$n no H0 after 12 s - the pause menu's 'Kontynuuj' again: $(& $clickPause $n)")
@@ -1669,11 +1691,13 @@ function Invoke-Pair {
             $report.Add("$n H0: $($w.Text)")
             if (-not $w.Ok) { throw "${n}: no H0 (the load gate did not open)" }
         }
-        foreach ($n in @($hn, $cn)) {
+        $epochWaitList = if ($JoinAt -le 0) { @($hn, $cn) } else { @($hn) }
+        foreach ($n in $epochWaitList) {
             $w = Wait-Answer $n 'co ls' { param($t) (Get-CoField $t 'in') -eq '1' } 60
             $report.Add("$n co ls: $($w.Text)")
             if (-not $w.Ok) { throw "${n}: no epoch began" }
         }
+        foreach ($n in @($hn, $cn)) { $report.Add("$n co sync: $(Send-Lab $n 'co sync' 5000)") }
         $rates = Measure-TickRate @($hn, $cn) 3
         foreach ($n in @($hn, $cn)) {
             $state[$n].Tempo = $rates[$n]; $state[$n].Slow = ($rates[$n] -lt $MinTickRate)
@@ -1686,8 +1710,35 @@ function Invoke-Pair {
         while ($true) {
             foreach ($n in @($hn, $cn)) {
                 if (-not (Get-Process -Id $state[$n].Pid -ErrorAction SilentlyContinue)) { throw "the process of $n ended at its tick $($state[$n].Ticks)" }
-                $t = Get-RunTick $n $(if ($n -eq $hn) { 'play' } else { 'rec' }) 0
+                $t = Get-RunTick $n $(if ($n -eq $hn) { $hostMode } else { 'rec' }) 0
                 if ($t -ge 0) { $state[$n].Ticks = $t }
+            }
+            if ($JoinAt -gt 0 -and -not $joined -and $state[$hn].Ticks -ge $JoinAt) {
+                $joined = $true
+                $report.Add("join: $cn joins at the host's session tick $($state[$hn].Ticks)")
+                & $joinClient $cn
+                $w = Wait-Answer $cn 'co ls' { param($t) (Get-CoField $t 'in') -eq '1' } 90
+                $report.Add("$cn after the join, co ls: $($w.Text)"); $report.Add("$hn after the join, co net: $(Send-Lab $hn 'co net' 5000)")
+                if (-not $w.Ok) { throw "${cn}: no epoch after the join" }
+                $quiet.Restart()
+            }
+            if ($RestartClientAt -gt 0 -and -not $restarted -and $state[$hn].Ticks -ge $RestartClientAt) {
+                $restarted = $true
+                $report.Add("restart: $cn KILLED by process id $($state[$cn].Pid) at the host's session tick $($state[$hn].Ticks) (client $($state[$cn].Ticks))")
+                Stop-Process -Id $state[$cn].Pid -Force -ErrorAction SilentlyContinue
+                Start-Sleep -Seconds 3
+                $report.Add("$hn after the kill, co net: $(Send-Lab $hn 'co net' 5000)")
+                $p2 = Start-Instance $cn; $state[$cn].Pid = $p2.Id; $state[$cn].Ticks = 0
+                $report.Add("started $cn again PID=$($p2.Id)")
+                $err = Wait-MainMenu $cn; if ($err) { throw "${cn} after the restart: $err" }
+                $clientNow = "${sessC}r"
+                Remove-Listed (@('hash', 'dump', 'rand', 'run', 'exec', 'deep', 'ls', 'census', 'view', 'trap', 'cam' | ForEach-Object { Join-Path $hdC "coop_${clientNow}_rec_$_.txt" }) + @(Join-Path $hdC "coop_${clientNow}_cmds.txt"))
+                $a = Send-Lab $cn "co rec $clientNow"; $report.Add("$cn $a")
+                & $joinClient $cn
+                $w = Wait-Answer $cn 'co ls' { param($t) (Get-CoField $t 'in') -eq '1' } 120
+                $report.Add("$cn after the return, co ls: $($w.Text)"); $report.Add("$hn after the return, co net: $(Send-Lab $hn 'co net' 5000)")
+                if (-not $w.Ok) { throw "${cn}: no epoch after the return" }
+                $quiet.Restart()
             }
             foreach ($s in $stallList) {
                 if ($s.Done -or $state[$s.Who].Ticks -lt $s.At) { continue }
@@ -1725,7 +1776,8 @@ function Invoke-Pair {
                 $report.Add("$cn after the attack: co valid: $(Send-Lab $cn 'co valid' 5000)")
                 $quiet.Restart()
             }
-            if ($state[$hn].Ticks -ge $Ticks -and $state[$cn].Ticks -ge $Ticks) { break }
+            $clientNeed = if ($RestartClientAt -gt 0) { [Math]::Max(300, $Ticks - $RestartClientAt - 400) } elseif ($JoinAt -gt 0) { [Math]::Max(300, $Ticks - $JoinAt - 400) } else { $Ticks }
+            if ($state[$hn].Ticks -ge $Ticks -and $state[$cn].Ticks -ge $clientNeed) { break }
             $sum = $state[$hn].Ticks + $state[$cn].Ticks
             if ($sum -ne $lastSum) { $lastSum = $sum; $quiet.Restart() }
             elseif ($quiet.Elapsed.TotalSeconds -gt 40) { throw "no tick for 40 s (host $($state[$hn].Ticks), client $($state[$cn].Ticks))" }
@@ -1738,7 +1790,14 @@ function Invoke-Pair {
             $report.Add("$n end co net: $(Send-Lab $n 'co net' 5000)")
             $report.Add("$n end co session: $(Send-Lab $n 'co session' 5000)")
         }
-        foreach ($n in @($hn, $cn)) { if ((Get-CoField $state[$n].End 'mismatches') -ne '0') { $state[$n].Fail += "the lockstep reports $(Get-CoField $state[$n].End 'mismatches') differing hashes (first $(Get-CoField $state[$n].End 'firstDiv'))" } }
+        foreach ($n in @($hn, $cn)) {
+            $mis = Get-CoField $state[$n].End 'mismatches'; $emis = Get-CoField $state[$n].End 'epochMis'
+            if ($ExpectDivergence) {
+                # WP-22: the corruption's epoch differs (expected); the epoch after the SYNC must be clean
+                if ($emis -ne '0') { $state[$n].Fail += "the last epoch has $emis differing hashes" }
+            } elseif ($mis -ne '0') { $state[$n].Fail += "the lockstep reports $mis differing hashes (first $(Get-CoField $state[$n].End 'firstDiv'))" }
+            $report.Add("$n end co sync: $(Send-Lab $n 'co sync' 5000)")
+        }
         foreach ($n in @($hn, $cn)) {
             # silence (docs\COOP_PLAN.md section 9.4): checked while both run, never muted
             $audio = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'audio_check.ps1') -ProcessId $state[$n].Pid -Seconds 2 | Out-String).Trim()
@@ -1791,23 +1850,24 @@ function Invoke-Pair {
             $hits = @($log | Where-Object { $_ -match $pattern })
             if ($hits.Count -gt 0) { $state[$n].Fail += "log: $($hits.Count) x '$pattern' (first: $($hits[0]))" }
         }
-        foreach ($l in @($log | Where-Object { $_ -match 'Coop: (session - (HELLO|WELCOME|SYNC_|the host (holds|listens|REFUSED|broke)|epoch \d+ (begins|ends)|player \d+ (joined|LOST|REFUSED|left|DROPPED)|joined the host|joining failed|the network (starts|ends)|the link|this machine|H0 of|a command of player|a frame of player|TEST:)|net - |valid - the data|test - (record|replay) session)' } | Select-Object -First 160)) { $report.Add("  $n| $l") }
+        foreach ($l in @($log | Where-Object { $_ -match 'Coop: (session - (HELLO|WELCOME|SYNC|PARK|TEST|the file of SYNC|no SYNC|the host (holds|listens|REFUSED|broke)|epoch \d+ (begins|ends)|player \d+ (joined|LOST|REFUSED|left|DROPPED)|joined the host|joining failed|the network (starts|ends)|the link|this machine|H0 of|a command of player|a frame of player|TEST:)|net - |valid - the data|test - (record|replay) session)' } | Select-Object -First 160)) { $report.Add("  $n| $l") }
         Copy-Item -LiteralPath (Join-Path (Get-MirrorDir $n) 'SherwoodFix.log') -Destination (Join-Path $labOut "pair_${stamp}_$n.log") -Force -ErrorAction SilentlyContinue
     }
     # WP-21c: the gate's waits of every tick (A2.2: late > 40 ms; per stall / freeze: who stood, when, and the catching up)
     $events = @()
     foreach ($s in $stallList) { $events += [pscustomobject]@{ At = $s.At; Ms = $s.Ms; Name = "co stall $($s.Ms) in $($s.Who)" } }
     foreach ($act in $actionList) { if ($act.Ms -gt 0) { $events += [pscustomobject]@{ At = $act.At; Ms = $act.Ms; Name = "$($act.Cmd) in $($act.Who)" } } }
-    $wsH = Get-WaitStats (Join-Path (Get-HarnessDir $hn) "coop_${Session}_${Tag}_ls.txt") $events $hn
-    $wsC = Get-WaitStats (Join-Path (Get-HarnessDir $cn) "coop_${sessC}_rec_ls.txt") $events $cn
+    $wsH = Get-WaitStats (Join-Path (Get-HarnessDir $hn) "coop_${Session}_${hostTag}_ls.txt") $events $hn
+    $wsC = Get-WaitStats (Join-Path (Get-HarnessDir $cn) "coop_${clientNow}_rec_ls.txt") $events $cn
+    foreach ($n in @($hn, $cn)) { $sf = Join-Path (Get-HarnessDir $n) 'coop_sync.txt'; if (Test-Path -LiteralPath $sf) { Copy-Item -LiteralPath $sf -Destination (Join-Path $labOut "pair_${stamp}_${n}_sync.txt") -Force } }
     foreach ($l in @($wsH) + @($wsC)) { $report.Add("WAITS $l") }
     foreach ($k in $checks.Keys) { $report.Add("CHECK ${k}: $(if ($checks[$k]) { 'PASS' } else { 'FAIL' })") }
     foreach ($n in @($hn, $cn)) {
         $s = $state[$n]
-        $sess = if ($n -eq $hn) { $Session } else { $sessC }; $tg = if ($n -eq $hn) { $Tag } else { 'rec' }
+        $sess = if ($n -eq $hn) { $Session } else { $clientNow }; $tg = if ($n -eq $hn) { $hostTag } else { 'rec' }
         $report.Add(('PAIR {0} ({1} {2}/{3}): {4} - {5} ticks, tempo at the start {6} ticks/s{7}' -f $n, $(if ($n -eq $hn) { 'host' } else { 'client' }), $sess, $tg,
                      $(if ($s.Fail.Count) { 'NOT DONE' } else { 'done' }), $s.Ticks, (Format-Num $s.Tempo), $(if ($s.Fail.Count) { ': ' + ($s.Fail -join '; ') } else { '' })))
-        $info = @("session=$sess", "tag=$tg", "mode=$(if ($n -eq $hn) { 'play' } else { 'rec' })", "instance=$n", "fixture=$Fixture", "scenario=", "ticks=$($s.Ticks)", "wanted=$Ticks",
+        $info = @("session=$sess", "tag=$tg", "mode=$(if ($n -eq $hn) { $hostMode } else { 'rec' })", "instance=$n", "fixture=$Fixture", "scenario=", "ticks=$($s.Ticks)", "wanted=$Ticks",
                   "tempo=$(Format-Num $s.Tempo)", "min_tick_rate=$MinTickRate", "slow=$(if ($s.Slow) { 1 } else { 0 })", "busy=", "pair=$hn,$cn",
                   "date=$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')", "fail=$($s.Fail -join '; ')", "end=$($s.End)")
         $hd = Get-HarnessDir $n

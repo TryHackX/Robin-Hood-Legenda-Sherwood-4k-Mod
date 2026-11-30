@@ -47,7 +47,12 @@
 // co-op save folder (coop_saveroot).
 // PROFILE: the fields that steer the simulation (§2.17: difficulty [profile+0x1C] dword, [profile+0x53] byte;
 // +0x51 byte - only the drawing) can be put into the current profile for the session (InsertProfile; the profile's
-// own values back with RestoreProfile; WP-22 takes them from SYNC_GO, the tests from "co profile").
+// own values back with RestoreProfile; WP-22 takes them from SYNC_BEGIN / SYNC_GO, the tests from "co profile").
+// WP-22: while the session's values are in, every save of the profiles (0x0055E160: the quick save, the copy onto
+// Continue, menus, options) writes the profile's OWN values - the hook puts them in for the write and the session's back
+// after it ("co profile save TAG [raw]" - test: the save now, the file copied to tools\out\harness\coop_profiles_TAG.bin;
+// raw = without the hook's swap). A load IN PLACE gives the local zoom back (the file carries the saver's E+0x475C, its
+// zoom index E+0x4898 is not in the file): the player's zoom from before the load, when no zoom animation ran.
 //
 // Hooks (Coop::HookGame, prologues from Game.exe with tools\fninfo.py 2026-11-30; owner coop_sync):
 //   0x00511340  RHGame::SaveLoad        thiscall(pGame, level, RHSaveGame*, bool save) -> al, ret 0xC
@@ -56,6 +61,7 @@
 //   0x0052E1B0  main menu constructor   thiscall(menu, wm), ret 4      - the menu for the load "without a click"
 //   0x004C3740  Initialize of the level script  thiscall(E), ret       - (beyond §3.8) only for a Run that loads
 //   0x00578D80  script message          cdecl(a, msg)                  - (beyond §3.8) only from 0x0050FD5D (camp, 1001)
+//   0x0055E160  the profiles' save      thiscall(mgr), ret             - (WP-22) the own fields for the write
 // Tick stages: 250 "before" (the gate; H0), 400 "before" (SAVE_POINT of co save; registered before coop_cmd's).
 // Loop pass 660 (a load in a level: state 7 at the end of the pass). Pulse 300 kPulseSync (the main menu's load).
 // Log: "Coop: sync - ..."; the events also into <game>\tools\out\harness\coop_sync.txt.
@@ -96,8 +102,29 @@ namespace Coop::Sync {
         uint64_t h0Total, h0Core, h0Camera;
         uint32_t h0Tick;        // the level tick H0 was taken before
         float    sessionCam[2], localCam[2];
+        // WP-22
+        char     path[260];     // the file as the game opened it (relative to the working directory)
+        uint32_t level;         // the level id of its header (+8)
+        bool     ok;            // the game's load said yes
+        float    zoomBefore, zoomAfter;   // the local zoom before the load and after it (in place: the player's back)
+        double   doneMs;        // QPC milliseconds when the load ended
     };
     bool LastLoad(LoadInfo& out);
+
+    // ---- SYNC (WP-22, docs\COOP_PLAN.md §3.5) ------------------------------------------------------------------------
+    // The slot every SYNC file goes into: "CoopSync" in the profile's folder of the CO-OP save folder (never the player's).
+    constexpr const char* kSyncSlot = "CoopSync";
+    // Its path (relative, as the game opens it). false when the save folder is not the co-op one or no profile is known
+    // (a file from the network is then not written anywhere). Game thread.
+    bool SyncFilePath(char* out, size_t size, char* err, size_t errSize);
+    // Host: a SYNC from the state now - at the end of the next loop pass in a level the state is saved as "CoopSync"
+    // (SAVE_POINT, the world's translator) and loaded in place, so the host's state is "after loading its file" (§3.5).
+    // Any thread; false = refused (no level / a save or load waits).
+    bool RequestResync(char* err, size_t errSize);
+    bool ResyncPending();
+    // Client: the SYNC's file was stored - load it (in a level at the end of the next pass, in the main menu as its result).
+    // A request of the same slot that waits already is kept. Any thread.
+    bool RequestSyncLoad(char* err, size_t errSize);
 
     // ---- the profile's fields (§2.17) -----------------------------------------------------------------------------------
     struct ProfileFields { bool has1C, has51, has53; uint32_t v1C; uint8_t v51, v53; };

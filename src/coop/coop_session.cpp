@@ -3,6 +3,7 @@
 #if SHERWOODFIX_COOP
 #include "coop_tick.h"
 #include "coop_hash.h"
+#include "coop_det.h"
 #include "coop_sync.h"
 #include "coop_lockstep.h"
 #include "coop_net.h"
@@ -70,10 +71,13 @@ struct Lock {
 //                refused with its reason)
 //   T_WELCOME    host -> client: accepted (player number, D0, N of the hash, the host's name, its identity digest)
 //   T_REJECT     host -> client: refused - u8 reason, u8 0, the reason in Polish; the host drops the link
-//   T_SYNC_READY client -> host: my load is done - H0 (core and session camera; total for the log)
-//   T_SYNC_GO    host -> client: the epoch begins - number, players, D0, N, the host's H0
-//   T_SYNC_ABORT host -> client: your H0 differs from mine - no epoch with this load (the retry: WP-22)
+//   T_SYNC_BEGIN host -> client: a SYNC begins (WP-22): its id, the reason, the file's level, size and CRC, the host's
+//                profile fields - the file follows as FILE_* of kind kFileSave (tag0 = the id, tag1 = the level)
+//   T_SYNC_READY client -> host: the SYNC's file is loaded - H0 (core and session camera; total for the log), or why not
+//   T_SYNC_GO    host -> client: the epoch begins - number, players, D0, N, seed, the host's H0, the profile fields
+//   T_SYNC_ABORT host -> client: your H0 differs from mine (or your load failed) - no epoch with this file; a retry follows
 //   T_PARK       host -> client: an epoch began without you - your frame window stays parked
+// The layouts of protocol 3 (WP-22) are in coop_valid.h (kSyncBeginLen, kSyncReadyLen, kSyncGoLen, kSyncAbortLen).
 using ValidProto::T_HELLO;
 using ValidProto::T_WELCOME;
 using ValidProto::T_REJECT;
@@ -81,21 +85,11 @@ using ValidProto::T_SYNC_READY;
 using ValidProto::T_SYNC_GO;
 using ValidProto::T_SYNC_ABORT;
 using ValidProto::T_PARK;
+using ValidProto::T_SYNC_BEGIN;
 using ValidProto::kSessionProto;
 using ValidProto::kHelloLen;
 using ValidProto::kWelcomeLen;
 constexpr size_t kRejectMin = 3, kRejectMax = 202;
-// SYNC_READY: +0 u32 load serial | +4 u32 file size | +8 u32 file CRC | +12 u64 H0 core | +20 u64 H0 camera | +28 u64 H0
-// total | +36 u32 level tick of H0 | +40 u16 last epoch | +42 u16 0 | +44 file[28]
-constexpr size_t kReadyLen = 72;
-// SYNC_GO: +0 u16 epoch | +2 u8 members | +3 u8 D0 | +4 u16 N | +6 u16 flags 0 | +8 u32 seed (0 = none: the load's CRC
-// seeded the shared generator on every machine) | +12 u64 the host's H0 core | +20 u64 its camera | +28 u32 its file CRC |
-// +32 u32 its file size | +36 u32 0
-constexpr size_t kGoLen = 40;
-// SYNC_ABORT: +0 u8 reason (1 = H0 differs) | +1 u8 0 | +2 u16 0 | +4 u32 the host's file CRC | +8 u64 its core | +16 u64 its camera
-constexpr size_t kAbortLen = 24;
-// PARK: +0 u16 the epoch begun without you | +2 u16 0
-constexpr size_t kParkLen = 4;
 constexpr double kHelloDeadlineMs = 10000.0;
 
 using namespace ValidProto;     // RJ_* reasons, H_* / W_* offsets, kGroups, IdentityDigest
@@ -106,11 +100,23 @@ constexpr NetTypeRule kRules[] = {
     { T_HELLO,      kNetFromClient, static_cast<uint16_t>(kHelloV1Len), static_cast<uint16_t>(kHelloLen), 0 },
     { T_WELCOME,    kNetFromHost,   static_cast<uint16_t>(kWelcomeV1Len), static_cast<uint16_t>(kWelcomeLen), 0 },
     { T_REJECT,     kNetFromHost,   static_cast<uint16_t>(kRejectMin), static_cast<uint16_t>(kRejectMax), 0 },
-    { T_SYNC_READY, kNetFromClient, static_cast<uint16_t>(kReadyLen),  static_cast<uint16_t>(kReadyLen),  0 },
-    { T_SYNC_GO,    kNetFromHost,   static_cast<uint16_t>(kGoLen),     static_cast<uint16_t>(kGoLen),     0 },
-    { T_SYNC_ABORT, kNetFromHost,   static_cast<uint16_t>(kAbortLen),  static_cast<uint16_t>(kAbortLen),  0 },
-    { T_PARK,       kNetFromHost,   static_cast<uint16_t>(kParkLen),   static_cast<uint16_t>(kParkLen),   0 },
+    { T_SYNC_READY, kNetFromClient, static_cast<uint16_t>(kSyncReadyLen), static_cast<uint16_t>(kSyncReadyLen), 0 },
+    { T_SYNC_GO,    kNetFromHost,   static_cast<uint16_t>(kSyncGoLen),    static_cast<uint16_t>(kSyncGoLen),    0 },
+    { T_SYNC_ABORT, kNetFromHost,   static_cast<uint16_t>(kSyncAbortLen), static_cast<uint16_t>(kSyncAbortLen), 0 },
+    { T_PARK,       kNetFromHost,   static_cast<uint16_t>(kParkLen),      static_cast<uint16_t>(kParkLen),      0 },
+    { T_SYNC_BEGIN, kNetFromHost,   static_cast<uint16_t>(kSyncBeginLen), static_cast<uint16_t>(kSyncBeginLen), 0 },
 };
+// WP-22: the only file kind - a save of the game ("GSHR" 0x30), from the host, 64 B .. 8 MB
+NetFileRule FileRule() {
+    NetFileRule r;
+    r.kind = kFileSave;
+    r.flags = kNetFileFromHost;
+    r.minSize = kFileSaveMin;
+    r.maxSize = kFileSaveMax;
+    r.magicLen = 8;
+    std::memcpy(r.magic, kSaveMagic, 8);
+    return r;
+}
 
 // ---- state (game thread unless noted) -----------------------------------------------------------------------------
 bool      g_installed = false;
@@ -218,6 +224,7 @@ struct Peer {                           // the host's view of client slot s
     double   since;                     // PS_AUTHED: since when (HELLO deadline)
     double   dropAt;                    // PS_REJECTED: the link is dropped then, unless the client left after the REJECT
     uint8_t  dropDetail;
+    bool     returned;                  // WP-22: back on a new connection (PeerRestored) - his SYNC is a return
     uint32_t abortedCore;               // the last H0 refused (one log line per H0)
     char     name[32];
     char     file[28];
@@ -244,8 +251,53 @@ uint8_t   g_hostD0 = 0;
 uint16_t  g_hostDeep = 0;
 char      g_hostName[32] = {};
 uint32_t  g_readySerial = 0;            // client: the load whose SYNC_READY went out (0 = none)
-uint8_t   g_goHeld[kGoLen];             // client: a SYNC_GO that cannot be applied yet - nothing after it is polled
+uint8_t   g_goHeld[kSyncGoLen];         // client: a SYNC_GO that cannot be applied yet - nothing after it is polled
 bool      g_goHeldValid = false;
+// WP-22: the SYNC. Host: the file of its last load goes to the clients (SYNC_BEGIN + FILE_*), each loads it and answers
+// SYNC_READY with H0; the epoch begins (SYNC_GO / PARK) when every client offered is decided. Client: the file stored as
+// "CoopSync" in the co-op save folder and loaded; SYNC_READY once per SYNC.
+struct HostSync {
+    uint32_t serial;                    // the host's load whose file was offered (0 = none yet)
+    uint32_t usedSerial;                // the load the last epoch began from - an epoch never begins twice from one load
+    uint8_t  reason;                    // SR_* of the next offer (the trigger), 0 = the host's own load
+    bool     resyncAsked;               // Sync::RequestResync() asked, its load not there yet
+    double   askedMs;                   // when the trigger came (the SYNC's duration)
+    double   offeredMs;
+    uint8_t* data;                      // the offered file (kept for a client that joins meanwhile, and the retry)
+    uint32_t size, crc, level, cap;
+    uint32_t done, aborts, retries, parks, timeouts, alone, divResyncs, readFails;
+    double   lastMs, maxMs;             // the last / longest SYNC: trigger -> SYNC_GO
+    double   divWindowMs;               // divergence resyncs: at most kMaxDivResyncs per kDivWindowMs
+    uint32_t divInWindow;
+};
+HostSync  g_hs = {};
+uint32_t  g_syncNo = 0;                 // host: the last sync id given
+struct PeerSync {                       // host: client s in the SYNC
+    uint32_t id;                        // the sync id offered to it (0 = none)
+    bool     offered, decided, member;
+    uint8_t  retries;
+    uint8_t  status;
+};
+PeerSync  g_ps[kMaxPlayers] = {};
+struct ClientSync {
+    bool     pending;                   // a SYNC_BEGIN came; its epoch has not begun
+    bool     fileOk, readySent, loadAsked;
+    uint32_t id, level, size, crc, v1C;
+    uint8_t  reason, flags, v53, status;
+    uint32_t loadSerialBefore;          // Sync::LastLoad's serial when the file was stored: the SYNC's load is a later one
+    double   beginMs, fileMs, loadMs;
+    uint32_t begins, files, fileRefused, readies, epochs;
+    double   lastMs, maxMs;             // SYNC_BEGIN -> the epoch begun
+    bool     h0Bad;                     // test (co sync h0bad): the next SYNC_READY carries a wrong H0
+};
+ClientSync g_cs = {};
+volatile LONG g_syncNowReq = 0;         // host: "co sync now"
+volatile LONG g_corruptSeedReq = 0;     // test: "co corrupt seed" - the shared generator flipped before the next tick
+volatile LONG g_h0BadReq = 0;           // test: "co sync h0bad"
+uint32_t  g_epochMisBase = 0;           // hashMismatches of the core when the running epoch began
+constexpr double kSyncTimeoutMs = 90000.0;
+constexpr int    kMaxDivResyncs = 5;
+constexpr double kDivWindowMs = 120000.0;
 uint8_t*  g_holdGame = nullptr;         // the RHGame whose tick 0 stage 260 holds for the network
 Peer      g_peer[kMaxPlayers];
 bool      g_listening = false;
@@ -259,7 +311,7 @@ Ident     g_id;
 volatile LONG g_netReq = REQ_NONE;      // verbs -> game thread
 char      g_reqAddr[128] = {};          // (g_lock) co join ADDR
 volatile LONG g_lagReqMean = -1, g_lagReqJitter = 0, g_netFreezeReq = 0;
-char      g_netDesc[1400] = "net role=off";   // "co net" (g_lock)
+char      g_netDesc[2000] = "net role=off";   // "co net" (g_lock)
 // WP-21c: protocol errors found while a tick runs (Valid::OnExecute in the command stage) - acted on in the pulse
 volatile LONG g_execDropMask = 0;       // host: players to drop
 volatile LONG g_execDropReason = 0;
@@ -373,6 +425,15 @@ void LsSync(uint32_t tick, uint32_t* sessionTick) {
 }
 
 void NetPump(int budget);
+void AskResync(uint8_t reason, const char* why);
+void HostWelcomed(int s, bool returned);
+void DivergenceResync(const char* why);
+struct CoreDiv { bool on; uint32_t tick, mis; };
+CoreDiv   g_coreDiv = {};                 // host: a divergence at a core tick, the light hash to decide
+uint32_t  g_coreOnly = 0;               // host: divergences of the core alone (no SYNC)
+struct Peer;
+const char* PeerStName(const Peer& p);
+uint8_t   g_lastD = 0;                  // D at the end of the last epoch: D0 of the next one (§3.5)
 
 // ---- the transport window and the frames ----------------------------------------------------------------------------
 void SetOurWindow() {
@@ -552,6 +613,57 @@ void Notice(bool peer, const LsNotice& n) {
         LsLine("N %u %s %s\n", n.tick, peer ? "peer" : "self", text);
         std::fflush(g_lsFile);
     }
+    // WP-22 (§4.3, §5.9): a divergence the host's core sees - a SYNC from the host's state (at most kMaxDivResyncs in
+    // kDivWindowMs: a divergence that comes back after every SYNC is a bug to find, not to hide)
+    if (!peer && n.kind == LsNoticeKind::Divergence && g_role == NR_HOST && g_ls->InEpoch() && g_epochDeep > 1 && (n.tick % g_epochDeep) == 0 &&
+        !g_coreDiv.on) {
+        // a tick that mixes the CORE of the full hash in: the light hash decides - a difference in the core alone
+        // (bytes the full hash should not see: HE, docs\coop\WP-22.md §5) is reported, a SYNC follows only when the
+        // light hash of a later tick differs too (StageAfter: CoreDivCheck)
+        LsStats s;
+        g_ls->GetStats(s);
+        g_coreDiv.on = true;
+        g_coreDiv.tick = n.tick;
+        g_coreDiv.mis = s.hashMismatches;
+        LsLine("E core-div tick=%u\n", n.tick);
+        return;
+    }
+    if (!peer && n.kind == LsNoticeKind::Divergence && g_role == NR_HOST && g_ls->InEpoch()) DivergenceResync("a divergence");
+}
+
+// host: a divergence the light hash confirms - a SYNC (at most kMaxDivResyncs within kDivWindowMs)
+void DivergenceResync(const char* why) {
+    const double now = NowMs();
+    if (now - g_hs.divWindowMs > kDivWindowMs) { g_hs.divWindowMs = now; g_hs.divInWindow = 0; }
+    if (g_hs.divInWindow < static_cast<uint32_t>(kMaxDivResyncs)) {
+        ++g_hs.divInWindow;
+        ++g_hs.divResyncs;
+        AskResync(SR_DIVERGENCE, why);
+    } else {
+        NoteLimited(g_st.anomalies, 5, "a divergence again - %d SYNCs for divergences within %.0f s already: no more (the session waits).",
+                    kMaxDivResyncs, kDivWindowMs / 1000.0);
+    }
+}
+
+// host, after every tick: a divergence first seen at a tick with the core (g_coreDiv) - when the next core tick comes, the
+// light hashes compared since then decide: differing ones = the simulation diverged (SYNC); none = the core alone differs
+void CoreDivCheck(uint32_t T) {
+    if (!g_coreDiv.on || T + 1 < g_coreDiv.tick + g_epochDeep) return;
+    g_coreDiv.on = false;
+    LsStats s;
+    g_ls->GetStats(s);
+    const uint32_t light = s.hashMismatches - g_coreDiv.mis;
+    if (light) {
+        Logger::Warn("Coop: session - the divergence at epoch tick %u (a core tick) is confirmed by %u differing light hashes after it - SYNC.",
+                     g_coreDiv.tick, light);
+        DivergenceResync("a divergence (the light hash after a core tick)");
+    } else {
+        ++g_coreOnly;
+        Logger::Warn("Coop: session - the divergence at epoch tick %u is in the CORE of the full hash only: the light hashes of epoch ticks %u..%u "
+                     "are equal - no SYNC (bytes the full hash should not see; the census finds them: co census NAME).", g_coreDiv.tick,
+                     g_coreDiv.tick + 1, T);
+        LsLine("E core-only tick=%u\n", g_coreDiv.tick);
+    }
 }
 
 void PollNotices() {
@@ -716,6 +828,8 @@ void EndEpochNow(const char* why) {
                  s.waitedTicks, s.maxWaitMs, s.catchUpTicks, s.framesClosed, s.framesReceived, s.hashesCompared, s.hashMismatches,
                  div ? " - there was a divergence" : "");
     LsLine("E epoch-end why=%s ticks=%u\n", why, s.ticks);
+    g_coreDiv = CoreDiv{};
+    g_lastD = g_ls->Delay();
     g_ls->EndEpoch();
     SetOurWindow();
     if (g_peerLs) {
@@ -798,6 +912,8 @@ bool BeginEpochNow(uint8_t* game, const EpochPlan* plan) {
     g_game = game;
     Sync::LoadInfo li{};
     g_loadSerial = Sync::LastLoad(li) ? li.serial : 0;
+    g_hs.usedSerial = g_loadSerial;             // WP-22: no second epoch from this load (with the network: a SYNC first)
+    g_coreDiv = CoreDiv{};
     std::memset(g_local, 0, sizeof(g_local));
     std::memset(g_remoteSeq, 0, sizeof(g_remoteSeq));
     g_firstDone = false;
@@ -809,6 +925,11 @@ bool BeginEpochNow(uint8_t* game, const EpochPlan* plan) {
     SetOurWindow();                             // before SYNC_GO goes out / before the next Poll (WP-20 §6 item 1)
     if (g_peerLs) SetPeerWindow();
     ++g_st.epochs;
+    {
+        LsStats es;
+        g_ls->GetStats(es);
+        g_epochMisBase = es.hashMismatches;    // WP-22: the differing hashes of THIS epoch (co ls epochMis=)
+    }
     // input taken outside an epoch is dropped (docs\COOP_PLAN.md §3.5)
     Cmd::ResetQueue("an epoch begins - input from before it is dropped");
     char players[16];
@@ -1139,10 +1260,22 @@ void HostHello(int slot, const uint8_t* m, size_t n) {
         ++g_nc.welcomes;
         Logger::Info("Coop: session - WELCOME to player %d '%s' (D0=%u, the core every %u ticks; the same build, Game.exe code, language, data and "
                      "settings).", slot, name, g_d0, deep);
+        HostWelcomed(slot, p.returned);         // WP-22: a SYNC brings him in (join / return)
+        p.returned = false;
     }
 }
 
-// host: SYNC_READY of client `slot`
+// ---- WP-22: the SYNC (docs\COOP_PLAN.md §3.5, §5.2, §5.9, appendix B) --------------------------------------------------
+// Host: every epoch begins from a LOAD no epoch began from yet - its own load (the game's or "co load") or the SYNC's save
+// ("CoopSync": Sync::RequestResync - saved and loaded in place at the end of the next pass). The file of that load goes to
+// every welcomed client (SYNC_BEGIN + FILE_* of kind kFileSave), each stores it as "CoopSync" in its co-op save folder,
+// loads it (in its level or from the main menu) and answers SYNC_READY with H0 (core + session camera); the host compares
+// them with its own: equal - a member; different or failed - SYNC_ABORT and one retry with the same file, then PARK; no
+// answer within kSyncTimeoutMs - PARK. When every client offered is decided: BeginEpoch, SYNC_GO to the members, PARK to
+// the welcomed others. Without welcomed clients the host's epoch begins alone. Triggers of a SYNC: the host's own load,
+// a player welcomed (joined / returned) while a level runs, a divergence the host's core reports, "co resync".
+
+// host: client `slot`'s SYNC_READY (stored; HostTryStart decides at the load gate)
 void HostReady(int slot, const uint8_t* m) {
     ++g_nc.readies;
     Peer& p = g_peer[slot];
@@ -1153,8 +1286,17 @@ void HostReady(int slot, const uint8_t* m) {
         DropForProtocol(slot, static_cast<uint8_t>(kDropDetail + V_ORDER), "SYNC_READY before WELCOME", "the order of the session's messages");
         return;
     }
+    const uint32_t id = Get32(m + 0);
+    PeerSync& ps = g_ps[slot];
+    CopyName(p.file, sizeof(p.file), m + 44, 28);
+    if (!ps.offered || id != ps.id || ps.decided) {
+        // a READY of an earlier offer (crossed a new SYNC_BEGIN): not this SYNC's
+        Logger::Info("Coop: session - SYNC_READY from player %d for SYNC %u (its offer now %u%s) - not this SYNC's, ignored.", slot, id, ps.id,
+                     ps.decided ? ", decided" : "");
+        return;
+    }
     p.ready = true;
-    p.readySerial = Get32(m + 0);
+    p.readySerial = id;
     p.fileSize = Get32(m + 4);
     p.fileCrc = Get32(m + 8);
     p.core = Get64(m + 12);
@@ -1162,10 +1304,11 @@ void HostReady(int slot, const uint8_t* m) {
     p.total = Get64(m + 28);
     p.h0Tick = Get32(m + 36);
     p.lastEpoch = static_cast<uint16_t>(Get16(m + 40));
-    CopyName(p.file, sizeof(p.file), m + 44, 28);
-    Logger::Info("Coop: session - SYNC_READY from player %d: its load %u '%s' (%u bytes, CRC %08X), H0 core %016llX camera %016llX (total %016llX) "
-                 "before its level tick %u, last epoch %u.", slot, p.readySerial, p.file, p.fileSize, p.fileCrc, static_cast<unsigned long long>(p.core),
-                 static_cast<unsigned long long>(p.camera), static_cast<unsigned long long>(p.total), p.h0Tick, p.lastEpoch);
+    ps.status = m[42];
+    Logger::Info("Coop: session - SYNC_READY from player %d for SYNC %u: status %u, its load of '%s' (%u bytes, CRC %08X), H0 core %016llX camera %016llX "
+                 "(total %016llX) before its level tick %u, last epoch %u.", slot, id, ps.status, p.file, p.fileSize, p.fileCrc,
+                 static_cast<unsigned long long>(p.core), static_cast<unsigned long long>(p.camera), static_cast<unsigned long long>(p.total), p.h0Tick,
+                 p.lastEpoch);
 }
 
 // the host's next epoch: newer than its own last one and than every member's (serial arithmetic, as the core checks)
@@ -1182,47 +1325,242 @@ uint16_t NextEpochNumber(uint8_t members) {
     return next;
 }
 
-// host, stage 260 with the network: tick 0 is held until every connected client sent SYNC_READY with this load's H0
-// (core and camera); then the epoch begins, SYNC_GO goes to the members (PARK to a connected non-member). true = begun.
+// host: a SYNC from the state now (the running epoch ends; the save and its load in place come at the end of the next pass)
+void AskResync(uint8_t reason, const char* why) {
+    if (g_role != NR_HOST || g_hs.resyncAsked) return;
+    char err[160] = {};
+    if (!Sync::RequestResync(err, sizeof(err))) {
+        NoteLimited(g_st.anomalies, 20, "no SYNC now (%s: %s) - the next load of the host brings one.", SyncReasonText(reason), err);
+        return;
+    }
+    if (g_ls->InEpoch()) {
+        char text[160];
+        std::snprintf(text, sizeof(text), "SYNC: %s", why);
+        EndEpochNow(text);
+    }
+    g_hs.resyncAsked = true;
+    g_hs.reason = reason;
+    g_hs.askedMs = NowMs();
+    Logger::Info("Coop: session - SYNC asked (%s: %s): the host saves '%s' at the end of the next pass and loads it in place; its file goes to the "
+                 "clients.", SyncReasonText(reason), why, Sync::kSyncSlot);
+    LsLine("E sync-asked reason=%u why=%s\n", reason, why);
+}
+
+// host: the file of load `li` read for the offer (it must be what the load read: size and CRC)
+bool ReadOffer(const Sync::LoadInfo& li) {
+    HANDLE h = CreateFileA(li.path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) { ++g_hs.readFails; Logger::Warn("Coop: session - the load's file '%s' cannot be read for the SYNC.", li.path); return false; }
+    const DWORD size = GetFileSize(h, nullptr);
+    bool ok = size != INVALID_FILE_SIZE && size >= kFileSaveMin && size <= kFileSaveMax && size == li.size;
+    if (ok && size > g_hs.cap) {
+        delete[] g_hs.data;
+        g_hs.data = new (std::nothrow) uint8_t[size];
+        g_hs.cap = g_hs.data ? size : 0;
+        ok = g_hs.data != nullptr;
+    }
+    DWORD got = 0;
+    if (ok) ok = ReadFile(h, g_hs.data, size, &got, nullptr) && got == size;
+    CloseHandle(h);
+    const uint32_t crc = ok ? NetProto::Crc32(0, g_hs.data, size) : 0;
+    const uint32_t level = ok ? Get32(g_hs.data + 8) : 0;
+    if (ok && (crc != li.crc || std::memcmp(g_hs.data, kSaveMagic, 8) != 0 || !LevelIdOk(level))) ok = false;
+    if (!ok) {
+        ++g_hs.readFails;
+        Logger::Warn("Coop: session - the load's file '%s' (%u bytes, CRC %08X) is not what load %u read (%u bytes, CRC %08X) - a SYNC from a new save.",
+                     li.path, static_cast<unsigned>(size), crc, li.serial, li.size, li.crc);
+        return false;
+    }
+    g_hs.size = size;
+    g_hs.crc = crc;
+    g_hs.level = level;
+    return true;
+}
+
+// host: the offered file to client s (a new sync id: SYNC_BEGIN, then the file)
+bool OfferTo(int s, uint8_t reason) {
+    PeerSync& ps = g_ps[s];
+    const uint8_t retries = ps.retries;
+    ps = PeerSync{};
+    ps.retries = retries;
+    ps.id = ++g_syncNo;
+    ps.offered = true;
+    g_peer[s].ready = false;
+    uint32_t v1C = 0;
+    uint8_t v51 = 0, v53 = 0;
+    ProfileFields(v1C, v51, v53);
+    uint8_t b[kSyncBeginLen] = {};
+    Put32(b + 0, ps.id);
+    b[4] = reason;
+    b[5] = 1;                                   // the profile's fields: +0x1C and +0x53 (never +0x51 - drawing only, WP-12)
+    Put16(b + 6, g_epochNo);
+    Put32(b + 8, g_hs.level);
+    Put32(b + 12, g_hs.size);
+    Put32(b + 16, g_hs.crc);
+    Put32(b + 20, v1C);
+    b[24] = v53;
+    if (!SendMsg(s, T_SYNC_BEGIN, b, sizeof(b), "SYNC_BEGIN")) return false;
+    const NetResult r = g_net->SendFile(s, kFileSave, ps.id, g_hs.level, g_hs.data, g_hs.size);
+    if (r != NetResult::Ok) {
+        Logger::Warn("Coop: session - the SYNC file to player %d not queued: %s.", s, Net::ResultText(r));
+        return false;
+    }
+    char lv[3] = { static_cast<char>(g_hs.level & 0xFF), static_cast<char>((g_hs.level >> 8) & 0xFF), 0 };
+    Logger::Info("Coop: session - SYNC %u to player %d '%s' (%s): level %s, %u bytes, CRC %08X, profile +0x1C=%u +0x53=%u - SYNC_BEGIN and the file "
+                 "queued.", ps.id, s, g_peer[s].name, SyncReasonText(reason), lv, g_hs.size, g_hs.crc, v1C, v53);
+    LsLine("E sync-offer id=%u player=%d reason=%u level=%s size=%u crc=%08X\n", ps.id, s, reason, lv, g_hs.size, g_hs.crc);
+    return true;
+}
+
+// host: player s was welcomed (joined or returned) - he gets a SYNC
+void HostWelcomed(int s, bool returned) {
+    const uint8_t reason = returned ? SR_RETURN : SR_JOIN;
+    g_ps[s] = PeerSync{};
+    if (!Cmd::LevelActive()) {
+        Logger::Info("Coop: session - player %d welcomed while no level runs here - the SYNC comes with the host's next load.", s);
+        return;
+    }
+    Sync::LoadInfo li{};
+    const bool have = Sync::LastLoad(li);
+    if (!g_ls->InEpoch() && have && g_hs.data && g_hs.serial == li.serial && li.serial != g_hs.usedSerial) {
+        OfferTo(s, reason);                     // a SYNC is on: he joins it with the same file
+        return;
+    }
+    if (!g_ls->InEpoch() && have && li.h0Valid && li.serial != g_hs.serial && li.serial != g_hs.usedSerial) return;   // the gate offers it
+    AskResync(reason, returned ? "a player returned" : "a player joined");
+}
+
+// host, stage 260 with the network: the SYNC of the last load - see above. true = the epoch has begun.
 bool HostTryStart(Tick::Info& t) {
     Sync::LoadInfo li{};
-    const bool h0 = Sync::LastLoad(li) && li.h0Valid;
-    int connected = 0, welcomed = 0, ready = 0;
+    const bool have = Sync::LastLoad(li);
+    const double now = NowMs();
+    if (!have || !li.h0Valid) {
+        const uint32_t sig = 0x80000000u | li.serial;
+        if (sig != g_waitSig) {
+            g_waitSig = sig;
+            Logger::Info("Coop: session - the host holds level tick %u: no H0 of a load yet (last load %u) - an epoch begins only from a load.",
+                         Cmd::LevelTick(), li.serial);
+        }
+        return false;
+    }
+    // never twice from one load (§3.5: never from the live state) - a new save and its load first
+    if (li.serial == g_hs.usedSerial) {
+        // (a SYNC's save that never came - refused or failed in coop_sync - is asked again after 15 s)
+        if (g_hs.resyncAsked && !Sync::ResyncPending() && now - g_hs.askedMs > 15000.0) g_hs.resyncAsked = false;
+        if (!g_hs.resyncAsked) AskResync(SR_RESYNC, "the epoch ended without a new load");
+        return false;
+    }
+    g_hs.resyncAsked = false;                   // the load is here (the SYNC's or another of the host - a fresh file either way)
+    if (g_hs.serial != li.serial) {
+        // a new load: its file to every welcomed client
+        int welcomed = 0;
+        for (int s = 1; s < kMaxPlayers; ++s) {
+            g_ps[s] = PeerSync{};
+            if (g_peer[s].st == PS_WELCOMED) ++welcomed;
+        }
+        const uint8_t reason = g_hs.reason ? g_hs.reason : SR_START;
+        if (!g_hs.askedMs) g_hs.askedMs = li.doneMs;
+        if (welcomed == 0) {
+            EpochPlan plan{};
+            plan.epoch = NextEpochNumber(1);
+            plan.members = 1;
+            plan.local = 0;
+            plan.d0 = g_lastD ? g_lastD : g_d0;
+            plan.deep = static_cast<uint16_t>(g_deepEvery < 0 ? 0 : (g_deepEvery > 0xFFFF ? 0xFFFF : g_deepEvery));
+            if (!BeginEpochNow(t.game, &plan)) return false;
+            g_hs.serial = g_hs.usedSerial = li.serial;
+            g_hs.reason = 0;
+            g_hs.askedMs = 0.0;
+            ++g_hs.alone;
+            LsLine("E sync-alone epoch=%u\n", plan.epoch);
+            Sync::Go();
+            return true;
+        }
+        if (!ReadOffer(li)) {
+            AskResync(SR_RESYNC, "the load's file is not readable as it was loaded");
+            return false;
+        }
+        g_hs.serial = li.serial;
+        g_hs.offeredMs = now;
+        for (int s = 1; s < kMaxPlayers; ++s) {
+            if (g_peer[s].st == PS_WELCOMED) OfferTo(s, reason);
+        }
+        return false;
+    }
+    // offered: every client offered decided?
+    bool waiting = false;
     uint8_t members = 1;
+    int nOffered = 0, nReady = 0;
     for (int s = 1; s < kMaxPlayers; ++s) {
+        PeerSync& ps = g_ps[s];
         Peer& p = g_peer[s];
-        if (p.st == PS_FREE || p.st == PS_REJECTED) continue;
-        ++connected;
-        if (p.st != PS_WELCOMED) continue;
-        ++welcomed;
-        if (!p.ready || !h0) continue;
-        if (p.core != li.h0Core || p.camera != li.h0Camera) {
-            // a load error (docs\COOP_PLAN.md §3.5 step 6): no epoch with this load; the retry and the dumps are WP-22's
-            uint8_t a[kAbortLen] = {};
-            a[0] = 1;
+        if (!ps.offered) continue;
+        ++nOffered;
+        if (ps.decided) { if (ps.member) { members |= static_cast<uint8_t>(1u << s); ++nReady; } continue; }
+        if (p.st != PS_WELCOMED) {
+            ps.decided = true;
+            Logger::Warn("Coop: session - player %d left the SYNC %u (%s) - the epoch begins without him.", s, ps.id, PeerStName(p));
+            continue;
+        }
+        if (!p.ready) {
+            if (now - g_hs.offeredMs > kSyncTimeoutMs) {
+                ps.decided = true;
+                ++g_hs.timeouts;
+                uint8_t a[kSyncAbortLen] = {};
+                a[0] = 3;
+                Put32(a + 4, li.crc);
+                Put64(a + 8, li.h0Core);
+                Put64(a + 16, li.h0Camera);
+                Put32(a + 24, ps.id);
+                SendMsg(s, T_SYNC_ABORT, a, sizeof(a), "SYNC_ABORT");
+                Logger::Warn("Coop: session - player %d gave no SYNC_READY for SYNC %u within %.0f s - the epoch begins without him (PARK).", s, ps.id,
+                             kSyncTimeoutMs / 1000.0);
+            } else {
+                waiting = true;
+            }
+            continue;
+        }
+        p.ready = false;
+        const bool equal = ps.status == RS_OK && p.core == li.h0Core && p.camera == li.h0Camera;
+        if (!equal) {
+            // a load error (§3.5 step 6): SYNC_ABORT; one retry with the same file, then the epoch goes without him
+            const bool retry = ps.retries < 1;
+            uint8_t a[kSyncAbortLen] = {};
+            a[0] = ps.status != RS_OK ? 2 : 1;
+            a[1] = retry ? 1 : 0;
             Put32(a + 4, li.crc);
             Put64(a + 8, li.h0Core);
             Put64(a + 16, li.h0Camera);
+            Put32(a + 24, ps.id);
             SendMsg(s, T_SYNC_ABORT, a, sizeof(a), "SYNC_ABORT");
             ++g_nc.aborts;
-            Logger::Warn("Coop: session - H0 of player %d DIFFERS from the host's: its load '%s' CRC %08X core %016llX camera %016llX, the host's "
-                         "load %u '%s' CRC %08X core %016llX camera %016llX - SYNC_ABORT, no epoch with this load (the retry: WP-22).", s, p.file,
-                         p.fileCrc, static_cast<unsigned long long>(p.core), static_cast<unsigned long long>(p.camera), li.serial, li.file, li.crc,
-                         static_cast<unsigned long long>(li.h0Core), static_cast<unsigned long long>(li.h0Camera));
-            p.ready = false;
+            ++g_hs.aborts;
+            Logger::Warn("Coop: session - SYNC %u: player %d %s (status %u; its H0 core %016llX camera %016llX, the host's core %016llX camera %016llX) - "
+                         "SYNC_ABORT%s.", ps.id, s, ps.status != RS_OK ? "could not load the file" : "has ANOTHER H0", ps.status,
+                         static_cast<unsigned long long>(p.core), static_cast<unsigned long long>(p.camera), static_cast<unsigned long long>(li.h0Core),
+                         static_cast<unsigned long long>(li.h0Camera), retry ? ", the retry follows" : ", no more retries - the epoch begins without him");
+            LsLine("E sync-abort id=%u player=%d status=%u retry=%d\n", ps.id, s, ps.status, retry ? 1 : 0);
+            if (retry) {
+                ++ps.retries;
+                ++g_hs.retries;
+                if (OfferTo(s, SR_RETRY)) { waiting = true; g_hs.offeredMs = now; }
+                else ps.decided = true;
+            } else {
+                ps.decided = true;
+            }
             continue;
         }
-        ++ready;
+        ps.decided = true;
+        ps.member = true;
         members |= static_cast<uint8_t>(1u << s);
+        ++nReady;
     }
-    if (!h0 || connected == 0 || ready < connected) {
-        const uint32_t sig = (li.serial << 12) | (static_cast<uint32_t>(h0) << 9) | (static_cast<uint32_t>(connected) << 6) |
-                             (static_cast<uint32_t>(welcomed) << 3) | static_cast<uint32_t>(ready);
+    if (waiting) {
+        const uint32_t sig = (li.serial << 12) | (static_cast<uint32_t>(nOffered) << 4) | static_cast<uint32_t>(nReady);
         if (sig != g_waitSig) {
             g_waitSig = sig;
-            Logger::Info("Coop: session - the host holds level tick %u (load %u '%s', H0 %s): clients connected %d, welcomed %d, ready with an equal H0 %d "
-                         "- the epoch begins when every connected client is ready.", Cmd::LevelTick(), li.serial, li.file, h0 ? "taken" : "not yet",
-                         connected, welcomed, ready);
+            Logger::Info("Coop: session - the host holds level tick %u (load %u '%s', H0 taken): SYNC offered to %d client(s), %d ready with an equal H0 - "
+                         "the epoch begins when every one is decided.", Cmd::LevelTick(), li.serial, li.file, nOffered, nReady);
         }
         return false;
     }
@@ -1230,59 +1568,186 @@ bool HostTryStart(Tick::Info& t) {
     plan.epoch = NextEpochNumber(members);
     plan.members = members;
     plan.local = 0;
-    plan.d0 = g_d0;
+    plan.d0 = g_lastD ? g_lastD : g_d0;
     plan.deep = static_cast<uint16_t>(g_deepEvery < 0 ? 0 : (g_deepEvery > 0xFFFF ? 0xFFFF : g_deepEvery));
     if (!BeginEpochNow(t.game, &plan)) return false;    // the window is set inside, before SYNC_GO goes out
-    uint8_t go[kGoLen] = {};
-    Put16(go + 0, plan.epoch);
-    go[2] = plan.members;
-    go[3] = plan.d0;
-    Put16(go + 4, plan.deep);
-    Put64(go + 12, li.h0Core);
-    Put64(go + 20, li.h0Camera);
-    Put32(go + 28, li.crc);
-    Put32(go + 32, li.size);
+    const uint32_t seed = Det::SharedState();
+    uint32_t v1C = 0;
+    uint8_t v51 = 0, v53 = 0;
+    ProfileFields(v1C, v51, v53);
+    int parked = 0;
     for (int s = 1; s < kMaxPlayers; ++s) {
         Peer& p = g_peer[s];
         if (members & (1u << s)) {
-            p.ready = false;                    // used by this epoch
+            uint8_t go[kSyncGoLen] = {};
+            Put16(go + 0, plan.epoch);
+            go[2] = plan.members;
+            go[3] = plan.d0;
+            Put16(go + 4, plan.deep);
+            Put16(go + 6, 1);                   // the profile's fields
+            Put32(go + 8, seed);
+            Put64(go + 12, li.h0Core);
+            Put64(go + 20, li.h0Camera);
+            Put32(go + 28, li.crc);
+            Put32(go + 32, li.size);
+            Put32(go + 36, g_ps[s].id);
+            Put32(go + 40, v1C);
+            go[44] = v53;
+            p.ready = false;
             if (SendMsg(s, T_SYNC_GO, go, sizeof(go), "SYNC_GO")) {
                 ++g_nc.gos;
-                Logger::Info("Coop: session - SYNC_GO to player %d '%s': epoch %u, players 0x%X, D0=%u, N=%u.", s, p.name, plan.epoch, plan.members,
-                             plan.d0, plan.deep);
+                Logger::Info("Coop: session - SYNC_GO to player %d '%s' (SYNC %u): epoch %u, players 0x%X, D0=%u, N=%u, seed %08X.", s, p.name, g_ps[s].id,
+                             plan.epoch, plan.members, plan.d0, plan.deep, seed);
             }
         } else if (p.st == PS_WELCOMED) {
             uint8_t park[kParkLen] = {};
             Put16(park, plan.epoch);
-            if (SendMsg(s, T_PARK, park, sizeof(park), "PARK")) ++g_nc.parks;
+            if (SendMsg(s, T_PARK, park, sizeof(park), "PARK")) { ++g_nc.parks; ++g_hs.parks; ++parked; }
+            Logger::Warn("Coop: session - PARK to player %d: the epoch %u begins without him.", s, plan.epoch);
         }
     }
-    LsLine("E sync-go epoch=%u members=%u d0=%u deep=%u\n", plan.epoch, plan.members, plan.d0, plan.deep);
+    g_hs.usedSerial = li.serial;
+    ++g_hs.done;
+    const double from = g_hs.askedMs > 0.0 ? g_hs.askedMs : g_hs.offeredMs;
+    g_hs.lastMs = now - from;
+    if (g_hs.lastMs > g_hs.maxMs) g_hs.maxMs = g_hs.lastMs;
+    Logger::Info("Coop: session - SYNC done (%s, load %u '%s' %s): epoch %u with players 0x%X (%d parked) - %.0f ms from the trigger, %.0f ms from the "
+                 "offer.", SyncReasonText(g_hs.reason ? g_hs.reason : SR_START), li.serial, li.file, li.inPlace ? "in place" : "a new RHGame", plan.epoch,
+                 plan.members, parked, g_hs.lastMs, now - g_hs.offeredMs);
+    LsLine("E sync-go epoch=%u members=%u d0=%u deep=%u ms=%.0f\n", plan.epoch, plan.members, plan.d0, plan.deep, g_hs.lastMs);
+    g_hs.reason = 0;
+    g_hs.askedMs = 0.0;
     Sync::Go();                                 // (the load gate's hold was released before H0 could be taken: no effect)
     return true;
 }
 
-// client, stage 260 with the network: the load gate opened (H0 taken) - SYNC_READY once per load
-void ClientReady() {
-    if (!g_welcomed) return;
-    Sync::LoadInfo li{};
-    if (!Sync::LastLoad(li) || !li.h0Valid || li.serial == g_readySerial) return;
-    uint8_t m[kReadyLen] = {};
-    Put32(m + 0, li.serial);
-    Put32(m + 4, li.size);
-    Put32(m + 8, li.crc);
-    Put64(m + 12, li.h0Core);
-    Put64(m + 20, li.h0Camera);
-    Put64(m + 28, li.h0Total);
-    Put32(m + 36, li.h0Tick);
+// client: SYNC_READY (status RS_OK with H0, or why not)
+void SendReady(uint8_t status, const Sync::LoadInfo* li) {
+    uint8_t m[kSyncReadyLen] = {};
+    Put32(m + 0, g_cs.id);
+    Put32(m + 4, li ? li->size : g_cs.size);
+    Put32(m + 8, li ? li->crc : g_cs.crc);
+    if (li) {
+        uint64_t core = li->h0Core;
+        if (g_cs.h0Bad) { core ^= 0x0123456789ABCDEFull; g_cs.h0Bad = false; Logger::Warn("Coop: session - TEST: this SYNC_READY carries a WRONG H0 core."); }
+        Put64(m + 12, core);
+        Put64(m + 20, li->h0Camera);
+        Put64(m + 28, li->h0Total);
+        Put32(m + 36, li->h0Tick);
+        std::memcpy(m + 44, li->file, std::strlen(li->file) < 27 ? std::strlen(li->file) : 27);
+    }
     Put16(m + 40, g_ls->Epoch());
-    std::memcpy(m + 44, li.file, std::strlen(li.file) < 27 ? std::strlen(li.file) : 27);
+    m[42] = status;
     if (!SendMsg(0, T_SYNC_READY, m, sizeof(m), "SYNC_READY")) return;
-    g_readySerial = li.serial;
+    g_cs.readySent = true;
+    g_cs.status = status;
+    ++g_cs.readies;
     ++g_nc.readies;
-    Logger::Info("Coop: session - SYNC_READY to the host: load %u '%s' (%u bytes, CRC %08X), H0 core %016llX camera %016llX before level tick %u - "
-                 "tick 0 held until SYNC_GO.", li.serial, li.file, li.size, li.crc, static_cast<unsigned long long>(li.h0Core),
-                 static_cast<unsigned long long>(li.h0Camera), li.h0Tick);
+    if (li) {
+        g_readySerial = li->serial;
+        g_cs.loadMs = NowMs();
+        Logger::Info("Coop: session - SYNC_READY to the host (SYNC %u): load %u '%s' (%u bytes, CRC %08X), H0 core %016llX camera %016llX before level tick %u - "
+                     "%.0f ms after SYNC_BEGIN; tick 0 held until SYNC_GO.", g_cs.id, li->serial, li->file, li->size, li->crc,
+                     static_cast<unsigned long long>(li->h0Core), static_cast<unsigned long long>(li->h0Camera), li->h0Tick, NowMs() - g_cs.beginMs);
+    } else {
+        Logger::Warn("Coop: session - SYNC_READY to the host (SYNC %u) with status %u - this machine cannot load the file.", g_cs.id, status);
+    }
+}
+
+// client, stage 260 with the network: the SYNC's load is done (H0 taken) - SYNC_READY once per SYNC
+void ClientReady() {
+    if (!g_welcomed || !g_cs.pending || !g_cs.fileOk || g_cs.readySent) return;
+    Sync::LoadInfo li{};
+    if (!Sync::LastLoad(li) || !li.h0Valid || li.serial <= g_cs.loadSerialBefore || _stricmp(li.file, Sync::kSyncSlot) != 0 || li.crc != g_cs.crc) return;
+    SendReady(RS_OK, &li);
+}
+
+// client: SYNC_BEGIN - the epoch ends, the file is awaited
+void ClientBegin(const uint8_t* m) {
+    const uint32_t id = Get32(m + 0), level = Get32(m + 8), size = Get32(m + 12);
+    const uint8_t reason = m[4];
+    if (!id || reason < SR_START || reason > SR_DIVERGENCE || !LevelIdOk(level) || size < kFileSaveMin || size > kFileSaveMax) {
+        LeaveForProtocol("a SYNC_BEGIN out of its bounds", "the SYNC's fields");
+        return;
+    }
+    if (g_ls->InEpoch()) EndEpochNow("SYNC_BEGIN from the host");
+    g_goHeldValid = false;
+    const uint32_t begins = g_cs.begins, files = g_cs.files, refused = g_cs.fileRefused, readies = g_cs.readies, epochs = g_cs.epochs;
+    const double lastMs = g_cs.lastMs, maxMs = g_cs.maxMs;
+    const bool h0Bad = g_cs.h0Bad;
+    g_cs = ClientSync{};
+    g_cs.begins = begins + 1; g_cs.files = files; g_cs.fileRefused = refused; g_cs.readies = readies; g_cs.epochs = epochs;
+    g_cs.lastMs = lastMs; g_cs.maxMs = maxMs; g_cs.h0Bad = h0Bad;
+    g_cs.pending = true;
+    g_cs.id = id;
+    g_cs.reason = reason;
+    g_cs.flags = m[5];
+    g_cs.level = level;
+    g_cs.size = size;
+    g_cs.crc = Get32(m + 16);
+    g_cs.v1C = Get32(m + 20);
+    g_cs.v53 = m[24];
+    g_cs.beginMs = NowMs();
+    char lv[3] = { static_cast<char>(level & 0xFF), static_cast<char>((level >> 8) & 0xFF), 0 };
+    Logger::Info("Coop: session - SYNC_BEGIN %u from the host (%s): level %s, %u bytes, CRC %08X, its profile +0x1C=%u +0x53=%u - the epoch ended, the file "
+                 "comes.", id, SyncReasonText(reason), lv, size, g_cs.crc, g_cs.v1C, g_cs.v53);
+    LsLine("E sync-begin id=%u reason=%u level=%s size=%u\n", id, reason, lv, size);
+}
+
+// client: the SYNC's file - checked (size, CRC, "GSHR" 0x30, the level), stored as "CoopSync" in the co-op save folder,
+// the host's profile fields in, the load asked
+void ClientFile(const NetEvent& ev) {
+    if (!g_welcomed) { LeaveForProtocol("a file before WELCOME", "the order of the session's messages"); return; }
+    if (ev.type != kFileSave) { LeaveForProtocol("a file of an unknown kind", "the SYNC's file"); return; }
+    if (!g_cs.pending || ev.a != g_cs.id) {
+        Logger::Info("Coop: session - the file of SYNC %u (now %u%s) - an earlier SYNC's, ignored.", ev.a, g_cs.id, g_cs.pending ? "" : ", none pending");
+        return;
+    }
+    const uint8_t* d = ev.data.data();
+    const size_t n = ev.data.size();
+    const char* bad = nullptr;
+    if (g_cs.fileOk) bad = "a second file for this SYNC";
+    else if (n != g_cs.size) bad = "its size is not SYNC_BEGIN's";
+    else if (NetProto::Crc32(0, d, n) != g_cs.crc || ev.c != g_cs.crc) bad = "its CRC is not SYNC_BEGIN's";
+    else if (std::memcmp(d, kSaveMagic, 8) != 0) bad = "not a save of the game (GSHR 0x30)";
+    else if (Get32(d + 8) != g_cs.level || ev.b != g_cs.level) bad = "its level is not SYNC_BEGIN's";
+    if (bad) {
+        ++g_cs.fileRefused;
+        Logger::Warn("Coop: session - the file of SYNC %u (%u bytes) REFUSED: %s.", g_cs.id, static_cast<unsigned>(n), bad);
+        SendReady(RS_FILE, nullptr);
+        return;
+    }
+    char path[MAX_PATH] = {}, err[200] = {};
+    wchar_t wpath[MAX_PATH] = {};
+    uint8_t status = RS_OK;
+    if (!Sync::SyncFilePath(path, sizeof(path), err, sizeof(err))) status = RS_STORE;
+    else if (!MultiByteToWideChar(CP_ACP, 0, path, -1, wpath, MAX_PATH) || !Net::SaveBuffer(wpath, d, n)) {
+        status = RS_STORE;
+        std::snprintf(err, sizeof(err), "%s could not be written", path);
+    }
+    if (status == RS_OK && (g_cs.flags & 1)) {
+        // the host's fields that steer the simulation (§2.17), before the load (WP-13: the load and the ticks with them)
+        Sync::ProfileFields f{};
+        f.has1C = f.has53 = true;
+        f.v1C = g_cs.v1C;
+        f.v53 = g_cs.v53;
+        Sync::InsertProfile(f);
+    }
+    Sync::LoadInfo li{};
+    g_cs.loadSerialBefore = Sync::LastLoad(li) ? li.serial : 0;
+    if (status == RS_OK && !Sync::RequestSyncLoad(err, sizeof(err))) status = RS_LOAD;
+    if (status != RS_OK) {
+        ++g_cs.fileRefused;
+        Logger::Warn("Coop: session - the file of SYNC %u not loaded here: %s.", g_cs.id, err);
+        SendReady(status, nullptr);
+        return;
+    }
+    g_cs.fileOk = true;
+    g_cs.loadAsked = true;
+    g_cs.fileMs = NowMs();
+    ++g_cs.files;
+    Logger::Info("Coop: session - the file of SYNC %u stored as %s (%u bytes, CRC %08X) %.0f ms after SYNC_BEGIN - its load asked (%s).", g_cs.id, path,
+                 static_cast<unsigned>(n), g_cs.crc, g_cs.fileMs - g_cs.beginMs, Cmd::LevelActive() ? "in the level" : "from the main menu");
 }
 
 // client: the held SYNC_GO - true when it is done with (applied or refused), false = not now (a tick or a phase runs)
@@ -1295,12 +1760,16 @@ bool ClientApplyGo() {
     plan.d0 = m[3];
     plan.deep = static_cast<uint16_t>(Get16(m + 4));
     plan.local = g_me;
+    const uint16_t flags = static_cast<uint16_t>(Get16(m + 6));
+    const uint32_t seed = Get32(m + 8);
     const uint64_t hCore = Get64(m + 12), hCam = Get64(m + 20);
+    const uint32_t id = Get32(m + 36);
     Sync::LoadInfo li{};
     const bool have = Sync::LastLoad(li) && li.h0Valid;
     uint8_t* game = *reinterpret_cast<uint8_t* const volatile*>(kAddrGame);
     const char* why = nullptr;
     if (!g_welcomed) why = "before WELCOME";
+    else if (!g_cs.pending || id != g_cs.id || !g_cs.readySent || g_cs.status != RS_OK) why = "not the SYNC this machine answered";
     else if (!Cmd::LevelActive() || !game || game != g_holdGame) why = "no level held at tick 0 here";
     else if (!have || li.serial != g_readySerial) why = "not the load this machine reported";
     else if (hCore != li.h0Core || hCam != li.h0Camera) why = "the host's H0 differs from this machine's";
@@ -1308,15 +1777,29 @@ bool ClientApplyGo() {
     else if (plan.d0 < 1 || plan.d0 > kMaxDelay) why = "D0 out of 1..15";
     if (why) {
         ++g_nc.refusedGo;
-        Logger::Warn("Coop: session - SYNC_GO (epoch %u, players 0x%X, D0 %u, host's H0 core %016llX camera %016llX) REFUSED: %s (this load %u, H0 core "
-                     "%016llX camera %016llX) - no epoch here (the host waits; the resync is WP-22).", plan.epoch, plan.members, plan.d0,
-                     static_cast<unsigned long long>(hCore), static_cast<unsigned long long>(hCam), why, li.serial,
+        Logger::Warn("Coop: session - SYNC_GO (SYNC %u, epoch %u, players 0x%X, D0 %u, host's H0 core %016llX camera %016llX) REFUSED: %s (this SYNC %u, "
+                     "load %u, H0 core %016llX camera %016llX) - no epoch here.", id, plan.epoch, plan.members, plan.d0,
+                     static_cast<unsigned long long>(hCore), static_cast<unsigned long long>(hCam), why, g_cs.id, li.serial,
                      static_cast<unsigned long long>(li.h0Core), static_cast<unsigned long long>(li.h0Camera));
         return true;
     }
+    if (flags & 1) {
+        Sync::ProfileFields f{};
+        f.has1C = f.has53 = true;
+        f.v1C = Get32(m + 40);
+        f.v53 = m[44];
+        if (f.v1C != g_cs.v1C || f.v53 != g_cs.v53) Sync::InsertProfile(f);
+    }
+    if (seed) Det::SetSessionSeed(seed);        // the shared generator at the epoch's start = the host's
     if (g_ls->InEpoch()) EndEpochNow("the host began a new epoch");
     if (!BeginEpochNow(game, &plan)) return true;
-    LsLine("E sync-go epoch=%u members=%u d0=%u deep=%u\n", plan.epoch, plan.members, plan.d0, plan.deep);
+    g_cs.pending = false;
+    ++g_cs.epochs;
+    g_cs.lastMs = NowMs() - g_cs.beginMs;
+    if (g_cs.lastMs > g_cs.maxMs) g_cs.maxMs = g_cs.lastMs;
+    Logger::Info("Coop: session - SYNC %u done here: epoch %u begins %.0f ms after SYNC_BEGIN (file %.0f ms, load + H0 %.0f ms); seed %08X.", id, plan.epoch,
+                 g_cs.lastMs, g_cs.fileMs - g_cs.beginMs, g_cs.loadMs - g_cs.fileMs, seed);
+    LsLine("E sync-go epoch=%u members=%u d0=%u deep=%u ms=%.0f\n", plan.epoch, plan.members, plan.d0, plan.deep, g_cs.lastMs);
     Sync::Go();                                 // (no effect unless the load gate still holds)
     return true;
 }
@@ -1408,8 +1891,10 @@ void HostEvent(const NetEvent& ev) {
             g_peer[s].st = PS_AUTHED;
             g_peer[s].ready = false;
             g_peer[s].since = NowMs();
+            g_peer[s].returned = true;
+            g_ps[s] = PeerSync{};
             Logger::Warn("Coop: session - player %d is back on a new connection - HELLO again; %s.", s,
-                         g_ls->InEpoch() ? "the running epoch does not take him back (the resync: WP-22)" : "no epoch runs");
+                         g_ls->InEpoch() ? "a SYNC takes him back into a new epoch after his WELCOME" : "no epoch runs");
             break;
         case NetEventKind::PeerLost:
             if (!slotOk) break;
@@ -1436,7 +1921,7 @@ void HostEvent(const NetEvent& ev) {
                     Valid::CountOrder();
                     DropForProtocol(s, static_cast<uint8_t>(kDropDetail + V_ORDER), "a second HELLO", "the order of the session's messages");
                 }
-            } else if (ev.type == T_SYNC_READY && ev.data.size() == kReadyLen) {
+            } else if (ev.type == T_SYNC_READY && ev.data.size() == kSyncReadyLen) {
                 HostReady(s, ev.data.data());
             } else {
                 NoteLimited(g_st.anomalies, 10, "message 0x%02X (%u bytes) from player %d not expected - ignored.", ev.type,
@@ -1455,6 +1940,7 @@ void ClientEvent(const NetEvent& ev) {
             g_joined = true;
             g_welcomed = false;
             g_readySerial = 0;
+            g_cs.pending = false;
             Logger::Info("Coop: session - joined the host as player %u (session %08X, up to %u players).", ev.slot, ev.b, ev.a);
             SendHello();
             break;
@@ -1464,6 +1950,7 @@ void ClientEvent(const NetEvent& ev) {
             g_joined = true;
             g_welcomed = false;
             g_readySerial = 0;
+            g_cs.pending = false;
             Logger::Warn("Coop: session - the link to the host is back (player %u) - HELLO again.", ev.slot);
             SendHello();
             break;
@@ -1474,8 +1961,9 @@ void ClientEvent(const NetEvent& ev) {
             g_everLost = true;
             g_readySerial = 0;
             g_goHeldValid = false;
+            g_cs.pending = false;
             Logger::Warn("Coop: session - the link to the host LOST (%s/%u) - the transport tries to return.", Net::ReasonText(static_cast<NetReason>(ev.a)), ev.b);
-            EndEpochNow("the link to the host was lost (the window parks; the resync: WP-22)");
+            EndEpochNow("the link to the host was lost (the window parks; after the return a SYNC)");
             break;
         case NetEventKind::JoinFailed:
         case NetEventKind::Left: {
@@ -1519,8 +2007,10 @@ void ClientEvent(const NetEvent& ev) {
                 g_welcomed = true;
                 Logger::Info("Coop: session - WELCOME from the host '%s': player %u, D0=%u, the core every %u ticks; the host's identity = this "
                              "machine's (%016llX).", g_hostName, g_me, g_hostD0, g_hostDeep, static_cast<unsigned long long>(hd));
-            } else if (!g_welcomed && (ev.type == T_SYNC_GO || ev.type == T_SYNC_ABORT || ev.type == T_PARK)) {
-                LeaveForProtocol("SYNC_GO / SYNC_ABORT / PARK before WELCOME", "the order of the session's messages");
+            } else if (!g_welcomed && (ev.type == T_SYNC_GO || ev.type == T_SYNC_ABORT || ev.type == T_PARK || ev.type == T_SYNC_BEGIN)) {
+                LeaveForProtocol("SYNC_BEGIN / SYNC_GO / SYNC_ABORT / PARK before WELCOME", "the order of the session's messages");
+            } else if (ev.type == T_SYNC_BEGIN && ev.data.size() == kSyncBeginLen) {
+                ClientBegin(ev.data.data());
             } else if (ev.type == T_REJECT && ev.data.size() >= kRejectMin) {
                 ++g_nc.rejects;
                 char text[204];
@@ -1528,17 +2018,20 @@ void ClientEvent(const NetEvent& ev) {
                 std::snprintf(g_stopWhy, sizeof(g_stopWhy), "REJECT %u: %.140s", ev.data[0], text);
                 g_stopReq = true;
                 Logger::Warn("Coop: session - the host REFUSED this machine (%u): %s", ev.data[0], text);
-            } else if (ev.type == T_SYNC_GO && ev.data.size() == kGoLen) {
+            } else if (ev.type == T_SYNC_GO && ev.data.size() == kSyncGoLen) {
                 ++g_nc.gos;
-                std::memcpy(g_goHeld, ev.data.data(), kGoLen);
+                std::memcpy(g_goHeld, ev.data.data(), kSyncGoLen);
                 g_goHeldValid = true;
                 if (ClientApplyGo()) g_goHeldValid = false;
-            } else if (ev.type == T_SYNC_ABORT && ev.data.size() == kAbortLen) {
+            } else if (ev.type == T_SYNC_ABORT && ev.data.size() == kSyncAbortLen) {
                 ++g_nc.aborts;
-                Logger::Warn("Coop: session - SYNC_ABORT from the host: its H0 core %016llX camera %016llX (file CRC %08X) differs from this machine's - "
-                             "no epoch with this load (the retry: WP-22).", static_cast<unsigned long long>(Get64(ev.data.data() + 8)),
-                             static_cast<unsigned long long>(Get64(ev.data.data() + 16)), Get32(ev.data.data() + 4));
+                const uint8_t* a = ev.data.data();
+                Logger::Warn("Coop: session - SYNC_ABORT from the host for SYNC %u (reason %u): its H0 core %016llX camera %016llX (file CRC %08X) - no "
+                             "epoch with this load%s.", Get32(a + 24), a[0], static_cast<unsigned long long>(Get64(a + 8)),
+                             static_cast<unsigned long long>(Get64(a + 16)), Get32(a + 4), a[1] ? "; the retry follows" : "; no retry");
+                if (Get32(a + 24) == g_cs.id) g_cs.pending = false;
             } else if (ev.type == T_PARK && ev.data.size() == kParkLen) {
+                g_cs.pending = false;
                 ++g_nc.parks;
                 Logger::Warn("Coop: session - PARK: the host's epoch %u begins without this machine (the window stays parked).",
                              static_cast<unsigned>(Get16(ev.data.data())));
@@ -1572,7 +2065,13 @@ void NetPump(int budget) {
             Logger::Warn("Coop: session - %s.", g_stopWhy);
             break;
         }
-        if (ev.kind == NetEventKind::FileReceived || ev.kind == NetEventKind::FileSent) continue;   // no file kinds before WP-22
+        if (ev.kind == NetEventKind::FileSent) continue;
+        if (ev.kind == NetEventKind::FileReceived) {
+            // WP-22: only the SYNC's file exists (SetFileRules: from the host, kFileSave) - the host never gets one
+            if (g_role == NR_CLIENT) ClientFile(ev);
+            if (g_goHeldValid || g_stopReq) break;
+            continue;
+        }
         if (g_role == NR_HOST) HostEvent(ev);
         else ClientEvent(ev);
         if (g_goHeldValid || g_stopReq) break;
@@ -1597,6 +2096,12 @@ void NetStop(const char* why) {
     g_listening = false;
     g_stopReq = false;
     for (Peer& p : g_peer) p = Peer{};
+    for (PeerSync& x : g_ps) x = PeerSync{};
+    g_cs.pending = false;
+    g_hs.serial = 0;
+    g_hs.resyncAsked = false;
+    g_hs.reason = 0;
+    g_hs.askedMs = 0.0;
     SetOurWindow();
 }
 
@@ -1612,6 +2117,9 @@ void NetStart(LONG req) {
         if (!g_net) { Logger::Warn("Coop: session - the transport could not be made (no memory)."); return; }
         const NetResult tr = g_net->SetTypeRules(kRules, sizeof(kRules) / sizeof(kRules[0]));
         if (tr != NetResult::Ok) Logger::Warn("Coop: session - SetTypeRules: %s.", Net::ResultText(tr));
+        const NetFileRule fr = FileRule();      // WP-22: the SYNC's file
+        const NetResult fres = g_net->SetFileRules(&fr, 1);
+        if (fres != NetResult::Ok) Logger::Warn("Coop: session - SetFileRules: %s.", Net::ResultText(fres));
     }
     ComputeIdentity();
     const Settings& c = Config();
@@ -1636,6 +2144,12 @@ void NetStart(LONG req) {
     // a running epoch of this instance alone ends: from now on the epochs are the network's
     EndEpochNow("the network session starts");
     for (Peer& p : g_peer) p = Peer{};
+    for (PeerSync& x : g_ps) x = PeerSync{};
+    g_cs.pending = false;
+    g_hs.serial = 0;
+    g_hs.resyncAsked = false;
+    g_hs.reason = 0;
+    g_hs.askedMs = 0.0;
     g_me = 0;
     g_joined = g_welcomed = false;
     g_readySerial = 0;
@@ -1770,6 +2284,14 @@ bool StageClose(Tick::Info& t) {
     if (!g_ls) return true;
     CheckEpochEnd(t.game);
     if (!g_ls->InEpoch()) return true;          // no epoch: the load gate (250) and the epoch's start (260) decide
+    if (g_corruptSeedReq && InterlockedExchange(&g_corruptSeedReq, 0)) {
+        // WP-22 (test, "co corrupt seed"): this machine's state diverges now - the shared generator flipped before the tick
+        const uint32_t before = Det::SharedState();
+        Det::SetSessionSeed(before ^ 0x13579BDFu);
+        Logger::Warn("Coop: session - TEST: co corrupt seed - the shared generator %08X -> %08X before epoch tick %u (a divergence must follow).", before,
+                     Det::SharedState(), g_ls->NextTick());
+        LsLine("E corrupt-seed tick=%u\n", g_ls->NextTick());
+    }
     Exchange();                                 // frames that came meanwhile (the transport / the peer's step)
     if (!g_ls->InEpoch()) return true;          // (a rejected frame of the host ended it)
     CloseAndAttempt(t.attempt);
@@ -1847,6 +2369,7 @@ void StageAfter(Tick::Info& t) {
     t.catchUp = catchUp;                        // the pacer: no waiting, no frames between ticks (Coop::PacerHint)
     uint32_t st = 0;
     LsSync(T, &st);
+    if (g_role == NR_HOST) CoreDivCheck(T);
     if (g_lsFile) {
         char coreText[20];
         if (coreOk) std::snprintf(coreText, sizeof(coreText), "%016llX", static_cast<unsigned long long>(core));
@@ -1918,7 +2441,7 @@ void UpdateDescription() {
                   "waitedTicks=%u maxWaitMs=%u catchUpTicks=%u bursts=%u+%u(held %u) noFrame=%u framesOut=%u(empty %u gaps %u) in=%u "
                   "rejected=%u/%u ignored=%u/%u linkDrops=%u stale=%u hashes=%u mismatches=%u firstDiv=%s delayChanges=%u "
                   "notices=%u/%u/%u/%u/%u peerNotices=%u/%u/%u/%u/%u deep=%u/%u every=%ld injected=%u events=%u ctl=%u decodeFail=%u "
-                  "anomalies=%u epochs=%u",
+                  "anomalies=%u epochs=%u epochMis=%u coreOnly=%u",
                   g_epochNo, g_ls->InEpoch() ? 1 : 0, players, g_ls->LocalPlayer(), RoleName(g_role), g_ls->Delay(), g_epochD0, g_epochDeep,
                   g_ls->NextTick(), g_ls->ClosedFrames(), g_base, Lockstep::GateText(static_cast<LsGate>(g_gateKind)), g_gateWaitMs, g_gateAhead,
                   Lockstep::PaceText(g_ls->Hint()), w.epoch, w.first, w.span, w.parked ? "(parked)" : "", PeerModeName(g_peerMode), g_peerOn ? 1 : 0,
@@ -1929,7 +2452,7 @@ void UpdateDescription() {
                   g_st.noticeKinds[0], g_st.noticeKinds[1], g_st.noticeKinds[2], g_st.noticeKinds[3], g_st.noticeKinds[4],
                   g_st.peerNoticeKinds[0], g_st.peerNoticeKinds[1], g_st.peerNoticeKinds[2], g_st.peerNoticeKinds[3], g_st.peerNoticeKinds[4],
                   g_st.deepMixed, g_st.deepFail, g_deepEvery, g_st.injected, g_st.eventsIn, g_st.ctlIn, g_st.decodeFail, g_st.anomalies,
-                  g_st.epochs);
+                  g_st.epochs, s.hashMismatches - g_epochMisBase, g_coreOnly);
     Lock lock;
     std::memcpy(g_desc, buf, sizeof(g_desc));
 }
@@ -1972,14 +2495,18 @@ void UpdateNetDescription() {
                   "net role=%s state=%s me=%u port=%u%s epoch=%u in=%d readySent=%u goHeld=%d host='%s' D0=%u N=%u rtt=%u end='%s' polled=%u msgs=%u "
                   "inputs=%u(ignored %u, rejected %u) hellos=%u welcomes=%u rejects=%u readies=%u gos=%u(refused %u) aborts=%u parks=%u sendFail=%u "
                   "lost=%u restored=%u joinFails=%u fatal=%u protoDrops=%u orderDrops=%u execDrops=%u relayIgnored=%u autoD=%s(rtt %u jitter %u "
-                  "target %u changes %u) | accepted=%u authOk=%u "
+                  "target %u changes %u) syncHost=%u/%u/%u/%u/%u/%u/%u/%u last=%.0f max=%.0f asked=%d syncClient=%u/%u/%u/%u/%u last=%.0f max=%.0f "
+                  "pending=%d id=%u | accepted=%u authOk=%u "
                   "badMac=%u authTimeout=%u closedEarly=%u refused=%u banned=%u "
                   "proto=%u stale=%u relayed=%u overflow=%u bytesIn=%llu bytesOut=%llu keyMs=%u",
                   RoleName(g_role), state, g_me, g_net ? static_cast<unsigned>(g_net->ListenPort()) : 0u, peers, g_epochNo,
                   g_ls->InEpoch() ? 1 : 0, g_readySerial, g_goHeldValid ? 1 : 0, g_hostName, g_hostD0, g_hostDeep, rtt, g_netEnd, g_nc.polled, g_nc.msgs,
                   g_nc.inputs, g_nc.inputsIgnored, g_nc.rejectedFrames, g_nc.hellos, g_nc.welcomes, g_nc.rejects, g_nc.readies, g_nc.gos, g_nc.refusedGo,
                   g_nc.aborts, g_nc.parks, g_nc.sendFail, g_nc.lost, g_nc.restored, g_nc.joinFails, g_nc.fatal, g_nc.validDrops, g_nc.orderDrops,
-                  g_nc.execDrops, g_nc.relayIgnored, g_autoDelay ? "on" : "off", g_autoRtt, g_autoJitter, g_autoTarget, g_autoChanges, s.accepted,
+                  g_nc.execDrops, g_nc.relayIgnored, g_autoDelay ? "on" : "off", g_autoRtt, g_autoJitter, g_autoTarget, g_autoChanges,
+                  g_hs.done, g_hs.alone, g_hs.aborts, g_hs.retries, g_hs.parks, g_hs.timeouts, g_hs.divResyncs, g_hs.readFails, g_hs.lastMs, g_hs.maxMs,
+                  g_hs.resyncAsked ? 1 : 0, g_cs.begins, g_cs.files, g_cs.fileRefused, g_cs.readies, g_cs.epochs, g_cs.lastMs, g_cs.maxMs,
+                  g_cs.pending ? 1 : 0, g_cs.id, s.accepted,
                   s.authOk, s.authBadMac,
                   s.authTimeout, s.authClosedEarly, s.authRefused, s.refusedBanned, s.protoErrors, s.staleFrames, s.relayed, s.overflow,
                   static_cast<unsigned long long>(s.bytesIn), static_cast<unsigned long long>(s.bytesOut), s.keyDeriveMs);
@@ -2088,6 +2615,10 @@ void PulseNet() {
                                 ValidProto::ReasonText(static_cast<uint8_t>(g_execDropReason)));
             }
         }
+        if (InterlockedExchange(&g_syncNowReq, 0)) {
+            if (g_role == NR_HOST) AskResync(SR_RESYNC, "co resync");
+            else Logger::Warn("Coop: session - co resync: only the host makes a SYNC.");
+        }
         NetPump(256);
         AutoDelay(now);
         if (g_role == NR_HOST) {
@@ -2130,7 +2661,7 @@ void PulseSession() {
 bool NetVerbs(const char* verb, const char* args, char* out, size_t size) {
     if (!std::strcmp(verb, "nethelp")) {
         std::snprintf(out, size, "ok co host | co join [ADDR] [badpass] | co leave | co net | co lag MS [JITTER] | co freeze MS | "
-                                 "co corrupt raw | co corrupt ev CAT CODE PARAM ARG [FLAGS] | co valid");
+                                 "co corrupt raw | co corrupt seed | co corrupt ev CAT CODE PARAM ARG [FLAGS] | co valid | co resync | co syncbad");
         return true;
     }
     if (!std::strcmp(verb, "corrupt")) {
@@ -2145,8 +2676,14 @@ bool NetVerbs(const char* verb, const char* args, char* out, size_t size) {
             std::snprintf(out, size, "ok 16 raw bytes go out at the next pulse");
             return true;
         }
+        if (n >= 1 && !std::strcmp(kind, "seed")) {
+            // WP-22: this machine's simulation diverges (the shared generator flipped before its next tick)
+            InterlockedExchange(&g_corruptSeedReq, 1);
+            std::snprintf(out, size, "ok the shared generator is flipped before the next tick of the epoch");
+            return true;
+        }
         if (n < 5 || std::strcmp(kind, "ev") || cat > 255 || code > 0xFFFF) {
-            std::snprintf(out, size, "err usage: co corrupt raw | co corrupt ev CAT CODE PARAM ARG [FLAGS hex]");
+            std::snprintf(out, size, "err usage: co corrupt raw | co corrupt seed | co corrupt ev CAT CODE PARAM ARG [FLAGS hex]");
             return true;
         }
         Lock lock;
@@ -2168,6 +2705,28 @@ bool NetVerbs(const char* verb, const char* args, char* out, size_t size) {
     if (!std::strcmp(verb, "net")) {
         Lock lock;
         std::snprintf(out, size, "ok %s", g_netDesc);
+        return true;
+    }
+    if (!std::strcmp(verb, "resync")) {
+        // WP-22: the host's SYNC from its state now (save "CoopSync", load it in place, the file to every client)
+        InterlockedExchange(&g_syncNowReq, 1);
+        std::snprintf(out, size, "ok a SYNC from the host's state at the next pulse - see co net");
+        return true;
+    }
+    if (!std::strcmp(verb, "census")) {
+        // WP-22 (test): the census of the next full hash (the lockstep's core at the next N-th epoch tick) into
+        // <game>\tools\out\harness\NAME - to find the block that makes the core differ between two machines
+        char leaf[48] = {};
+        if (!g_test || std::sscanf(args, "%47s", leaf) != 1) { std::snprintf(out, size, "err usage (test mode): co census NAME"); return true; }
+        Hash::CensusNext(leaf);
+        std::snprintf(out, size, "ok the next full hash writes its census into %s (epoch tick now %u, N=%u)", leaf, g_ls->NextTick(), g_epochDeep);
+        return true;
+    }
+    if (!std::strcmp(verb, "syncbad")) {
+        // WP-22 (test): this client's next SYNC_READY carries a wrong H0 - the host must answer SYNC_ABORT and retry
+        if (!g_test) { std::snprintf(out, size, "err test mode only"); return true; }
+        g_cs.h0Bad = true;
+        std::snprintf(out, size, "ok the next SYNC_READY carries a wrong H0 core");
         return true;
     }
     if (!std::strcmp(verb, "host")) {

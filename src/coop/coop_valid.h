@@ -306,9 +306,49 @@ enum : uint8_t {
     T_SYNC_GO    = 0x34,
     T_SYNC_ABORT = 0x35,
     T_PARK       = 0x36,
+    T_SYNC_BEGIN = 0x37,   // WP-22: host -> client: a SYNC begins - the file (FILE_* kind kFileSave) follows
 };
-inline constexpr uint16_t kSessionProto = 2;          // WP-21c: HELLO with the language, the data, the settings
+// WP-22: protocol 3 - the SYNC with the host's save file (docs\COOP_PLAN.md §3.5, appendix B). HELLO / WELCOME as in 2.
+inline constexpr uint16_t kSessionProto = 3;
+// the file of a SYNC: FILE_* kind 1, host -> client, a save of the game ("GSHR", version 0x30), at most 8 MB; tag0 = the
+// SYNC's id, tag1 = the level id of the header (+8)
+inline constexpr uint8_t  kFileSave = 0x01;
+inline constexpr uint32_t kFileSaveMin = 64;
+inline constexpr uint32_t kFileSaveMax = 8u * 1024u * 1024u;
+inline constexpr uint8_t  kSaveMagic[8] = { 'G', 'S', 'H', 'R', 0x30, 0, 0, 0 };
+// SYNC_BEGIN (32 B): +0 u32 sync id | +4 u8 reason (SR_*) | +5 u8 flags (bit 0: the profile fields below) | +6 u16 the
+//   host's last epoch | +8 u32 level id | +12 u32 file size | +16 u32 file CRC-32 | +20 u32 profile +0x1C | +24 u8 profile
+//   +0x53 | +25 u8 0 | +26 u16 0 | +28 u32 0
+// SYNC_READY (72 B): +0 u32 sync id | +4 u32 file size | +8 u32 file CRC | +12 u64 H0 core | +20 u64 H0 camera | +28 u64 H0
+//   total (log) | +36 u32 level tick of H0 | +40 u16 last epoch | +42 u8 status (RS_*) | +43 u8 0 | +44 file[28]
+// SYNC_GO (64 B): +0 u16 epoch | +2 u8 members | +3 u8 D0 | +4 u16 N | +6 u16 flags (bit 0: profile fields) | +8 u32 seed
+//   (the shared generator at the epoch's start; 0 = none) | +12 u64 the host's H0 core | +20 u64 its camera | +28 u32 its file
+//   CRC | +32 u32 its size | +36 u32 sync id | +40 u32 profile +0x1C | +44 u8 +0x53 | +45 u8 0 | +46 u16 0 | +48 u8 the lock
+//   table [16] (WP-32; today all zero)
+// SYNC_ABORT (28 B): +0 u8 reason (1 = H0 differs, 2 = the client failed, 3 = timeout) | +1 u8 1 = a new SYNC follows
+//   | +2 u16 0 | +4 u32 the host's file CRC | +8 u64 its core | +16 u64 its camera | +24 u32 sync id
+// PARK (4 B): +0 u16 the epoch begun without you | +2 u16 0
+inline constexpr size_t kSyncBeginLen = 32, kSyncReadyLen = 72, kSyncGoLen = 64, kSyncAbortLen = 28, kParkLen = 4;
+enum : uint8_t { SR_START = 1, SR_JOIN = 2, SR_RESYNC = 3, SR_RETURN = 4, SR_RETRY = 5, SR_DIVERGENCE = 6 };
+enum : uint8_t { RS_OK = 0, RS_FILE = 1, RS_STORE = 2, RS_LOAD = 3 };
+inline const char* SyncReasonText(uint8_t r) {
+    switch (r) {
+        case SR_START: return "the host's load";
+        case SR_JOIN: return "a player joined";
+        case SR_RESYNC: return "a resync on request";
+        case SR_RETURN: return "a player returned";
+        case SR_RETRY: return "the retry after SYNC_ABORT";
+        case SR_DIVERGENCE: return "a divergence";
+        default: return "?";
+    }
+}
+// a level id of a save's header: two capital letters ("HE", "SA", ...), the upper half zero
+inline bool LevelIdOk(uint32_t id) {
+    const uint8_t a = uint8_t(id), b = uint8_t(id >> 8);
+    return (id >> 16) == 0 && a >= 'A' && a <= 'Z' && b >= 'A' && b <= 'Z';
+}
 inline constexpr size_t kHelloV1Len = 112;            // WP-21b's HELLO (still let through by the transport: refused with its reason)
+                                                      // (protocol 2's HELLO has kHelloLen bytes too - refused by its version)
 inline constexpr size_t kHelloLen = 256;
 inline constexpr size_t kWelcomeV1Len = 40;
 inline constexpr size_t kWelcomeLen = 48;             // + the host's identity digest

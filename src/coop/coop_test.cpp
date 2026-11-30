@@ -2,6 +2,7 @@
 
 #if SHERWOODFIX_COOP
 #include "coop_cmd.h"
+#include "coop_det.h"
 #include "coop_tick.h"
 #include "coop_proto_lockstep.h"
 #include "../logger.h"
@@ -23,8 +24,6 @@ using Cmd::Item;
 using Cmd::ExecInfo;
 
 constexpr uintptr_t kAddrEnginePtr = 0x006C0FA8;
-constexpr uintptr_t kCrtTlsSlot    = 0x006BFAA0;   // TLS index of the CRT's per-thread data (_getptd 0x00645933)
-constexpr uint32_t  kSeed          = 0x5EED1234;   // the session's rand() state at its tick 0 (as the probe)
 
 SRWLOCK g_lock = SRWLOCK_INIT;
 struct Lock {
@@ -87,14 +86,6 @@ FILE* OpenOut(const char* leaf, const char* mode) {
     char path[MAX_PATH];
     std::snprintf(path, sizeof(path), "%s%s", g_dir, leaf);
     return _fsopen(path, mode, _SH_DENYNO);
-}
-
-// the CRT's rand() state of the calling thread ([_getptd() + 0x14]); null before its first rand / srand
-uint32_t* Holdrand() {
-    const DWORD err = GetLastError();
-    auto* ptd = static_cast<uint8_t*>(TlsGetValue(*reinterpret_cast<const DWORD*>(kCrtTlsSlot)));
-    SetLastError(err);
-    return ptd ? reinterpret_cast<uint32_t*>(ptd + 0x14) : nullptr;
 }
 
 void Hex(const uint8_t* p, size_t n, char* out) {
@@ -270,9 +261,9 @@ void StartSession(bool play, uint32_t T, uint8_t* E) {
         Cmd::SetFeed(nullptr);
         Cmd::SetLiveInputDropped(false);
     }
-    // the test's start condition: the same rand() state at tick 0 in the recording and every replay (the probe did the
-    // same; the session's seed of WP-10b takes this over)
-    if (uint32_t* hr = Holdrand()) *hr = kSeed;
+    // the test's start condition - the same rand() state at tick 0 in the recording and every replay - is the session's
+    // seed of WP-10b: coop_hash puts Det::SessionSeed() into the shared generator at stage 410 of this tick (co seed X).
+    // coop_test no longer writes holdrand itself (WP-11a).
     uint32_t engineTick = 0;
     std::memcpy(&engineTick, E + 0x4A94, 4);
     float cam[2], zoom;
@@ -282,7 +273,7 @@ void StartSession(bool play, uint32_t T, uint8_t* E) {
     for (FILE* f : { g_cmds, g_exec }) {
         if (!f) continue;
         std::fprintf(f, "# coop_test %s '%s'%s%s: level tick %u = session tick 0, engine tick %u, D=%d, seed=%08X, camera %.3f,%.3f zoom %.4f%s\n",
-                     kind, g_name, play ? " tag " : "", play ? g_tag : "", T, engineTick, Cmd::Delay(), kSeed, cam[0], cam[1], zoom,
+                     kind, g_name, play ? " tag " : "", play ? g_tag : "", T, engineTick, Cmd::Delay(), Det::SessionSeed(), cam[0], cam[1], zoom,
                      play ? (g_camRec ? ", cam=rec" : ", cam=local") : "");
     }
     g_mode = play ? M_PLAY : M_REC;

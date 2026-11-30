@@ -5,6 +5,7 @@
 #include "coop_test.h"
 #include "coop_proto_lockstep.h"
 #include "coop_sync.h"
+#include "coop_session.h"
 #include "../logger.h"
 
 #include <windows.h>
@@ -99,7 +100,7 @@ uint32_t U32(const uint8_t* p, int off) { uint32_t v; std::memcpy(&v, p + off, 4
 // ---- state (game thread unless noted) ---------------------------------------------------------------------------
 bool      g_installed = false;
 bool      g_host = true;
-int       g_delay = 3;
+int       g_delay = 3;                 // [Coop] InputDelay (1..15) - the lockstep's D0 (coop_session); Delay() = the running D
 uint8_t*  g_game = nullptr;            // the RHGame the objects were made for
 uint8_t*  g_live = nullptr;            // its live translator (the one RHGame::Run keeps in its frame)
 uint8_t*  g_world = nullptr;           // the world's translator: in the tick, at loading, in PostInitialize
@@ -124,12 +125,10 @@ float     g_s2wWorld[2] = {};
 bool      g_injectWorld = false;       // InjectLive: the world point of the next capture
 float     g_injectXY[2] = {};
 
-// the queue: the local player's open frame and the closed frames by number
-constexpr int kFrameItems = 72;        // 64 events + 8 session commands (coop_proto_lockstep.h)
-constexpr int kRing = 32;              // > D + 2
-struct Frame { uint32_t number; bool used; int n; Item item[kFrameItems]; };
+// the local player's OPEN frame: the input taken since the last frame was closed (WP-21a: the lockstep core closes the
+// frames - coop_session takes the open frame at the first attempt of a tick, FrameInput)
+struct Frame { int n; Item item[kFrameItems]; };
 Frame     g_open;
-Frame     g_ring[kRing];
 uint32_t  g_seq = 0;
 
 // det, trap, view, cam, barrier and contest observe dialogs today (WP-13: the old 4 slots silently left the last two out)
@@ -371,35 +370,11 @@ void AddOpen(const CmdEvent& c, uint8_t ctl) {
     ++g_n.captured;
 }
 
-void CloseOpen(uint32_t T) {
-    const uint32_t F = T + static_cast<uint32_t>(g_delay);
-    Frame& fr = g_ring[F % kRing];
-    if (fr.used && fr.number != F && fr.n > 0) {
-        Logger::Error("Coop: cmd - frame %u still queued where frame %u goes - dropped (%d commands).", fr.number, F, fr.n);
-        ++g_n.anomalies;
-    }
-    if (fr.used && fr.number == F) {
-        // (D grew, or a session command came into a frame closed already) - append
-        for (int k = 0; k < g_open.n && fr.n < kFrameItems; ++k) fr.item[fr.n++] = g_open.item[k];
-    } else {
-        fr.number = F;
-        fr.used = true;
-        fr.n = 0;
-        for (int k = 0; k < g_open.n; ++k) fr.item[fr.n++] = g_open.item[k];
-    }
-    for (int k = 0; k < fr.n; ++k) { fr.item[k].frame = F; fr.item[k].closedAt = T; }
-    g_open.n = 0;
-    if (g_obs && g_obs->frameClosed) g_obs->frameClosed(fr.item, fr.n, F);
-}
-
-// a newer command of player p than `seq` still waits (in the open frame or a queued one)
+// a newer command of player p than `seq` still waits (in the open frame, or in a frame the lockstep closed and has not
+// run yet - only the local player's are known here)
 bool NewerWaiting(int p, uint32_t seq) {
     for (int k = 0; k < g_open.n; ++k) if (g_open.item[k].player == p && g_open.item[k].seq > seq) return true;
-    for (const Frame& fr : g_ring) {
-        if (!fr.used) continue;
-        for (int k = 0; k < fr.n; ++k) if (fr.item[k].player == p && fr.item[k].seq > seq) return true;
-    }
-    return false;
+    return p == LocalPlayer() && Session::LocalSeqWaitingAfter(seq);
 }
 
 // §3.3 step 5: after the local player's own command the live translator's cursor mode and mode fields follow his
@@ -508,31 +483,15 @@ void ExecuteSession(const Item& it, uint8_t* E) {
     NoteLimited(g_n.anomalies, 20, "session command 0x%02X at tick %u: not executed by this build.", it.ctl, it.frame);
 }
 
+// The commands of tick T: the lockstep core's items (coop_session) in the core's order - the host's session commands
+// first, then the players in the rotated order (the first is the (T mod n)-th player of the epoch), each player's in the
+// order he took them (coop_proto_lockstep.h). A player without a translator object here is skipped with its reason.
 void RunFrame(uint32_t T, uint8_t* E) {
-    static Item items[kFrameItems];
-    int n = 0;
-    Frame& fr = g_ring[T % kRing];
-    if (fr.used && fr.number == T) {
-        // the live queue's frame of T (in a replay it holds nothing: live input is not taken then)
-        n = fr.n;
-        std::memcpy(items, fr.item, sizeof(Item) * static_cast<size_t>(n));
-        fr.used = false;
-        fr.n = 0;
-    }
-    if (g_feed) {
-        if (n) NoteLimited(g_n.anomalies, 5, "a replay runs, but the live queue's frame %u holds %d command(s) - dropped.", T, n);
-        n = g_feed(T, items, kFrameItems);
-        if (n < 0) n = 0;
-        if (n > kFrameItems) n = kFrameItems;
-    }
-    for (int k = 0; k < n; ++k) if (items[k].ctl) ExecuteSession(items[k], E);
-    // the players in the rotated order: the first is the (T mod n)-th (coop_proto_lockstep.h)
-    for (int r = 0; r < g_nPlayers; ++r) {
-        const int p = static_cast<int>((T + static_cast<uint32_t>(r)) % static_cast<uint32_t>(g_nPlayers));
-        for (int k = 0; k < n; ++k) if (!items[k].ctl && items[k].player == p) Execute(items[k], E);
-    }
+    static Item items[kTickItems];
+    const int n = Session::TickItems(T, items, kTickItems);
     for (int k = 0; k < n; ++k) {
-        if (!items[k].ctl && items[k].player >= g_nPlayers) Execute(items[k], E);   // skipped with its reason in the log
+        if (items[k].ctl) ExecuteSession(items[k], E);
+        else Execute(items[k], E);
     }
 }
 
@@ -551,7 +510,7 @@ void LevelStart(uint8_t* E) {
         o[0x23] = g_live[0x23];
     }
     Logger::Info("Coop: cmd - the level's first command stage: D=%d, %d player(s); the translator objects took the live one's "
-                 "saved bytes (+0x17=%u +0x23=%u +0xA2=%u).", g_delay, g_nPlayers, g_live[0x17], g_live[0x23],
+                 "saved bytes (+0x17=%u +0x23=%u +0xA2=%u).", Delay(), g_nPlayers, g_live[0x17], g_live[0x23],
                  static_cast<unsigned>(*reinterpret_cast<uint16_t*>(g_live + 0xA2)));
 }
 
@@ -571,8 +530,7 @@ bool StageCommands(Tick::Info& t) {
     const uint32_t T = g_levelTick;
     if (!g_levelStarted) LevelStart(E);
     if (g_obs && g_obs->phaseStart) g_obs->phaseStart(T, E);
-    CloseOpen(T);
-    RunFrame(T, E);
+    RunFrame(T, E);                         // the frame of T+D was closed at stage 100 (coop_session, WP-21a)
     g_fightBefore = Fighting(E);            // the condition of the Tick block 0x004C7633 (trial, see StageTickEnd)
     g_levelTick = T + 1;
     // the tick runs with the world's translator (§3.2 TICK VIEW); the mod asks LiveTranslator() for the live one
@@ -739,11 +697,12 @@ uint32_t TakeSession(uint8_t* tr, uint8_t* ev, uint32_t cat, uint32_t code, uint
         for (int k = 0; k < g_open.n; ++k) if (g_open.item[k].ctl == LockProto::C_SAVE_POINT) return 0;
         CmdEvent none{};
         AddOpen(none, LockProto::C_SAVE_POINT);
-        Logger::Info("Coop: cmd - the quick save (category 0 code 11) becomes SAVE_POINT in the frame of tick %u.", g_levelTick + g_delay);
+        Logger::Info("Coop: cmd - the quick save (category 0 code 11) becomes SAVE_POINT in the next frame closed (about level tick %u).",
+                     g_levelTick + static_cast<uint32_t>(Delay()));
         return 0;
     }
     if (code == 12) {
-        // the quick load: at once, locally; it ends the epoch with a load (-> SYNC, WP-22); here: the queue is dropped
+        // the quick load: at once, locally; it ends the epoch with a load (coop_session; -> SYNC, WP-22); the open frame goes
         ++g_n.loads;
         const uint32_t r = o_Translator(tr, nullptr, ev);
         ResetQueue("the quick load (category 0 code 12) ran at once");
@@ -887,7 +846,6 @@ void FreeTranslator(uint8_t*& obj) {
 
 void ClearQueue() {
     g_open.n = 0;
-    for (Frame& fr : g_ring) { fr.used = false; fr.n = 0; }
 }
 
 void MakeObjects(uint8_t* game) {
@@ -1081,15 +1039,42 @@ void SetFeed(FeedFn fn) { g_feed = fn; }
 void SetLiveInputDropped(bool on) { g_dropLive = on; }
 
 void ResetQueue(const char* why) {
-    int n = g_open.n;
-    for (const Frame& fr : g_ring) if (fr.used) n += fr.n;
+    const int n = g_open.n;
     ClearQueue();
-    if (n) Logger::Info("Coop: cmd - %d queued command(s) dropped: %s.", n, why ? why : "-");
+    if (n) Logger::Info("Coop: cmd - %d command(s) of the open frame dropped: %s.", n, why ? why : "-");
+    // the frames the lockstep closed already went to the other players: they run (one instance: they are counted here)
+    const int closed = Session::QueuedLocal();
+    if (closed) Logger::Info("Coop: cmd - %d local command(s) in frames closed already will still run (%s).", closed, why ? why : "-");
+}
+
+int FrameInput(uint32_t frame, Item* out, int max) {
+    if (!out || max <= 0) return 0;
+    if (g_feed) {
+        // a replay: the recorded commands of that frame; live input is not taken (SetLiveInputDropped)
+        if (g_open.n) {
+            NoteLimited(g_n.anomalies, 5, "a replay runs, but the open frame holds %d command(s) - dropped.", g_open.n);
+            g_open.n = 0;
+        }
+        int n = g_feed(frame, out, max);
+        if (n < 0) n = 0;
+        if (n > max) n = max;
+        return n;
+    }
+    const int n = g_open.n < max ? g_open.n : max;
+    std::memcpy(out, g_open.item, sizeof(Item) * static_cast<size_t>(n));
+    if (g_open.n > n) NoteLimited(g_n.overflow, 10, "the open frame had %d commands, the frame takes %d - the rest dropped.", g_open.n, n);
+    g_open.n = 0;
+    return n;
+}
+
+void NoteFrameClosed(Item* items, int n, uint32_t frame, uint32_t closedAt) {
+    for (int k = 0; k < n; ++k) { items[k].frame = frame; items[k].closedAt = closedAt; }
+    if (g_obs && g_obs->frameClosed) g_obs->frameClosed(items, n, frame);
 }
 
 bool LevelActive() { return g_ok; }
 uint32_t LevelTick() { return g_levelTick; }
-int Delay() { return g_delay; }
+int Delay() { return Session::Delay(); }
 int LocalPlayer() { return 0; }
 uint8_t* LiveObject() { return g_ok ? g_live : nullptr; }
 uint8_t* WorldObject() { return g_ok ? g_world : nullptr; }
@@ -1097,8 +1082,7 @@ uint8_t* PlayerObject(int p) { return (g_ok && p >= 0 && p < kMaxPlayers) ? g_pl
 bool Fighting() { return g_fightLast; }
 
 void Describe(char* out, size_t size) {
-    int queued = 0;
-    for (const Frame& fr : g_ring) if (fr.used) queued += fr.n;
+    const int queued = Session::QueuedLocal();      // the local commands in frames the lockstep closed, not run yet
     std::snprintf(out, size,
                   "objects=%d live=%08X world=%08X p0=%08X levelTick=%u D=%d open=%d queued=%d captured=%u merged=%u notSent=%u "
                   "local=%u internal=%u block=%u unknown=%u argDrop=%u postInit=%u replayDrop=%u session=%u saves=%u loads=%u "
@@ -1106,7 +1090,7 @@ void Describe(char* out, size_t size) {
                   "s2w=%u dialogs=%u inPhase=%u tickBlocks=%u(%s) fight=%d anomalies=%u made=%u freed=%u",
                   g_ok ? 1 : 0, static_cast<unsigned>(reinterpret_cast<uintptr_t>(g_live)),
                   static_cast<unsigned>(reinterpret_cast<uintptr_t>(g_world)), static_cast<unsigned>(reinterpret_cast<uintptr_t>(g_player[0])),
-                  g_levelTick, g_delay, g_open.n, queued, g_n.captured, g_n.merged, g_n.notSent, g_n.local, g_n.internal, g_n.block,
+                  g_levelTick, Delay(), g_open.n, queued, g_n.captured, g_n.merged, g_n.notSent, g_n.local, g_n.internal, g_n.block,
                   g_n.unknown, g_n.argDrop, g_n.postInit, g_n.replayDrop, g_n.sessionTaken, g_n.saves, g_n.loads, g_n.executed,
                   g_n.skipped, g_n.routed, g_n.hidden, g_n.injected, g_n.evEngine, g_n.evGame, g_n.liveSimAtListener, g_n.swings,
                   g_n.s2w, g_n.dialogs, g_n.dialogsInPhase, g_n.tickBlocks, g_tickBlockReplay ? "replay" : "skip", g_fightLast ? 1 : 0,
@@ -1245,10 +1229,12 @@ bool Install() {
         swing = "own hook";
     }
     ClaimDialog(&OnDialogPoint, "coop_cmd");
-    Tick::AddStage(Tick::kCommands, "cmd: commands of T (frame T+D closed), world translator in", &StageCommands, nullptr);
-    Tick::AddStage(990, "cmd: live translator back, the Tick block seen", nullptr, &StageTickEnd);
+    if (!Tick::AddStage(Tick::kCommands, "cmd: the commands of T from the lockstep (coop_session), world translator in", &StageCommands, nullptr) ||
+        !Tick::AddStage(Tick::kLiveBack, "cmd: live translator back, the Tick block seen", nullptr, &StageTickEnd)) {
+        Logger::Error("Coop: cmd - a tick stage of the command core could not be registered - see the line above.");
+    }
     g_installed = true;
-    Logger::Info("Coop: cmd - installed: D=%d ticks, role %s, ScreenToWorld via %s, swing via %s; the translator objects come with "
+    Logger::Info("Coop: cmd - installed: D0=%d ticks (the lockstep's, coop_session), role %s, ScreenToWorld via %s, swing via %s; the translator objects come with "
                  "each RHGame.", g_delay, g_host ? "host" : "join", toWorld, swing);
     Test::Install();
     return true;

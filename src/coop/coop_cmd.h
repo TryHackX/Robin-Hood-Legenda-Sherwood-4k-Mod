@@ -8,9 +8,11 @@
 //
 // A player's input becomes a COMMAND at the entry of the game's input translator (0x005460C0) and is executed in
 // the tick, D ticks later, by the original translator code on a translator object of that player, with both
-// listeners (the engine 0x004DC2C0 and RHGame 0x00512580) - the same way on every machine. Until the lockstep
-// (WP-21a) the commands come from a LOCAL queue: the local player's frame of tick T+D is closed at tick T and run at
-// tick T+D (a replay feeds recorded commands instead).
+// listeners (the engine 0x004DC2C0 and RHGame 0x00512580) - the same way on every machine. Since WP-21a the frames
+// are the lockstep core's (coop_session, coop_lockstep): the input taken here waits in the OPEN frame until the first
+// attempt of tick T closes the frame T+D (FrameInput, stage 100), and at tick T+D the core's items - the host's session
+// commands, then every player's commands in the rotated order - are executed here (Session::TickItems, stage 400). A
+// replay feeds the recorded commands into the frame being closed instead of the live input.
 //
 // Hooks (all through Coop::HookGame, prologues read from the file with tools\fninfo.py; owner coop_cmd):
 //   0x005460C0  translator HandleEvent  thiscall(tr, Event*), ret 4  - capture, classes, routing of the logic's events
@@ -22,8 +24,8 @@
 //                                       in the HD mode the facade's point Coop::OnScreenToWorld (view_zoom.cpp)
 //   0x00547600  swing recognition       thiscall(tr, Vec2*, Vec2*), ret 8 - the same rule (ui_scale.cpp in HD)
 // Facade points: OnScreenToWorld, OnSwingRecognised (HD mode), OnDialog (every configuration).
-// Tick stages: 400 kCommands (the frame of T+D closed, the commands of T run, then the WORLD translator goes into
-// [0x006C0C4C] / E+0x68 for the tick) and 990 (after every other "after" part: the live translator back).
+// Tick stages: 400 kCommands (the commands of T run, then the WORLD translator goes into [0x006C0C4C] / E+0x68 for the
+// tick) and 990 (after every other "after" part: the live translator back).
 namespace Coop::Cmd {
     bool Install();     // from Coop::Install() (the WP-INT line in coop.cpp); installs coop_test too
 
@@ -84,9 +86,19 @@ namespace Coop::Cmd {
 
     // ---- a replay: the commands come from a recording, live simulation input is not executed -----------------------
     using FeedFn = int (*)(uint32_t tick, Item* out, int max);          // the commands of level tick `tick`
-    void SetFeed(FeedFn fn);                    // nullptr = the live queue
+    void SetFeed(FeedFn fn);                    // nullptr = the live input
     void SetLiveInputDropped(bool on);          // live SIMULATION / SESSION input: the live translator only, no frame
-    void ResetQueue(const char* why);           // the open frame and every queued frame dropped (a session starts)
+    void ResetQueue(const char* why);           // the open frame dropped (a session or an epoch starts, a quick load);
+                                                // frames the lockstep closed already run (they went to the other players)
+
+    // ---- the lockstep's side (coop_session, WP-21a) ----------------------------------------------------------------------
+    constexpr int kFrameItems = 72;             // one local frame: 64 events + 8 session commands (coop_proto_lockstep.h)
+    constexpr int kTickItems = kMaxPlayers * 64 + 8;   // one tick: every player's frame and the host's session commands
+    // The local input of the frame being closed (stage 100): in a replay the recorded commands of level frame `frame`
+    // (the live open frame is empty then), else the live open frame - taken out. Game thread.
+    int  FrameInput(uint32_t frame, Item* out, int max);
+    // The items that went into the local frame `frame`, closed at level tick `closedAt` (the observer: co rec).
+    void NoteFrameClosed(Item* items, int n, uint32_t frame, uint32_t closedAt);
 
     // ---- state ---------------------------------------------------------------------------------------------------
     bool  LevelActive();                        // the translator objects exist (a level runs)

@@ -12,6 +12,7 @@
 #include "coop_contest.h"
 #include "coop_sync.h"
 #include "coop_saveroot.h"
+#include "coop_session.h"
 #include "../config.h"
 #include "../logger.h"
 #include "../test_harness.h"
@@ -122,7 +123,7 @@ namespace {
         if (c.maxPlayers < 2) c.maxPlayers = 2;
         if (c.maxPlayers > 4) c.maxPlayers = 4;
         if (c.inputDelay < 1) c.inputDelay = 1;
-        if (c.inputDelay > 16) c.inputDelay = 16;
+        if (c.inputDelay > 15) c.inputDelay = 15;     // WP-21a (WP-INT): the lockstep core's largest D (coop_proto_lockstep.h kMaxDelay)
     }
 
     template <class F> bool Claim(F& slot, const char*& slotOwner, F fn, const char* owner, const char* what) {
@@ -220,6 +221,7 @@ void Install() {
     SaveRoot::Install();             // WP-13 (WP-INT): the co-op save folder - six operands of WinMain (coop_saveroot)
     Sync::Install();                 // WP-13 (WP-INT): loads, PostInitialize, SAVE_POINT as phases (coop_sync) - before cmd: its stage 400 first
     Cmd::Install();                 // WP-10a (WP-INT): the command core and its test verbs (coop_cmd, coop_test)
+    Session::Install();             // WP-21a (WP-INT): the lockstep core in place of the local queue, epochs (coop_session) - after cmd
     Logger::Info("Coop: installed - %d hooks.", g_hooks.load());
 }
 

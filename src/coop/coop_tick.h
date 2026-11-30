@@ -19,23 +19,40 @@ namespace Coop::Tick {
     // `after` part (after it, only when the engine ticked); either may be null.
     enum Priority : int {
         // ---- before o_EngineTick, context Live. Only these may hold the tick (before returns false).
-        kCloseFrame  = 100,   // lockstep / session: close the frame T+D, send INPUT with the hash of T-1 (WP-21a)
-        kGate        = 200,   // lockstep: frames of T from every player? else the tick is skipped (WP-21a); test: co stall
-        kGateLast    = 299,
+        kCloseFrame  = 100,   // session: the first attempt of T closes the frame T+D (Lockstep::Attempt), INPUT out (WP-21a)
+        kGate        = 200,   // session: frames of T from every player? else the tick is skipped (WP-21a); test: co stall
+        kLoadGate    = 250,   // sync: PostInitialize before tick 0, co load ... hold until co go; H0 (WP-13)
+        kEpochStart  = 260,   // session: no epoch and the load gate let the attempt through - an epoch begins (WP-21a)
+        kGateLast    = 299,   // barrier: the hash before the next phase (test, WP-12)
         // ---- before o_EngineTick: the command phase, players in rotated order (context Command, set by coop_cmd)
         kDrawList    = 300,   // view: the draw list built again from the true positions, 0x004D1D00 (WP-11b)
         kSessionCam  = 350,   // cam: the session camera block in (WP-11c)
-        kCommands    = 400,   // cmd: the players' commands executed (WP-10a; lock filters WP-32)
+        kTraps       = 390,   // trap: debug registers set, window C (test, WP-11a)
+        kContested   = 395,   // contest: S+0x193, the PC / NPC rectangles, the titbits sorted (WP-12b)
+        kCommands    = 400,   // cmd: the players' commands executed (WP-10a; lock filters WP-32); before it det, hash, sync
+        kTestSession = 410,   // hash: a test session armed by co rec / co play starts (WP-10b)
+        kPhaseLine   = 450,   // view: the phase line of the session file (test, WP-11b)
         // ---- from here on context Tick (set by the pipeline before the first stage of this band)
         kTickEnter   = 500,   // det / view: TICK VIEW in, volatile fields canonical, the shared rand(), x87 word (WP-10b, 11b)
+        kSessionView = 505,   // cam: the session camera / viewport / zoom into E (WP-11c)
+        kTrapsTick   = 599,   // trap: window E (test, WP-11a)
         // ---- o_EngineTick (context Tick); then the `after` parts, still context Tick, then Live again
+        kTrapsAfter  = 1,     // trap: window A (test, WP-11a) - the first "after" part
         kCamAfter    = 600,   // cam: camera orders finished, the session block's targets to the local view (WP-11c)
         kLocksAfter  = 650,   // lock: the lock table reconciled with the selection (WP-32)
+        kPoke        = 690,   // view: poke (test, WP-11b)
         kTickLeave   = 700,   // det / view: snapshot of volatile fields, TICK VIEW out (WP-10b, 11b)
         kHash        = 800,   // hash: the hash of tick T (WP-10b)
         kBarrier     = 850,   // barrier (WP-12)
-        kFlowAfter   = 900,   // flow (WP-41)
+        kDeepLine    = 860,   // hash: the full hash's line of the session file (test, WP-12)
+        kFlowAfter   = 900,   // session: Complete(hash), notices, the pacer's hint (WP-21a); flow (WP-41)
+        kLiveBack    = 990,   // cmd: the live translator back in [0x006C0C4C] / E+0x68 (WP-10a)
+        kX87Back     = 995,   // det: the live x87 word back (WP-10b)
+        kTrapsOff    = 999,   // trap: debug registers cleared (test, WP-11a)
     };
+    // The loop passes (AddPass) as registered: 500 test (co wclick / co hero / co wander), 600 trap, 610 view, 620 cam,
+    // 630 hash (co deephash), 640 barrier, 650 contest, 660 sync (co load in a level), 680 session (catch-up ticks
+    // without a frame, WP-21a). The modules keep their numbers; the names above document them (WP-INT, WP-21a).
 
     struct Info {
         uint8_t* engine;      // RHEngine* (this of the call)

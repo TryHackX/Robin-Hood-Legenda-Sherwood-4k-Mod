@@ -74,7 +74,7 @@ namespace Coop {
         char password[128];             // never logged, never sent
         int  maxPlayers;                // 2..4
         char name[64];                  // the player's name ("" = the profile's)
-        int  inputDelay;                // D in ticks (the host sets it)
+        int  inputDelay;                // D0 in ticks, 1..15 (the host sets it; the lockstep core's largest D is 15)
         bool autoResync;
         char saveRoot[260];             // the co-op process's save folder
         bool backgroundRun;             // the game does not stop without the focus

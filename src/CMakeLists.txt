@@ -18,8 +18,7 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 # Co-op (lockstep, docs\COOP_PLAN.md D2 and section 3.8): its code goes into the DLL only with this option - off by
 # default and in every public release, then src\coop\coop.h is a set of inline stubs and no co-op code is built.
 # Built with it, co-op still runs only with [Coop] Enabled=1. The laboratory builds in tools\out\coop\build (ON) and
-# tools\out\coop\build_off (OFF). Files of the code lane that are not in the DLL yet: coop_net.* (WP-21b),
-# coop_lockstep.* (WP-21a).
+# tools\out\coop\build_off (OFF). Files of the code lane that are not in the DLL yet: coop_net.* (WP-21b).
 option(SHERWOODFIX_COOP "Build the co-op (lockstep) code into winmm.dll" OFF)
 
 include(FetchContent)
@@ -107,6 +106,8 @@ if(SHERWOODFIX_COOP)
         coop/coop_contest.cpp
         coop/coop_sync.cpp
         coop/coop_saveroot.cpp
+        coop/coop_lockstep.cpp
+        coop/coop_session.cpp
     )
     target_compile_definitions(winmm PRIVATE SHERWOODFIX_COOP=1)
 else()

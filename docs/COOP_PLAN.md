@@ -1,14 +1,18 @@
-# Co-op (lockstep) — plan wykonania, wersja 2.3
+# Co-op (lockstep) — plan wykonania, wersja 2.4
 
-Stan: 2026-11-30, wersja 2.3 — wersja 2 (po niezależnym audycie `docs\COOP_PLAN_AUDIT.md` i odpowiedziach
+Stan: 2026-11-30, wersja 2.4 — wersja 2.3 uzupełniona o wyniki M1 i bramki G0: `docs\coop\WP-11a.md` (pomiar
+przecieków), `docs\coop\WP-11b.md` (pola ulotne, lista rysowania), `docs\coop\WP-11c.md` (kamera sesji),
+`docs\coop\WP-12.md` (bariera zapisu, hasz pełny), `docs\coop\WP-12b.md` (stan sporny), `docs\coop\WP-13.md`
+(wczytanie bez menu, katalog zapisów, `SAVE_POINT`) i `docs\coop\G0.md` (G0 = GO na jednej budowie). Historia
+wcześniejszych wersji: wersja 2 (po niezależnym audycie `docs\COOP_PLAN_AUDIT.md` i odpowiedziach
 użytkownika) uzupełniona o wyniki fali 0: `docs\coop\WP-01a.md` (laboratorium, A0.2 zaliczone), `docs\coop\WP-03.md`
 (tabela x87) i `docs\coop\WP-30a.md` (rozpoznanie wejścia, tłumacza, zaznaczenia, kamery i dróg) — to wersja 2.1 —
 o wyniki fal 1 i 2: `docs\coop\WP-02.md` (transport, A0.4), `docs\coop\WP-01b.md` (laboratorium cz. 2,
 A0.3), `docs\coop\WP-30b.md` (rozpoznanie okien, kodów RHGame, zapisu, HUD i dźwięku), `docs\coop\WP-00.md`
-(rusztowanie, A0.1) i `docs\coop\WP-20.md` (rdzeń lockstepu) — to wersja 2.2 — a teraz o wyniki fali 3:
+(rusztowanie, A0.1) i `docs\coop\WP-20.md` (rdzeń lockstepu) — to wersja 2.2 — i o wyniki fali 3:
 `docs\coop\WP-10a.md` (rdzeń poleceń), `docs\coop\WP-10b.md` (warstwa determinizmu, A1.1) i `docs\coop\WP-30c.md`
-(rozpoznanie obozu, startu i końca misji, skryptów poziomów). Tam adresy i dowody do wszystkiego, co ta wersja
-zmienia. Podstawa: `docs\COOP_PROBE.md`, `docs\RE_NOTES.md` sekcja „Co-op…”, źródła `src\`, listing
+(rozpoznanie obozu, startu i końca misji, skryptów poziomów) — to wersja 2.3. W notatkach adresy i dowody do
+wszystkiego, co kolejne wersje zmieniają. Podstawa: `docs\COOP_PROBE.md`, `docs\RE_NOTES.md` sekcja „Co-op…”, źródła `src\`, listing
 `tools\out\Game.exe.asm`. Wycinki listingu: `tools\out\coop_plan\`, `tools\out\coop_30a\`, `tools\out\coop_30b\`
 (nieśledzone).
 
@@ -78,6 +82,27 @@ wczytywania w obozie obejmuje `Initialize` skryptu i wiadomość 1001 (WP-13); (
 polecenia gracza p (zaznaczenie z zastąpieniem) zostaje w jego widoku (WP-31a), panele obozu — WP-60;
 (11) szacunek przeliczony z rzeczywistego zużycia (§11).
 
+**Co się zmieniło względem wersji 2.3 (po M1 i G0):** (1) **M1 zamknięty, G0 = GO** — A1.1–A1.6 na jednej budowie
+(43 przebiegi, zero rozjazdów symulacji), hasz pełny równy między dwoma procesami na N1–N4 i w obozie (§7);
+(2) nowe źródło rozjazdu: **stan sporny** — rysowanie pisze, polecenie czyta: sprite `S+0x193` (test trafienia co do
+piksela), prostokąt `S+0x1A0..0x1B0` (ramka zaznaczania), kolejność `RHTitbits`; liczone kanonicznie przed każdą
+fazą poleceń (etap 395, `coop_contest`, WP-12b) — wzór „migawka po takcie” był tu zły (§2.18, §4.1 poz. 36);
+(3) pola ulotne `+0x70 / +0x71`: migawka + **skutek jednej klatki**; `0x00464230` to wykonanie ruchu w takcie, nie
+rysowanie (poprawka do §4.1 poz. 13); lista rysowania od nowa w etapie 300, strażnik `MotionSmooth` (WP-11b);
+(4) kamera sesji zbudowana (WP-11c): kanoniczny widok 1280 × 720 przy zoomie 1, rozkazy kamery kończone w takcie, cele
+do widoku lokalnego; po wczytaniu kamera sesji z bajtów pliku (WP-13); otwarte: pas `FullHeightView` zależny od
+`UIScale` i pierwsza klatka tła okna przed `OnDialog` (§10 R21, R22); (5) hasz pełny: hak `0x005F52B0` **stały**,
+`total` i `core`, maska rozszerzona o wskaźniki i śmieci w strumieniu, kanoniczny licznik programu SI (§4.3);
+**SYNC porównuje core + kamerę H0, total tylko do diagnozy**, H0 maskuje `S+0x184` (G0); (6) wczytanie bez menu,
+`PostInitialize` jako faza z bramką (etap 250), `Initialize` skryptu przed odczytem w **każdym** nowym `RHGame` (nie
+tylko w obozie) i wiadomość 1001 — haki `0x004C3740`, `0x00578D80` doszły do §3.8; `SAVE_POINT` woła zapis wprost
+(bez bramki `0x004C7C90`, licznik `[0x006C0BCC]` zachowany); katalog `Data\Savegame_coop`; `kMaxStages` 32 (WP-13);
+(7) słuch strażników w tej wersji gry nie zależy od dźwięku — każde źródło ma zasięg 0 (G0 §3; §4.1 poz. 33
+nieczynna, hak zostaje — §12 do potwierdzenia pkt 7); (8) `[profil+0x51]` poza haszem pełnym — wypada z `SYNC_GO`;
+(9) **nowa niewiadoma: awaria przy `co load` innego poziomu z wnętrza poziomu** (HE → SA, 1 z 7) → A2.6, WP-22 (§10
+R20); (10) pakiety M2 (WP-21a/b/c, WP-22) poprawione według notatek M1 (§8.2), tablica obserwatorów okna ma 16 miejsc
+(G0); (11) szacunek: 44 % limitu tygodniowego po M1, pakiet Opus ~1–3 % (§11).
+
 ---
 
 ## 0. Streszczenie
@@ -90,11 +115,11 @@ polecenia gracza p (zaznaczenie z zastąpieniem) zostaje w jego widoku (WP-31a),
 | D4 | **Nasłuch dostępny z internetu = zabezpieczenia obowiązkowe**: hasło sesji sprawdzane wyzwaniem–odpowiedzią (HMAC kluczem PBKDF2 z solą sesji), zanim cokolwiek innego zostanie sparsowane; nasłuch tylko na czas otwierania sesji; limity prób; ścisła walidacja każdego komunikatu; proces co-op bez uprawnień administratora. | Gra GOG startuje jako administrator [K]; błąd w parserze = zdalne wykonanie kodu. |
 | D5 | **Opóźnienie wejścia D ustawia gospodarz: na start 3 takty (120 ms), przez internet dobrane z pomiaru RTT** i zmieniane `SET_DELAY` w trakcie epoki (§3.4); jedna ramka wejścia na takt od każdego gracza, z haszami taktów wykonanych od poprzedniej ramki. | 25 taktów/s; hasz co takt bez dodatkowych pakietów. D = 3 wystarcza na LAN i dla 2 graczy; przy 3–4 graczach ramki klientów idą dwa odcinki i przy 80 ± 30 ms na odcinek D = 3 każe czekać w 47–59 % taktów, D = 6 — w < 1 % [Z, WP-20]. |
 | D6 | **Bramka taktu w haku `RHEngine::Tick`**: bez kompletu ramek takt jest pomijany, pętla rysuje dalej i próbuje przy następnym odświeżeniu; nadrabianie = przebiegi bez czekania. | Pętla robi jeden takt na przebieg i sama nie nadrabia [K]. |
-| D7 | **Jedna operacja SYNC**: epoka zaczyna się zawsze od wczytania tego samego pliku zapisu gospodarza na każdej maszynie (gospodarz też), wykonania `PostInitialize` (gdy plik jej wymaga — każdy `Restart`), porównania haszu pełnego i startu. Start misji, wczytanie, powtórka, dołączenie, resync, powrót po rozłączeniu. | Gra ma wczytanie bez menu: stan 7 + `[pGame+0x3554]` [K]; `PostInitialize` gra woła z `Run` po rysowaniu [K, WP-30a]. |
+| D7 | **Jedna operacja SYNC**: epoka zaczyna się zawsze od wczytania tego samego pliku zapisu gospodarza na każdej maszynie (gospodarz też), wykonania `PostInitialize` (gdy plik jej wymaga — każdy `Restart`), porównania H0 (hasz pełny: `core` + kamera sesji) i startu. Start misji, wczytanie, powtórka, dołączenie, resync, powrót po rozłączeniu. | Gra ma wczytanie bez menu: stan 7 + `[pGame+0x3554]` [K]; `PostInitialize` gra woła z `Run` po rysowaniu [K, WP-30a]. |
 | D8 | **Cztery rodzaje stanu**: SYMULACJA, WIDOK GRACZA, WIDOK TAKTU (kanoniczne wartości pól, które symulacja czyta z „widoku”, w tym blok kamery sesji), LOKALNE. Każdy hak wie, w którym kontekście działa: żywe wejście, polecenie gracza p, takt, wczytywanie, `PostInitialize`. Symulacja zmienia się w czterech ostatnich — nie tylko w `Tick`. | Audyt B1 i M2: `Tick` czyta flagi zoomu i prostokąt widoku, logika wysyła zdarzenia przez tłumacza; WP-30a: uchwyty poleceń wykonują rozkazy i krok sekwencji od razu, a `Run` po rysowaniu woła funkcję skryptu `PostInitialize` [K]. |
 | D9 | **Polecenie = zdarzenie na wejściu tłumacza** (`0x005460C0`), wykonywane w takcie przez oryginalny tłumacz i **obu słuchaczy (silnik i RHGame) na każdej maszynie**. **Każdy gracz ma własny obiekt tłumacza**, takt i wczytywanie mają tłumacz „świata”, a żywy tłumacz zostaje lokalny (natychmiastowa reakcja interfejsu, ślad gestu). **Zdarzenia wysyłane przez logikę są trasowane**: o bohaterze — do widoku gracza, który go trzyma; kody 28 / 29 / 46 — do wszystkich tłumaczy. | Tłumacz przed rozesłaniem i po nim czyta i zmienia swój stan i wysyła zdarzenia następcze [K]; odroczenie samego słuchacza silnika rozrywa tę całość. Kod 22 przy więcej niż jednym zaznaczonym sam odznacza resztę, a uchwyty RHGame kodów 1 i 3 / 4 wysyłają kod 8 do silnika [K, WP-30a]. |
 | D10 | **Zaznaczenie = blokada wyłączna.** Każdy może zaznaczyć bohatera, którego nie ma w zaznaczeniu innego gracza; odznaczenie zwalnia. Blokada jest stanem wspólnym: zaznaczenia wykonują się w takcie u wszystkich, remis rozstrzyga rotująca kolejność graczy, rozłączenie zwalnia bohaterów. Przerywnik, w którym gra sama odznacza wszystkich i zaznacza ich z powrotem, nie zmienia właścicieli. Bez przydziału, bez ekranu przydziału. | Odpowiedź użytkownika z 2026-11-29 (§1); kopia zaznaczenia na czas przerywnika `E+0x4A1C` [K, WP-30a]. |
-| D11 | **Kamera własna, ale poza symulacją dopiero po poprawkach**: animacja zoomu nie zamraża świata; pola kamery, które symulacja czyta i pisze (śledzony element, czekający rozkaz, cele kamery i zoomu), tworzą **blok kamery sesji** — wspólny w fazach symulacji, a rozkazy kamery kończą się w takcie (przerywniki „przeskakują”); kolejność wyszukiwania dróg nie zależy od widoku. | Audyt B1; WP-30a Q12 / Q13 [K]. |
+| D11 | **Kamera własna, ale poza symulacją dopiero po poprawkach**: animacja zoomu nie zamraża świata; pola kamery, które symulacja czyta i pisze (śledzony element, czekający rozkaz, cele kamery i zoomu), tworzą **blok kamery sesji** — wspólny w fazach symulacji, a rozkazy kamery kończą się w takcie (przerywniki „przeskakują”); kolejność wyszukiwania dróg nie zależy od widoku. | Audyt B1; WP-30a Q12 / Q13 [K]; zbudowane w WP-11c (kanoniczny widok 1280 × 720, zoom 1), A1.2 (h) i A1.6 ✔ [Z]. |
 | D12 | **Wyszukiwanie drogi zsynchronizowane z taktem** (czekanie na wątek w haku `0x005532A0` i po każdym starcie wątku — hak `0x005546E0`). | Wynik odbierany raz na takt; o takcie decyduje szybkość procesora; wątek jest zatrzymywany i uruchamiany także w takcie, przy zmianie mapy przejść [K]. |
 | D13 | **Obóz jest wspólny** (pierwsza pełna wersja, po działającym co-op w misji): każdy zaznacza swoich bohaterów jak w grze i prowadzi ich do strefy wyjścia obozu (ikoną „Wybierz drużynę” albo kliknięciem); drużyna to bohaterowie w strefie — liczy ją skrypt obozu w takcie; misję startuje gospodarz; misję kończy gospodarz, gdy bohaterowie są w punktach wyjścia. Do tego czasu obóz u gospodarza, klienci widzą planszę. | Odpowiedź użytkownika („skierować ją do punktu wyjścia”); tak działa gra: strefa wyjścia (lokacja 227) dopisuje bohaterów do drużyny [K, WP-30c §1, §2.14]. |
 | D14 | **Zapisy**: w fazie testów obaj gracze na osobnym katalogu (`Data\Savegame_coop`, kopia profilu); SYNC nie nadpisuje punktu „Kontynuuj”. | Każde wczytanie kopiuje plik na „Continue” profilu [K]. |
@@ -103,18 +128,22 @@ polecenia gracza p (zaznaczenie z zastąpieniem) zostaje w jego widoku (WP-31a),
 | D17 | **Zapis gry jest poleceniem sesji**: gospodarz zapisuje w wyznaczonym takcie, a każda maszyna wykonuje w nim te same skutki uboczne zapisu, ze znanym tłumaczem w `E+0x68`. | Zapis woła `0x0058A430` (usuwa zakończone sekwencje), resetuje stan tłumacza z `E+0x68` i przerywa animację zoomu [K, WP-30a]. |
 
 Bramki: **G1a** tabela x87 z obu komputerów (plik z PC użytkownika jest; czeka na plik partnera), **G0** determinizm
-na jednym PC (po M1), **G1** powtórka nagrania u partnera, **G2** pierwsza sesja przez internet (misja), **G3** pełna
-pętla obóz → misja → obóz.
+na jednym PC (po M1) — **✔ GO** (`docs\coop\G0.md`), **G1** powtórka nagrania u partnera, **G2** pierwsza sesja przez
+internet (misja), **G3** pełna pętla obóz → misja → obóz.
 
 Fale 0–2 zakończone: WP-01a (laboratorium cz. 1, A0.2), WP-03 (program tabeli x87), WP-30a (rozpoznanie wejścia,
 kamery i dróg), WP-02 (transport, A0.4), WP-01b (laboratorium cz. 2, A0.3), WP-30b (rozpoznanie okien, zapisu, HUD
 i dźwięku), WP-00 (rusztowanie, A0.1 na obu budowach), WP-20 (rdzeń lockstepu). **M0 zamknięty poza G1a** (czeka na
 plik x87 partnera). Fala 3 zakończona: WP-10a (rdzeń poleceń), WP-10b (warstwa determinizmu, A1.1), WP-30c (obóz,
-start i koniec misji, skrypty). Trwa WP-11a (pomiar przecieków) w torze gry, potem WP-11b (§8.4).
+start i koniec misji, skrypty). **Fala 4 (M1) zakończona**: WP-11a (pomiar przecieków), WP-11b (pola ulotne, lista
+rysowania), WP-11c (kamera sesji), WP-12 (bariera, hasz pełny), WP-12b (stan sporny), WP-13 (wczytanie bez menu,
+`SAVE_POINT`, katalog zapisów), **G0 ✔**. Trwa WP-14 (zestaw dla partnera, tor gry); potem M2: WP-21a → WP-21b →
+WP-21c → WP-22 (§8.4).
 
-Największe ryzyka: kamera i widok w takcie i przy wykonaniu cudzego polecenia; x87 między procesorami; tłumacz na
-gracza z trasowaniem zdarzeń logiki w dwóch instancjach; symulacja poza `Tick` (także pętle okien w jej środku);
-kolejne przecieki z czasu rzeczywistego do logiki (dwa z dźwięku już zahaczone); drogi z interfejsu prosto do
+Największe ryzyka: x87 między procesorami (G1a / G1); tłumacz na gracza z trasowaniem zdarzeń logiki w dwóch
+instancjach; kamera i widok przy wykonaniu cudzego polecenia i przy różnych konfiguracjach (pas `FullHeightView`,
+tło okna przed `OnDialog`); awaria wczytania innego poziomu z wnętrza poziomu (przyczyna nieznana); kanały
+RYSOWANIE → SYMULACJA jeszcze nieznalezione (trzy wyszły dopiero w haszu pełnym); drogi z interfejsu prosto do
 symulacji; nasłuch z internetu (§10).
 
 ---
@@ -145,13 +174,15 @@ językowe albo wydania gry u graczy, szyfrowanie ruchu.
 
 ---
 
-## 2. Fakty sprawdzone (2026-11-29)
+## 2. Fakty sprawdzone (2026-11-29, uzupełnione 2026-11-30 po M1)
 
 Po zakończeniu audytu planu do przeniesienia do `docs\RE_NOTES.md`. Pełne tabele i dowody:
 `docs\coop\WP-30a.md` (wejście, tłumacz, zaznaczenie, kamera, drogi), `docs\coop\WP-30b.md` (okna, kody RHGame,
 `Serialize`, HUD, profil, dźwięk), `docs\coop\WP-03.md` (x87), `docs\coop\WP-01a.md` i `docs\coop\WP-01b.md`
 (laboratorium), `docs\coop\WP-00.md` (fasada, potok taktu, puls), `docs\coop\WP-02.md` (transport),
-`docs\coop\WP-20.md` (rdzeń lockstepu). **Uwaga do offsetów:** słuchacz silnika `0x004DC2C0` ma `this = E+0x60`, więc
+`docs\coop\WP-20.md` (rdzeń lockstepu); po M1: `docs\coop\WP-11a.md` (pułapki, kto czyta i pisze pola widoku),
+`WP-11b.md` (pola ulotne, lista rysowania), `WP-11c.md` (kamera sesji), `WP-12.md` (hasz pełny, bariera, A1.4),
+`WP-12b.md` (stan sporny), `WP-13.md` (wczytanie, `PostInitialize`, zapis), `G0.md` (bramka, słuch, H0). **Uwaga do offsetów:** słuchacz silnika `0x004DC2C0` ma `this = E+0x60`, więc
 `[esi+X]` w jego kodzie to `E+0x60+X`; wszystkie `E+…` w tym pliku są liczone od początku `RHEngine`.
 
 ### 2.1 Pętla `RHGame::Run` i takt [K]
@@ -179,7 +210,13 @@ Po zakończeniu audytu planu do przeniesienia do `docs\RE_NOTES.md`. Pełne tabe
 - **`PostInitialize` poza taktem** [K, WP-30a §6.3]: po `RenderFrame`, przy `[0x006C0691]` i `[pGame+0x58] == 0`,
   `Run` ustawia `[pGame+0x58] = 1` i woła funkcję skryptu poziomu `PostInitialize` (`0x0050FF43..0x00510074` →
   `0x00404570(E+0x64)`, jedyne wywołanie). `[pGame+0x58]` jest w pliku zapisu (`0x00511887`), a `Restart` powstaje
-  przed pierwszym wykonaniem — po każdym wczytaniu `Restart` funkcja biegnie ponownie, raz, po rysowaniu.
+  przed pierwszym wykonaniem — po każdym wczytaniu `Restart` funkcja biegnie ponownie, raz, po rysowaniu. W grze bez
+  co-op takt 0 po wczytaniu `Restart` biegnie więc **przed** nią; w co-op bramka (etap 250) puszcza takt 0 dopiero po
+  niej [Z, WP-13 §2.4].
+- **`Initialize` skryptu poziomu przed odczytem** (`0x0050F855` → `0x004C3740`, `thiscall(E)`) woła `Run` na starcie
+  **każdego nowego `RHGame` w stanie 7** — w misji tak samo jak w obozie; losuje (F2 166, F1 65, obóz F3 26 losowań)
+  [Z, WP-13 §2.2]. Na starcie każdego `Run` (także w stanie 7) gra zapisuje świeży `Restart` przed odczytem — `co load
+  Restart` przez nowy `RHGame` wczytuje więc nowy plik, nie ten sprzed startu [Z, WP-13 §2.6].
 - `Run` wysyła całe wejście wskaźnikiem tłumacza z własnej ramki i z niego czyta `+0x23` (`0x0050F9EA`), `+0x1F`
   (`0x0050FA88`), `+0x22`, `+0x1B`, `+0x18`; na końcu obiegu ponawia odłożony szybki odczyt / zapis
   (`[pGame+0x63]`, `[pGame+0x64]` → kat. 0 kod 12 / 11, `0x0051013A..0x005101D2`).
@@ -228,8 +265,19 @@ Po zakończeniu audytu planu do przeniesienia do `docs\RE_NOTES.md`. Pełne tabe
   `[E+0x4790..0x4793] = 0`).
 - Rozmiary plików zapisu: 65–705 KB.
 - **Zapis nie niesie profilu**, a profil steruje symulacją (§2.17).
-- [N] wstrzyknięcie wyniku menu głównego; równoważność wczytania w miejscu i przez nowy `RHGame`; samowystarczalność
-  zapisu przy innym profilu poza polami z §2.17 → WP-13.
+- **Rozstrzygnięte w WP-13** [Z]: wynik menu głównego da się wstrzyknąć (to, co robi jego przycisk „Wczytaj”
+  `0x0052ED80..0x0052EDC9`: `[menu+0xA44] = 7`, `[menu+0xA48]` = slot, `[menu+0xA40] = 3`, `0x00544B30`; `[wm+0x1948]`
+  to licznik okien modalnych, nie wskaźnik); wczytanie w miejscu i przez nowy `RHGame` dają tę samą symulację od
+  taktu 0 (hasz lekki, losowania, `core`; H0 różniło się tylko `S+0x184` kilku sprite'ów — maska, §4.3); ten sam plik
+  pod innym profilem jest zgodny po wstawieniu pól z §2.17 (bez nich rozjazd od taktu 1186).
+- **Każdy zapis podbija licznik `[0x006C0BCC]`** (id klasy `0x00678B54`): `RHEngine::Serialize` zapisuje go do pliku
+  (`0x004C4A41`), a dopiero potem gałąź zapisu `RHFastFindGrid` (`0x004C4C4F`) tworzy obiekt tej klasy [Z, WP-12 §4
+  pkt 5, WP-13 §2.5]. Dalsze skutki gałęzi zapisu (do cofania po haszu pełnym): `[0x006C0784]`, kursor znaczników
+  `E+0x4694..0x469F`, lista `0x006C0FE8` — §4.3.
+- **Odczyt przycina kamerę widokiem lokalnym** (`0x004C5E30..0x004C5F13`: środek z rozdzielczości profilu i zoomu,
+  potem `0x005758D0` z granicami `widescreen_patch`); getter profilu `0x0055DBB0` hakuje `widescreen_patch`
+  (`Hook_GetGraphicConfig`) i przy każdym wywołaniu wpisuje rozdzielczość z INI do `+0x54 / +0x58` — przy krawędzi mapy
+  kamera po wczytaniu zależy od konfiguracji gracza (N3: 1280 → 342,2800; HD → 0,2080) [K + Z, WP-13 §2.3].
 
 ### 2.3 Katalog zapisów [K]
 Napis „Data\Savegame” `0x006A7298`, sześć odwołań w `WinMain` (operandy `0x0040A5E2`, `0x0040A5F2`, `0x0040A727`,
@@ -384,11 +432,13 @@ importowane) [K]; `stat` pokazuje `mappings= mappingsUnnamed= mappingNames=` [Z,
   narysowanych obiektów — tylko przy włączonym dźwięku, `[snd+0x20B]` — i włącza je `0x005A87F0`), **aktualizacja
   dźwięku w czasie rzeczywistym** (`0x005A9420` → `0x005A7220` wyłącza źródło albo losuje następne odtworzenie
   generatorem dźwięku), natywna #149 i wczytanie. Szum — a więc to, czy strażnik usłyszy — zależy od kamery, klatek,
-  opcji dźwięku i stanu FMOD: przeciek LOKALNE → SYMULACJA (§4.1 poz. 33). [N] jak często zmienia decyzję AI → A1.4.
+  opcji dźwięku i stanu FMOD — tak wynika z kodu (§4.1 poz. 33). **W danych tej gry ten kanał jest nieczynny**
+  [Z + K, G0 §3]: każde źródło ma zasięg `[src+0x16]` = 0 (pisze go tylko konstruktor `0x005B38C1`, serializator go nie
+  czyta), a `0x005B3C20` zwraca zasięg − odległość — sonda na 10 poziomach: 0 wartości > 0 w 733 658 obliczeniach.
   W co-op (WP-10b ✔, wariant „stała”): hak `0x0048A830` na czas wywołania ukrywa wektor źródeł — żadne źródło się nie
-  liczy, szum tylko wygasa kodem gry (`[npc+0x4FC]`, kroki taktu `E+0x4A94`). Skutek: w głośnych miejscach (woda,
-  tłum) strażnik słyszy lepiej niż w grze z dźwiękiem; `co noise game` = oryginał. Własne źródła poziomu (`+0x244`,
-  `+0x248`, `0x004AE470`) [N].
+  liczy, szum tylko wygasa kodem gry (`[npc+0x4FC]`, kroki taktu `E+0x4A94`); `co noise game` = oryginał. Przy zasięgu
+  źródeł 0 (wyżej) oba warianty dają ten sam szum — gracz nie zauważy różnicy, a hak zostaje jako zabezpieczenie (§12
+  do potwierdzenia pkt 7). Własne źródła poziomu (`+0x244`, `+0x248`, `0x004AE470`) [N].
 - **Koniec kwestii mówionej z właścicielem wraca do logiki w czasie rzeczywistym** [K + Z, WP-10b §2, §5 pkt 1].
   `0x005A8B70` (`thiscall(snd, a1..a5, właściciel)`, `ret 0x18`; wołają AI `0x00419374` i bohaterowie `0x0049C137`)
   kolejkuje kwestię typu 5. Aktualizacja dźwięku `0x005A9420` (przebieg pętli, kontekst `Live`) liczy `timeGetTime`
@@ -404,7 +454,9 @@ importowane) [K]; `stat` pokazuje `mappings= mappingsUnnamed= mappingNames=` [Z,
   końca. `co voice game` = oryginał (§4.1 poz. 20, §12 domyślne 18).
 - Innych wywołań zwrotnych z modułu dźwięku do logiki poza `vtbl[0x9C]` nie ma (`0x005A9420` wychodzi poza moduł
   tylko do pomocników list i okna rozmowy `0x0052C5A0`); opcja dźwięku `[snd+0x20B]` (`0x005A8880`, `0x005A8070`,
-  `0x005A8220`) do logiki nie wraca [K, WP-10b §6]. A1.2 (f) „dźwięk wyłączony” powinno więc przejść [N → WP-11a].
+  `0x005A8220`) do logiki nie wraca [K, WP-10b §6]. A1.2 (f) „dźwięk wyłączony” przeszło [Z, WP-11a, WP-11b, G0];
+  w testach dźwięk gry wyłącza `co sound off` (`0x005A79F0(snd, 0)`; włącza `0x005A7900`). A1.4 kwestii: bez haka
+  powrót SI różni się o 104–141 taktów między taktem 40 i 5 ms, z hakiem o 0 [Z, WP-12 §5.4, G0].
 
 ### 2.10 Inne
 - `Game.exe` użytkownika różni się od pliku GOG bajtem `0x116` (flaga LAA) — porównanie plików musi go pomijać.
@@ -472,7 +524,11 @@ importowane) [K]; `stat` pokazuje `mappings= mappingsUnnamed= mappingNames=` [Z,
   `0x004CE8DE`, `0x004CE928`), gdy cel zoomu różni się od zoomu.
 - Nie są widokiem: `[E+0xD0]` (bajt z pliku zapisu, nikt go nie ustawia), `E+0x4730` (rozmiar mapy). `[E+0xD1]`
   ustawia tylko konstruktor. `+0x4898`, `+0x48C0` czytają i piszą tylko rysowanie i funkcje zoomu.
-- Scenariusz sondy (jeden bohater, środek misji, bez zoomu i przelotu kamery) żadnej z tych dróg nie ćwiczył.
+- Scenariusz sondy (jeden bohater, środek misji, bez zoomu i przelotu kamery) żadnej z tych dróg nie ćwiczył. Ćwiczy je
+  **N4** (WP-11c): F1, skrypt `IsTaken` pergaminu 144 (wyzwalacz testowy `0x004BA4E0` w takcie 100) — rozkaz zoomu
+  (typ 8), trzy okna tekstu w takcie 101, ruch (typ 6), skok (typ 7) w takcie 180. **Zakończenie rozkazu kamery od razu
+  wykonuje dalsze elementy sekwencji** (np. kody 28 / 29 przez tłumacza) — w grze w rysowaniu (`Live`, żywy tłumacz), w
+  co-op w etapie 600 (kontekst `Tick`, tłumacz świata, wspólny generator) [Z, WP-11c §4.1, §8].
 
 ### 2.13 Tłumacz: obiekt, zdarzenia z logiki, symulacja poza `Tick` [K, WP-30a §1, §6.3]
 - Z `Tick` i z kodu postaci: kat. 2 kod 18 (`0x004C7926..0x004C7945`, `0x0047452C..0x00474541`), 40
@@ -551,8 +607,9 @@ importowane) [K]; `stat` pokazuje `mappings= mappingsUnnamed= mappingNames=` [Z,
 - **Zajęcia w obozie** robi skrypt w takcie (`Hourglass` → `MakeRandom*`, `rand()`); gracz kieruje do nich bohaterów
   zwykłymi poleceniami. Poza pięcioma przyciskami (`+0x21E4`, `+0x22B0`, `+0x27D0`, `+0x28BC`, `+0x1C48` / `+0x1D14`)
   HUD obozu woła tylko tłumacza [K, WP-30c §5].
-- **Wczytanie w obozie** idzie zwykłą drogą stanu 7, ale `Run` woła `Initialize` skryptu **przed** odczytem
-  (`0x0050F855`; w obozie `LetPCsLeaveDeployementZone`, `rand()`) i po udanym odczycie wysyła **wiadomość 1001**
+- **Wczytanie w obozie** idzie zwykłą drogą stanu 7, ale `Run` woła `Initialize` skryptu **przed** odczytem (jak w
+  każdym nowym `RHGame`, §2.1; `0x0050F855`; w obozie `LetPCsLeaveDeployementZone`, `rand()`) i po udanym odczycie
+  wysyła **wiadomość 1001**
   (`0x0050FD3C..0x0050FD58` → `InitializeProductionZones`, bez `rand()`); przy `[pGame+0x54]` z pliku otwiera mapę.
   `0x004C7C90` (warunek szybkiego zapisu) czyta tylko pola LOKALNE (zoom, przewijanie) [K, WP-30c §7].
 - **`Campaign.bck`** = migawka kampanii z wejścia na poziom, pisana na starcie `Run` (`0x0050F896`) **przed** odczytem
@@ -621,8 +678,56 @@ Getter profilu `0x0055DBB0` (118 wywołań); zapis gry pól profilu nie niesie. 
   `Initialize`) — `[el+0x8E]` czyta więc tylko rysowanie i **`+0x51` nie steruje symulacją** [K, WP-30c §9].
 Lokalne: rozdzielczość `+0x54 / +0x58`, `+0x52`, `+0x50`, `+0x4C` (kolejka głosu), `+0x20`, `+0x00`, `+0x2C`, `+0x34`,
 `+0x6C` i — po WP-30c — `+0x51`. W co-op pola `+0x1C`, `+0x53` gospodarza niesie `SYNC_GO` (§3.5 krok 7); `+0x51`
-może być opcją każdego gracza — `SYNC_GO` niesie go dalej, dopóki WP-12 nie sprawdzi, że `[el+0x8E]` nie wchodzi do
-haszu pełnego (albo nie doda go do maski); wtedy wypada z `SYNC_GO` i z blokady menu u klienta (§12 domyślne 13).
+jest opcją każdego gracza: **`[el+0x8E]` nie wchodzi do haszu pełnego** (`RHElement::Serialize 0x00462330` pisze `+0x8C`
+i `+0x94`, nie `+0x8E`; przełączenie `+0x51` 1 → 0 → 1 nie zmienia haszu) [K + Z, WP-12 §5.3] — wypada z `SYNC_GO` i z
+blokady menu u klienta (§12 domyślne 13). Bez wstawienia `+0x1C` / `+0x53` ten sam plik pod innym profilem rozjeżdża
+się od taktu 1186 [Z, WP-13 §4.3]; wstawia je `Sync::InsertProfile`, przywraca `RestoreProfile`.
+
+### 2.18 Rysowanie a stan czytany przez symulację [K + Z, WP-11a, WP-11b, WP-12, WP-12b]
+Gra jednoosobowa rysuje po każdym takcie co najmniej jedną klatkę (`Run`: takt `0x0050FEE6`, potem zawsze
+`RenderFrame` `0x0050FF05`), więc wszystko, co rysowanie pisze, a symulacja czyta, jest u niej „stanem po jednej
+klatce”. W co-op liczba klatek między taktami jest różna (żadna — po wczytaniu, przy nadrabianiu; wiele — klatki
+pośrednie, okna), więc każde takie pole jest kanałem LOKALNE → SYMULACJA. Pomiar (pułapki DR0–DR3 w oknach C — faza
+poleceń, E — `o_EngineTick`, L — między taktami; spisy bajtów haszu pełnego A ↔ B) dał:
+- **W `o_EngineTick` kod gry czyta z pól widoku tylko to, co już neutralne**: prostokąt dróg z kamery / viewportu /
+  zoomu (`0x005FC390`, `0x005FC190`, `0x004C74C9`), flagi zoomu (`0x004C724E`, `0x004C7263`), flagi ruchu (niżej);
+  żywego tłumacza nie czyta nic; `E+0x471A = 0` pisze logika (`0x004DD05B`, F) [Z, WP-11a §5.1; A1.6 N1–N4, G0].
+- **Lista rysowania** `E+0x48FC / +0x4900` (klik `0x004CCAD0`) — z ostatniej klatki; w stanie ustalonym ta sama co z
+  prawdziwych pozycji, ale **pusta w takcie 0 po wczytaniu** (gra stoi w menu pauzy) [Z, WP-11b §4.3]. Głębię
+  `[S+0x1C4]` pisze tylko symulacja (`0x005BD560`).
+- **Flagi ruchu `+0x70 / +0x71`** (oczekujący ruch / droga): stawia logika (`0x00496DCA`, `0x004985D2`), wykonuje i
+  kasuje w takcie `0x00464230` (z `Live` elementu — to nie rysowanie), a **rysowanie zeruje je człowiekowi z
+  `[el+0x12] = 0`** w każdej klatce: PC `0x004917E9 / 0x004917EF` w `0x00491570`, NPC i żołnierz `0x00486AE9 /
+  0x00486AEC` w `0x00486A80` [K, WP-11b §2.3].
+- **Punkt zaczepienia sprite'a** `S+0x1C / +0x20` (`S = [el+0x50]`; liczy `RHPositionInterface::Update 0x0055F290`
+  bez kamery) czyta test trafienia slotu `+0x18` (`0x00470D00` → `0x005B9E30`, razem z `[tr+0x20]`, `[el+0x12]`,
+  `[el+0x500]`, animacją `S+0x184 / +0x186`); rysowanie gry go nie pisze, **pisze go `MotionSmooth` moda** (pozycje
+  pośrednie) i przywraca w tej samej klatce [Z, WP-11a §5.3].
+- **Stan sporny — sprite'y**: rysowanie `0x005BBA00` (NPC `0x00486CD9`, PC `0x0049184E`) rysuje bieżącą klatkę do
+  powierzchni elementu i ustawia `S+0x193` (1 — z przesłonami poziomu, 0 — bez); test trafienia co do piksela
+  `0x005B9E30` przy `S+0x193 == 0` bierze piksel z **ostatnio narysowanego** obrazu (`0x005B9FAC`). Prostokąt
+  `S+0x1A0..0x1B0` liczy `0x005B9CE0`; czyta go ramka zaznaczania w fazie poleceń (`0x004CDCC0` → `0x004622D0`) —
+  N1 takt 1085. Tylko rysowanie czyta: `S+0x18A` (zatrzask zdarzenia klatki, `0x005BB5F0`), `S+0x192`,
+  `S+0x19A..0x19D` [K + Z, WP-12 §4, WP-12b §2.1].
+- **Stan sporny — `RHTitbits`** (`E+0x4668`): rysowanie co klatkę sortuje listę (`0x005C72A0` → `0x005C8980`, stabilnie,
+  klucz `+0x24` z głębi symulacji), a `RHTitbits::Update 0x005C7AC0` w takcie idzie po niej po indeksie i dla rodzajów
+  5 / 6 losuje `rand()` (`0x005C7C40`, `0x005C7CA1`) — kolejność decyduje, który rekord dostaje którą liczbę. Pola
+  animacji rodzajów 1, 2, 9, 13, 14 (`+0x06`, `+0x08`, `+0x0A`) czyta tylko rysowanie [K + Z, WP-12b §2.2].
+- **Tylko rysowanie (LOKALNE)**: najechanie `+0x92`, `+0xA0`, `+0xA4` (`+0xA0 / +0xA4` są w pliku zapisu), zanik
+  `+0x480..0x48F`, `[pc+0x604]` (zanik zaznaczenia), `RHTitbits +0x24`, rozmiar listy `RHGroundMark` (usuwa tylko
+  rysowanie, `0x0051C1EC`, `0x0051C28D`); pola F z rysowania: `E+0x4718 = 1`, `E+0x471A = 0`, `E+0x6C = 1`,
+  `E+0x6D..0x70 = 0` w każdej klatce — polecenia czytają z nich tylko `E+0x6C` [Z, WP-11a §5.3, WP-12 §4–§5].
+- **Licznik programu skryptu SI** posuwa tylko takt (pułapka zapisu: 0 zapisów między taktami), ale gra zapisuje go
+  (`0x00415403`) jako różnicę adresów dwóch bloków sterty — układ sterty zależy od rysowania; to artefakt haszu, nie
+  symulacji [Z + K, WP-12b §2.3]. Tak samo surowe wskaźniki i bajty niezainicjowane w strumieniu `Serialize` (§4.3).
+- **Pierwsza klatka tła okna otwartego w fazie** idzie przed `OnDialog`: okno przy budowie menedżera okien
+  (`0x0053A0F5` → `0x0053AAE2` → `RenderFrame(0,0)` `0x0053B6D2`) rysuje tło z krokiem kamery w kontekście fazy, z
+  wartościami sesji w `E` i `rand()` rysowania z generatora wspólnego [Z + K, WP-11c §7 pkt 4] — dziś deterministyczne
+  (N4 równe w 1280 i HD), otwarte (§10 R22).
+- **Przycięcia kamery `widescreen_patch.cpp`**: sześć miejsc (`0x4C808C`, `0x4C80B5`, `0x4CED05`, `0x4CED62`,
+  `0x575A11`, `0x575A58`) i haki `0x004C0340`, `0x005758D0`, `0x004DB7F0` czytają pas `80 × UiScale::Factor()` przy
+  `FullHeightView` — także w takcie, na kanonicznym widoku sesji; przy dolnej krawędzi mapy wynik zależy od lokalnej
+  skali interfejsu [K, WP-11c §7 pkt 5] — otwarte (§10 R21).
 
 ---
 
@@ -637,8 +742,8 @@ rozkazów `RHOrder` ani stanu.
 |---|---|---|
 | **SYMULACJA** | elementy, AI, sekwencje, skrypty, stan `rand()`, liczniki, kolejka dróg, lista zaznaczonych jako suma, **tabela blokad**, znaczniki akcji `E+0x4668`, „bohater zginął” `E+0x4A40`, **blok kamery sesji** (§4.2) | zmienia się w fazie poleceń, w `Tick`, przy wczytywaniu i w `PostInitialize`; identyczna wszędzie; w haszu |
 | **WIDOK GRACZA p** | tłumacz gracza p (osobny obiekt), jego zaznaczenie (= jego blokady), jego kopia pól F silnika | jedna kopia na gracza na każdej maszynie, zmieniana wykonaniem zdarzeń gracza p i zdarzeń logiki trasowanych do niego (niżej) — identyczna wszędzie |
-| **WIDOK TAKTU** | wartości, które symulacja czyta z „widoku”: tłumacz świata, pola F neutralne, zaznaczenie = suma, flagi zoomu `[E+0x4790/1]` = 0, prostokąt widoku dla dróg nieważny, kanoniczne kamera, viewport i zoom (czytają je `0x004D90B0` i `0x005758D0`), słowo x87 `0x027F`, szum otoczenia NPC liczony deterministycznie (§4.1 poz. 33); dalsze pola według listy z pułapek (WP-11a) | wstawiane na wejściu `o_EngineTick`, wczytywania i `PostInitialize`, zdejmowane po nich — i na czas pętli okna otwartego w fazie (§3.3) |
-| **LOKALNE** | kamera, zoom, viewport, lokalne cele kamery, żywy tłumacz (oryginalny obiekt gry), kursor, najechanie i strefa z rysowania, HUD, dźwięk, klatki pośrednie | wolno im się różnić; przed fazą poleceń odkładane, po takcie przywracane |
+| **WIDOK TAKTU** | wartości, które symulacja czyta z „widoku”: tłumacz świata, pola F neutralne, zaznaczenie = suma, flagi zoomu `[E+0x4790/1]` = 0, prostokąt widoku dla dróg nieważny, kanoniczne kamera, viewport 1280 × 720 i zoom 1,0 (czytają je `0x004D90B0` i `0x005758D0`; WP-11c), słowo x87 `0x027F`, szum otoczenia NPC liczony deterministycznie (§4.1 poz. 33). **Przed fazą poleceń** (także po pętli okna w fazie): lista rysowania od nowa, nadpisania `MotionSmooth` oddane, pola ulotne z migawki + skutek jednej klatki (WP-11b), stan sporny kanoniczny — `S+0x193 = 1`, prostokąty PC / NPC z `0x005B9CE0`, `RHTitbits` posortowane jak przez klatkę (WP-12b); lista pól z pułapek WP-11a wyczerpana (A1.6 ✔) | wstawiane na wejściu `o_EngineTick`, wczytywania i `PostInitialize`, zdejmowane po nich — i na czas pętli okna otwartego w fazie (§3.3) |
+| **LOKALNE** | kamera, zoom, viewport, lokalne cele kamery, animacja zoomu (`+0x4768`, `+0x48C0`), żywy tłumacz (oryginalny obiekt gry), kursor, najechanie i strefa z rysowania, HUD, dźwięk, klatki pośrednie; pola czytane tylko przez rysowanie (§2.18: `S+0x18A`, `+0x192`, `+0x19A..0x19D`, animacje znaczników 1, 2, 9, 13, 14, `[pc+0x604]`, `RHGroundMark`) — poza haszem pełnym | wolno im się różnić; przed fazą poleceń odkładane, po takcie przywracane |
 
 **Zbiór F** (pola silnika będące stanem wejścia jednego gracza) [K, WP-30a §6.1]: `E+0x6C`, `+0x71`, `+0x72..+0x74`,
 `+0x78..+0x87` (ramka zaznaczania), `+0x88`, `+0x89`, `+0x8A`, `+0x8C`, `+0x90`, `+0xC4..+0xCC`, `+0xD4` (czyj
@@ -648,8 +753,10 @@ portrety HUD; są w pliku zapisu — WP-30b §3.3). (`+0x49E0` z wersji 2 było 
 symulacji.) Część z nich pisze także rysowanie (`+0x6C`, `+0x72..+0x74`, `+0xC4..+0xCC`, `+0xD4`,
 `+0x471A`) i wczytanie (`+0xC4..+0xCC` z pozycji wskaźnika). `E+0x6C` z chwili nadania jest filtrem u nadawcy:
 zdarzenie wskaźnika przechwycone przy `E+0x6C == 0` nie jest wysyłane, a przy wykonaniu `E+0x6C = 1`. Logika taktu
-czyta F tylko w bloku `Tick` `0x004C7633` (§2.13); dowód negatywny dla wywołań wirtualnych — pułapki (WP-11a)
-i test dwóch instancji (WP-31a).
+czyta F tylko w bloku `Tick` `0x004C7633` (§2.13); dowód negatywny dla wywołań wirtualnych — pułapki: w `o_EngineTick`
+żadnego odczytu F, jedynie zapis `E+0x471A = 0` z logiki (`0x004DD05B`) [Z, WP-11a, WP-11c, G0 A1.6 na N1–N4]; zostaje
+test dwóch instancji (WP-31a). W fazie poleceń zmierzone drogi czytają F zapisane wcześniej w tym samym poleceniu, a z
+pól pisanych przez rysowanie tylko `E+0x6C` (nadpisuje je `coop_cmd`) [Z, WP-11a §5.2–§5.3].
 
 **Konteksty** (każdy hak co-op pyta `Coop::Context()`):
 | Kontekst | Tłumacz w `[0x006C0C4C]` i `E+0x68` | Zaznaczenie | Pola F | Filtr blokad | Słuchacz RHGame |
@@ -723,15 +830,16 @@ przebieg pętli na maszynie gracza L (żywy tłumacz = obiekt, który Run trzyma
       1. zamknij ramkę F = T + D: ustaw okno ramek, wyślij INPUT(F, closedAt = T, zdarzenia, rekordy sterujące
          gospodarza, hasze taktów wykonanych od poprzedniej ramki)                         (raz na takt)
       2. brak ramek T od któregoś gracza -> takt pominięty: zwróć [pGame+0x3550]
-      3. faza poleceń (to też symulacja): prawdziwe pozycje, lista rysowania od nowa (0x004D1D00), blok kamery sesji;
+      3. faza poleceń (to też symulacja): nadpisania MotionSmooth oddane i lista rysowania od nowa (0x004D1D00, 300),
+         blok kamery sesji (350), stan sporny kanoniczny (395), pola ulotne + skutek klatki (400 det);
          najpierw polecenia sesji gospodarza z jego ramki T (w kolejności dodania), potem gracze w kolejności
          rotowanej (pierwszy = (T mod n)-ty gracz epoki), zdarzenia gracza w kolejności nadania:
              kontekst "polecenie gracza p" -> o_Translator(tłumacz p, zdarzenie zbudowane od zera) -> zapisz widok p
       4. kontekst "takt": WIDOK TAKTU, pola ulotne kanoniczne, wspólny rand() odblokowany
       5. o_EngineTick   (w środku haki 0x005532A0 i 0x005546E0: czekanie na wątek drogi, prostokąt nieważny)
-      6. po takcie: dokończ rozkazy kamery, cele z bloku kamery sesji do widoku lokalnego, uzgodnij blokady
-         z listą zaznaczonych, migawka pól ulotnych,
-         hasz taktu T, kontekst "żywe wejście"
+      6. po takcie: dokończ rozkazy kamery i cele z bloku kamery sesji do widoku lokalnego (600), uzgodnij blokady
+         z listą zaznaczonych (650), migawka pól ulotnych (700),
+         hasz taktu T (800), bariera (850, test), kontekst "żywe wejście"
 ```
 
 **Wykonanie zdarzenia gracza p** (na każdej maszynie, także u nadawcy):
@@ -762,8 +870,9 @@ ograniczenia dla dalszych pakietów:
   powtórzenia w ramce — przy trzymaniu jedno polecenie na takt (~1,35 KB/s na gracza). Pominąć ich całkiem nie wolno
   bez sprawdzenia uchwytu przeciągania `0x004DDFB0` (WP-21c / WP-33a);
 - tłumacz świata stoi w parze od końca etapu 400 do części „po” etapu 990 (widzą go etap 500 i części „po” 600–900);
-- `PostInitialize` rozpoznawany po adresie powrotu `0x00510079`, wczytanie — po klasie INTERNAL; kontekstów `Load` /
-  `PostInit` jeszcze nie ma (WP-13);
+- `PostInitialize` rozpoznawany po adresie powrotu `0x00510079`, wczytanie — po klasie INTERNAL; od WP-13 są konteksty
+  `Load` / `PostInit` (haki `coop_sync`), a rozpoznanie `FromPostInitialize` w `coop_cmd` jest martwe — do usunięcia
+  (WP-INT);
 - słuchacze silnika i RHGame tylko obserwowani (liczniki, skrót w dzienniku); pomijania uchwytów wyglądu cudzego
   gracza nie ma (WP-31b);
 - gałąź HD (punkty fasady `OnScreenToWorld` / `OnSwingRecognised` zamiast własnych haków) nieuruchomiona [N];
@@ -782,13 +891,22 @@ Zapora RNG wybiera generator według `Coop::Context()`, więc pętla okna losuje
 F (WP-31a) dokładają swoją część przez wywołanie zwrotne `coop_cmd`. Wyniku te okna nie mają, więc „każdy zamyka
 swoje” jest poprawne: takt stoi u danego gracza, reszta czeka najwyżej D taktów. Wynik do logiki oddaje tylko okno
 potwierdzenia (kod 41 / 42 / 44, §5.5); `MODAL_RESULT` zostaje w protokole jako rezerwa na przypadki z A3.2.
+**Obserwatorzy pętli okna** (`Cmd::AddDialogObserver`, zbudowane w M1): `det` (pola ulotne fazy na bok i z powrotem +
+skutek klatki), `trap` (test), `view` (lista rysowania od nowa po oknie), `cam` (blok sesji na bok, widok lokalny z
+celami ustawionymi dotąd w fazie), `barrier` (liczy okna), `contest` (stan sporny od nowa po oknie) — przy wejściu w
+kolejności rejestracji, przy wyjściu odwrotnie. Tablica ma **16 miejsc** (G0; przy 4 obserwatorzy `barrier` i
+`contest` nie byli rejestrowani — `AddDialogObserver` zwracał po cichu `false`). Pierwsza klatka tła okna idzie przed
+`OnDialog` (§2.18) — §10 R22. W N4 okna w takcie, w N2 okno odprawy w `PostInitialize` — pętle w `Live` [Z].
 
 **Kontekst liczony przy nadaniu bez wykonania:** pozycja świata — wywołanie `0x004DEE70` przez łańcuch haków moda
 (z „lupą”); pozycja wskaźnika — w pikselach klatki gry (po `ViewZoom::ScreenToFrame`), nie ekranu. **Elementu pod
 kursorem nie wysyłamy**: kliknięcia nie czytają stanu najechania, tylko liczą trafienie od nowa z listy rysowania,
 zaznaczenia i `[tr+0x20]` (WP-30a Q2). Dlatego lista rysowania jest budowana na początku fazy poleceń
 (`0x004D1D00(E)`, `thiscall` bez argumentów) — z prawdziwych pozycji, tak samo na każdej maszynie; w oryginale
-powstaje tylko w rysowaniu i po takcie bez klatki może zawierać element już usunięty.
+powstaje tylko w rysowaniu i po takcie bez klatki może zawierać element już usunięty. Zbudowane w WP-11b (etap 300,
+`coop_view`; test celowany: bez niej klik w takcie 136 `n1s` przy pustej liście u odbiorcy rozjeżdża się). Test
+trafienia co do piksela i ramka zaznaczania czytają stan sporny sprite'ów (§2.18) — liczony kanonicznie w etapie 395
+(WP-12b). Cel pod kursorem liczy więc gra przy wykonaniu wyłącznie ze stanu symulacji.
 
 **Klasy zdarzeń** [K, WP-30a §5; tabele tłumacza: kat. 2 przed rozesłaniem `0x00546F88` / `0x00546F50`, **kat. 0
 przed `0x00546FF8` / `0x00546FA4`**, kat. 2 po `0x00547034` / `0x00547020`, kat. 0 po `0x00547058` / `0x00547044`]:
@@ -861,6 +979,10 @@ D taktów (WP-30a Q16); ze znanymi ograniczeniami (zdarzenia następcze tłumacz
   SYNC i dla gracza wyłączonego z epoki (PARK).
 - Takt pominięty: hak zwraca bieżące `[pGame+0x3550]`; licznik `[E+0x4A94]` stoi, więc `Hook_RenderFrame` traktuje
   ramkę jak klatkę bez taktu (bez drżenia kursora, liczników HUD, licznika komunikatu).
+- **Bramka wczytania** (etap 250, `coop_sync`, WP-13 ✔): po wczytaniu takt czeka, dopóki `PostInitialize` jest przed
+  nami (`[0x006C0691] && [pGame+0x58] == 0`), a przy `co load … hold` — do `co go` / `Sync::Go()`; w sesji trzyma takt
+  0 do `SYNC_GO` (WP-21a / WP-22). Takt bez klatki (nadrabianie, `CatchUp`) nie psuje pól ulotnych ani stanu spornego —
+  oba są liczone przed każdą fazą poleceń jak po jednej klatce (§2.18) [K; przy prawdziwym nadrabianiu — N, WP-21a].
 - Pacer pyta `Coop::PacerHint()` (= `Lockstep::Hint()` 1:1): `Normal`; `RetrySoon` (takt pominięty — najwyżej jedno
   odświeżenie czekania); `CatchUp` (następny takt gotowy, a inny gracz jest ≥ 2 takty z przodu według `closedAt` jego
   najnowszej ramki — bez czekania i klatek pośrednich).
@@ -897,40 +1019,59 @@ dostałby ramki „z przyszłości” i `coop_net` zerwałby jego łącze. Wejś
    plikiem; (c) zapis na żądanie (`0x00511340(poziom, CoopSync, 1)`, gdy `0x004C7C90` pozwala) przy resync,
    dołączeniu, wejściu do obozu (obóz nie pisze `Restart`) i po zamknięciu mapy kampanii w obozie (§5.8) — gospodarz
    wczytuje go w miejscu. Każdy zapis gospodarza w trwającej epoce jest
-   poleceniem sesji `SAVE_POINT` (§5.5), wykonywanym z tłumaczem świata w `E+0x68`.
+   poleceniem sesji `SAVE_POINT` (§5.5), wykonywanym z tłumaczem świata w `E+0x68` — WP-13 ✔: `Sync::SavePoint` woła
+   zapis wprost, **bez bramki `0x004C7C90`** (jej pola animacji zoomu i wskaźniki powierzchni `+0x4788` / `+0x478C`
+   dostają na czas zapisu „brak animacji”), licznik `[0x006C0BCC]` przywracany; bramkę pyta tylko gospodarz, wybierając
+   takt polecenia. Zapisy gry poza `SAVE_POINT` (`Restart` na starcie `Run`, menu pauzy, „Sherwood”, „Continue” przy
+   wyjściu) idą dziś jak w grze, z żywym tłumaczem — w sesji WP-41a / WP-60.
 2. `SYNC_BEGIN(epoka, id poziomu, rozmiar, CRC)` + plik przesyłem transportu (`Net::SendFile`: `FILE_*`, rodzaj z
    magią `GSHR`, ≤ 8 MB, kawałki ≤ 32 752 B, CRC-32; epoka i id poziomu w `tag0` / `tag1`; odbiorca dostaje plik w
    pamięci i sam zapisuje go pod własną nazwą — `SaveBuffer`, WP-02). Bramka zamknięta u wszystkich, okno ramek
    zaparkowane.
 3. Odbiorca sprawdza nagłówek (`GSHR`, wersja `0x30`, znany id poziomu, rozmiar ≤ 8 MB), zapisuje plik jako
-   `CoopSync` w swoim katalogu profilu, buduje `RHSaveGame` funkcjami gry i wczytuje: w misji stan 7, z menu głównego
-   wynik menu 3; otwarte okna zamyka `0x0053BBE0`.
+   `CoopSync` w swoim katalogu zapisów co-op (`Data\Savegame_coop`, nie `Restart` — `Run` nadpisuje `Restart` na
+   starcie, §2.1), buduje `RHSaveGame` funkcjami gry i wczytuje: w misji stan 7, z menu głównego wynik menu 3; otwarte
+   okna zamyka `0x0053BBE0`. **Zbudowane w WP-13** (`Sync::RequestLoad(slot, hold)`, polecenie `co load NAME [hold]`):
+   w poziomie — na końcu przebiegu pętli `[pGame+0x3554]` = slot, `[pGame+0x3550] = 7`; w menu głównym — wynik menu
+   wstrzyknięty z pulsu 300 (§2.2). Wczytanie **innego poziomu z wnętrza poziomu** raz się wysypało (HE → SA, 1 z 7;
+   §10 R20) — A2.6, WP-22.
 4. Na wejściu do wczytania: `holdrand` z CRC pliku, kontekst „wczytywanie” (wspólny RNG odblokowany, tłumacz świata
    z kompletem słuchaczy — wczytanie rozsyła kody 28 / 29 / 46, §2.2; wejście i wyjście przez
-   `Det::PhaseEnter / PhaseLeave` z WP-10b). **W obozie** faza obejmuje także `Initialize` skryptu przed odczytem
-   (`0x0050F855`, losuje) i wiadomość 1001 po nim (`0x0050FD3C..0x0050FD58`) [K, WP-30c §7]; czy rozkazy z
-   `Initialize` przeżywają odczyt — [N] → WP-60. Po wczytaniu: czekanie na wątek drogi
-   (hak `0x005546E0`, §2.11); tłumacze graczy dostają te same sześć bajtów z pliku co tłumacz świata (`+0x1A`,
-   `+0x28`, `+0x2A`, `+0xA2`, `+0x17`, `+0x23`), a ich `+0x84` i pola F — wartości kanoniczne.
+   `Det::PhaseEnter / PhaseLeave` z WP-10b). Przy **nowym `RHGame`** (stan 7 z `WinMain` — każdy poziom, nie tylko
+   obóz) faza obejmuje także `Initialize` skryptu przed odczytem (`0x0050F855` → hak `0x004C3740`, losuje), a w obozie
+   wiadomość 1001 po nim (`0x0050FD58` → hak `0x00578D80` z filtrem powrotu `0x0050FD5D`, 0 losowań) [Z, WP-13 §2.2,
+   §4.5]; czy rozkazy z `Initialize` przeżywają odczyt — [N] → WP-60 (ziarno z pliku, więc są te same wszędzie). Po
+   wczytaniu: czekanie na wątek drogi (hak `0x005546E0`, §2.11); tłumacze graczy i żywy dostają te same sześć bajtów z
+   pliku co tłumacz świata (`+0x1A`, `+0x28`, `+0x2A`, `+0xA2`, `+0x17`, `+0x23`; WP-13 ✔), a ich `+0x84` i pola F —
+   wartości kanoniczne; kamera sesji z bajtów pliku (§4.2), `View::RebuildDrawList`, `Det::VolatileSnapshot`.
 5. **`PostInitialize`**: gdy plik ma `[pGame+0x58] == 0` (każdy `Restart`), gra po pierwszym rysowaniu woła
-   funkcję skryptu poziomu (§2.1). Hak `0x00404570` wykonuje ją w kontekście jak „wczytywanie” (tłumacz świata,
-   wspólny RNG, słowo x87) — zawsze przed taktem 0; bramka jest wtedy zamknięta u wszystkich. Okno, które skrypt
-   otworzy w `PostInitialize` (rozmowa, tekst — z danych poziomu), ma pętlę w kontekście żywym (§3.3).
-6. Hasz **pełny** H0 — liczony po kroku 5, a gdy `PostInitialize` nie ma się wykonać, od razu po wczytaniu —
-   → `SYNC_READY`. Gospodarz porównuje; różnica = błąd wczytania (zrzuty, jedno ponowienie, potem przerwanie z
-   komunikatem).
+   funkcję skryptu poziomu (§2.1). Hak `0x00404570` wykonuje ją w kontekście `PostInit` (tłumacz świata, wspólny RNG,
+   słowo x87, `Cam::PhaseEnter / PhaseLeave`) — zawsze przed taktem 0 (bramka, etap 250, WP-13 ✔). Okno, które skrypt
+   otworzy w `PostInitialize` (rozmowa, tekst — z danych poziomu; odprawa F2), ma pętlę w kontekście żywym (§3.3).
+   Rozkazy kamery skryptu w `PostInitialize` (przelot, #33 w Emb01 / Emb03–06 / EmbTut, S01, S03, S05) [N] — brak
+   zestawu z takim startem (WP-22).
+6. Hasz **pełny** H0 — liczony po kroku 5, a gdy `PostInitialize` nie ma się wykonać, od razu po wczytaniu, przed taktem
+   0 — `Hash::DeepLoad()`: hasz pełny z wyciętym `S+0x184` sprite'ów (bieżąca klatka animacji; takt 0 ustawia ją od
+   nowa, zanim ktokolwiek ją przeczyta — bez maski H0 „w miejscu” i „z nowym `RHGame`” różniły się) [Z, G0 §4].
+   → `SYNC_READY`. **Gospodarz porównuje `core` i kamerę sesji H0; `total` tylko do diagnozy** (zawiera stan sporny,
+   który zmieniają klatki narysowane przed H0). Różnica = błąd wczytania (zrzuty, jedno ponowienie, potem przerwanie z
+   komunikatem). [Z, G0]: gospodarz w miejscu ↔ klient z menu ↔ inny profil z polami wstawionymi ↔ 10 wczytań z
+   rzędu — `core` i kamera H0 identyczne.
 7. `SYNC_GO(epoka, maska graczy, ziarno, D0, tabela blokad, pola profilu)`: `holdrand = ziarno`, generator dźwięku
    od nowa, pola ulotne kanoniczne, blokady: przy resync z tabeli gospodarza (bez bohaterów gracza, który odszedł),
    przy starcie poziomu puste (zaznaczenie z pliku staje się „niczyje”, §5.3). **Pola profilu gospodarza, które
-   sterują symulacją** — trudność `[profil+0x1C]`, `+0x53` (§2.17; `+0x51` steruje tylko wyglądem i zostaje tu do
-   sprawdzenia w WP-12) — klient wstawia do swojego profilu w
-   pamięci na czas sesji (profil na dysku bez zmian; przy końcu sesji wartości wracają); zmiana tych opcji w menu u
-   klienta jest w sesji zablokowana, u gospodarza w trakcie epoki wymusza SYNC (WP-41a / WP-41b). Alternatywa — twardy
-   warunek w `HELLO` (§12, domyślne 13). **Kamera, zoom i stan „lupy” lokalne**: przy wczytaniu w miejscu
-   przywrócone sprzed wczytania, przy nowym poziomie ustawione lokalnie (`ViewZoom::PrepareLevel`) — plik niesie
-   kamerę gospodarza (§2.2).
-8. SYNC nie zmienia profilu: hak `0x0050F1A0` pomija kopię na „Continue” dla pliku `CoopSync`, napis „gra wczytana”
-   jest zastąpiony napisem nakładki.
+   sterują symulacją** — trudność `[profil+0x1C]`, `+0x53` (§2.17; `+0x51` steruje tylko wyglądem i po WP-12 wypada z
+   `SYNC_GO`) — klient wstawia do swojego profilu w pamięci przed wczytaniem SYNC (`Sync::InsertProfile`, WP-13 ✔) na
+   czas sesji, przy końcu sesji wartości wracają (`RestoreProfile`). Gdy gra w trakcie sesji zapisze `Profiles`
+   (`0x0055E160`: szybki zapis gry, kopia na „Continue”), wstawione wartości trafią do `Profiles` folderu co-op (nigdy
+   gracza) — przywracanie wokół `0x0055E160` w WP-22. Zmiana tych opcji w menu u klienta jest w sesji zablokowana, u
+   gospodarza w trakcie epoki wymusza SYNC (WP-41a / WP-41b). Alternatywa — twardy warunek w `HELLO` (§12, domyślne 13).
+   **Kamera, zoom i stan „lupy” lokalne**: przy wczytaniu w miejscu kamera lokalna wraca tam, gdzie gracz ją miał
+   (`Cam::BeforeLoad / AfterLoad`, WP-11c ✔), **zoom i stan „lupy” jeszcze nie wracają** (prośba o zoom zaraz po
+   wczytaniu psuła indeks kroku `+0x4898` — WP-11c §7 pkt 3) — WP-22; przy nowym poziomie ustawione lokalnie
+   (`ViewZoom::PrepareLevel`) — plik niesie kamerę gospodarza (§2.2), kamera sesji idzie z bajtów pliku (§4.2).
+8. SYNC nie zmienia profilu: hak `0x0050F1A0` pomija kopię na „Continue” dla plików modułu (`co load`, `co save`,
+   `CoopSync`; WP-13 ✔), napis „gra wczytana” jest zastąpiony napisem nakładki (WP-50).
 
 ### 3.6 Transport
 | Wariant | Ocena |
@@ -1062,12 +1203,13 @@ narzędziem testowym; jedyna zmiana (WP-00 ✔): nie instaluje się, gdy `Coop::
 | `coop_proto_net.h` ✔ / `coop_proto_lockstep.h` ✔ / `coop_proto_cmd.h` ✔ | ramkowanie i uwierzytelnienie (zamrożony po WP-02) / `INPUT`, `HASH_RING`, rekordy sterujące (WP-20) / format `CmdEvent` z rodzajem polecenia (WP-10a; rodzaje `K_TRANSLATOR`, zarezerwowane `K_HUD_HERO_STATE`, `K_HUD_PANEL_ACTION`, `K_CAMP_ACTION`) |
 | `coop_net.*` ✔ | TCP, wątek, uwierzytelnienie, limity, kolejki, ping, przesył pliku, wiele połączeń, okno ramek |
 | `coop_lockstep.*` ✔ | ramki, opóźnienie i jego zmiana, warunek taktu, kolejność (polecenia sesji, potem gracze rotowani), nadrabianie, okno ramek z parkowaniem, hasze i pierwszy różny takt — bez wiedzy o grze |
-| `coop_det.*` ✔ (WP-10b; pola ulotne — WP-11b) | zapora `rand()` (polecenia, takt, wczytywanie, `PostInitialize`; generator według `Context()`), ziarno sesji, `time` w zapisie, słowo x87, wątek drogi, flagi zoomu, pola ulotne, szum otoczenia NPC (`0x0048A830`), kwestie mówione (`0x005A8B70`); API `SetSessionSeed`, `PhaseEnter` / `PhaseLeave`, `Counters`, `SetRandSink` |
-| `coop_hash.*` ✔ (hasz lekki, WP-10b), `coop_barrier.*`, `coop_trap.*` | hasz lekki (`Light()`, `LightTick()`, `Valid()`) i pełny (WP-12), zrzuty, pliki sesji testowej (`_hash`, `_rand`, `_dump`, `_raw`, `_census`); bariera zapisu; pułapki sprzętowe (test) |
+| `coop_det.*` ✔ (WP-10b; pola ulotne — WP-11b ✔; sonda szumu — G0) | zapora `rand()` (polecenia, takt, wczytywanie, `PostInitialize`; generator według `Context()`), ziarno sesji, `time` w zapisie, słowo x87, wątek drogi, flagi zoomu, pola ulotne, szum otoczenia NPC (`0x0048A830`), kwestie mówione (`0x005A8B70`); API `SetSessionSeed`, `PhaseEnter` / `PhaseLeave`, `Counters`, `SetRandSink` |
+| `coop_hash.*` ✔ (hasz lekki WP-10b, pełny WP-12 / WP-12b, `DeepLoad` G0), `coop_barrier.*` ✔ (WP-12), `coop_trap.*` ✔ (WP-11a) | hasz lekki (`Light()`, `LightTick()`, `LightNow()`, `Valid()`) i pełny (`Deep()` / `DeepOfAttempt()` / `DeepLoad()`: `total`, `core`, kamera; `DiffParts()`, `CensusNext()`, `SetRawWatch` dla `coop_sync`), zrzuty, pliki sesji testowej (`_hash`, `_rand`, `_dump`, `_raw`, `_census`, `_deep`); bariera zapisu (`_barrier`, próba kontrolna HUD); pułapki sprzętowe DR0–DR3 (test; `_trap`) |
+| `coop_contest.*` ✔ (WP-12b) | stan sporny przed fazą poleceń i po pętli okna w fazie: `S+0x193 = 1`, prostokąty PC / NPC `0x005B9CE0`, sortowanie `RHTitbits` `0x005C72A0`; test: spis zmian między taktami, pułapki zapisu po id (`trapai`), dziennik interpretera SI (`ailog`) |
 | `coop_cmd.*` ✔ (WP-10a), `coop_valid.*` | przechwycenie na wejściu tłumacza, klasy zdarzeń, obiekty tłumacza i ich cykl życia, trasowanie zdarzeń logiki, wykonanie, punkt `OnDialog` (kontekst żywy na czas pętli okna, `AddDialogObserver`), polecenia HUD (od WP-32); walidacja i tabela dozwolonych |
-| `coop_view.*`, `coop_cam.*` | widoki graczy (węzły zaznaczenia, F, blok widoku, lista rysowania przed poleceniami); blok kamery sesji |
+| `coop_view.*` ✔ (WP-11b: lista rysowania, strażnik `MotionSmooth`; widoki graczy — WP-31a), `coop_cam.*` ✔ (WP-11c) | widoki graczy (węzły zaznaczenia, F, blok widoku), lista rysowania przed poleceniami, `View::RebuildDrawList`; blok kamery sesji (`Cam::Session`, `BeforeLoad` / `AfterLoad`, `PhaseEnter` / `PhaseLeave`) |
 | `coop_lock.*` | tabela blokad, filtr zaznaczania, reguły poleceń o bohaterze, przerywniki, akcje „cała drużyna” |
-| `coop_sync.*`, `coop_saveroot.*` | plik zapisu: `RHSaveGame`, wczytanie bez menu, `PostInitialize`, `SAVE_POINT`, przesył; katalog zapisów |
+| `coop_sync.*` ✔, `coop_saveroot.*` ✔ (WP-13; przesył — WP-22) | plik zapisu: `RHSaveGame`, wczytanie bez menu (`RequestLoad`, `LastLoad`, `Go`), fazy `Load` / `PostInit`, bramka 250, H0, kamera sesji z bajtów pliku, `SAVE_POINT`, pola profilu (`InsertProfile` / `RestoreProfile`), przesył; katalog zapisów `Data\Savegame_coop` |
 | `coop_session.*` | stany sesji, uzgodnienie, epoki i skład graczy (SYNC / PARK), dobór D z RTT, rozjazd, rozłączenia |
 | `coop_flow.*`, `coop_camp.*` | przebieg u gospodarza i klienta w misji (okno potwierdzenia u klienta, `CONFIRM_CLOSE`, opcje profilu w menu); obóz |
 | `coop_modal.*` | praca w tle bez fokusu, statusy okien („czeka: <gracz>”); kontekst w pętli okna przełącza `coop_cmd` |
@@ -1077,22 +1219,27 @@ narzędziem testowym; jedyna zmiana (WP-00 ✔): nie instaluje się, gdy `Coop::
 **Własność haków** (jeden adres — jeden hak — jeden plik; inni dostają wywołanie zwrotne):
 | Adres | Co | Plik | Zakłada | Korzystają przez wywołania zwrotne |
 |---|---|---|---|---|
-| `0x004C6EF0` | `RHEngine::Tick` (sonda też go hakuje, ale przy włączonym co-op się nie instaluje) | `coop_tick.cpp` | WP-00 ✔ | lockstep, det, cmd, view, cam, lock, hash, barrier, flow |
-| `0x005E1380` | `PumpMessages` (puls) | `coop_tick.cpp` | WP-00 ✔ | net, sync, session, modal, ui |
+| `0x004C6EF0` | `RHEngine::Tick` (sonda też go hakuje, ale przy włączonym co-op się nie instaluje) | `coop_tick.cpp` | WP-00 ✔ | lockstep, det, cmd, view, cam, contest, sync, trap, lock, hash, barrier, flow |
+| `0x005E1380` | `PumpMessages` (puls) | `coop_tick.cpp` | WP-00 ✔ | net, sync (300 — `co load` z menu ✔), session, modal, ui |
 | `0x005460C0` | tłumacz: przechwycenie wejścia, wykonanie, trasowanie zdarzeń logiki (§3.2), klasy BLOKADA / SESJA (kody 11, 12, 36, 37, 41, 44) | `coop_cmd.cpp` | WP-10a ✔ (41 / 44 poza ramką — WP-41a) | test (nagrywanie), barrier, view, lock, flow |
 | koniec konstruktora `RHGame` `0x0050B640`, wejście destruktora `0x0050A020` | tworzenie i zwalnianie obiektów tłumacza (§3.3) | `coop_cmd.cpp` | WP-10a ✔ | view, flow |
 | `0x004DC2C0`, `0x00512580` | słuchacze silnika i RHGame (w WP-10a tylko obserwowane) | `coop_cmd.cpp` | WP-10a ✔ | barrier, camp |
 | `0x004DEE70`, `0x00547600` | `ScreenToWorld`, rozpoznanie gestu. **W trybie HD** (szerokość ≥ 2048) hakują je `view_zoom.cpp` / `ui_scale.cpp`, a `coop_cmd` bierze punkty fasady (`ClaimScreenToWorld`, `ClaimSwingRecognised`); **w konfiguracji luster (1280×720) nikt ich nie hakuje** — `coop_cmd` zakłada własne haki przez `Coop::HookGame` (sprawdzenie `0xE9` na początku, jak sonda). Poza `Live` przeliczenia „lupy” wyłączone | `coop_cmd.cpp` | WP-00 ✔ (punkty), WP-10a ✔ (własne haki; gałąź HD [N]) | — |
-| `0x0053C390` (`Hook_DialogLoop`, punkt `OnDialog`, w każdej konfiguracji) | kontekst żywy na czas pętli okna w każdej fazie symulacji (§3.3) | `coop_cmd.cpp` (`ClaimDialog`) | WP-00 ✔ (punkt), WP-10a ✔ | det ✔, cam, view (wywołania zwrotne `AddDialogObserver`), modal (statusy) |
+| `0x0053C390` (`Hook_DialogLoop`, punkt `OnDialog`, w każdej konfiguracji) | kontekst żywy na czas pętli okna w każdej fazie symulacji (§3.3) | `coop_cmd.cpp` (`ClaimDialog`) | WP-00 ✔ (punkt), WP-10a ✔ | wywołania zwrotne `AddDialogObserver` (16 miejsc, G0): det ✔, trap ✔, view ✔, cam ✔, barrier ✔, contest ✔; modal (statusy, WP-40) |
 | `0x00642A7D`, `0x00642A70`, `0x00642A9F` | `rand`, `srand`, `time` — wejście funkcji z filtrem adresu powrotu `0x00414ABD` (= wywołanie `0x00414AB8` w zapisie; fasada nie łata miejsc wołania), drugie wywołanie (`0x0040A29B`, start gry) dostaje zegar | `coop_det.cpp` | WP-10b ✔ | hash |
 | `0x005532A0`, `0x005546E0` | odbiór i zlecenie drogi; start wątku drogi (czekanie po nim) | `coop_det.cpp` | WP-10b ✔ | sync |
 | `0x0048A830` (`thiscall`, `ret`) | szum otoczenia NPC liczony deterministycznie — wariant „stała” (§2.9, §4.1 poz. 33) | `coop_det.cpp` | WP-10b ✔ | — |
 | `0x005A8B70` (`thiscall(snd, a1..a5, właściciel)`, `ret 0x18`) | kwestia mówiona z właścicielem: oryginał bez właściciela, potem uchwyt `właściciel->vtbl[0x9C](a3)` od razu, jak gra bez dźwięku (§2.9, §4.1 poz. 20) | `coop_det.cpp` | WP-10b ✔ | — |
-| — (bez haka; pola bloku kamery sesji, §4.2) | kamera sesji: podstawianie bloku w potoku taktu; haka `0x004CDFC0` nie ma | `coop_cam.cpp` | WP-11c | cmd, view |
-| `0x00511340`, `0x0050F1A0` | zapis / odczyt gry; kopia na „Continue” | `coop_sync.cpp` | WP-13 | det (faza wczytywania), flow |
-| `0x00404570` | `PostInitialize` wołana z `Run` (`0x00510074`): kontekst jak wczytywanie, przed taktem 0 | `coop_sync.cpp` | WP-13 | det, hash |
-| 6 operandów „Data\Savegame” | katalog zapisów | `coop_saveroot.cpp` | WP-13 | — |
-| konstruktor menu głównego `0x0052E1B0` | wskaźnik menu do wyniku 3 | `coop_sync.cpp` | WP-13 | — |
+| — (bez haka; pola bloku kamery sesji, §4.2) | kamera sesji: podstawianie bloku w potoku taktu (etapy 350 / 505 / 600); haka `0x004CDFC0` nie ma; woła `0x004D90B0`, `0x005758D0` (hak `widescreen_patch` — przez niego, jak gra), `rozkaz->vtbl[3]`, w teście `0x004BA4E0` | `coop_cam.cpp` | WP-11c ✔ | cmd, view, hash (`Cam::Session`), sync |
+| `0x005F52B0` (`thiscall(archiwum, p, n)`, `ret 8`) | surowy blok `Serialize`: dla archiwum haszu — hasz zamiast zapisu; dla archiwów gry — oryginał, potem obserwator (`SetRawWatch`) | `coop_hash.cpp` | WP-12 ✔ — **hak stały** (przełączanie co hasz zatrzymywałoby wątki), nie „na czas haszu” | sync (bajty kamery z pliku) |
+| `0x00511340`, `0x0050F1A0` | zapis / odczyt gry (faza `Load`); kopia na „Continue” (pomijana dla plików modułu) | `coop_sync.cpp` | WP-13 ✔ | det (faza wczytywania), cam, view, cmd (trasowanie, sześć bajtów), flow |
+| `0x00404570` | `PostInitialize` wołana z `Run` (`0x00510074`): kontekst `PostInit`, przed taktem 0 (bramka 250) | `coop_sync.cpp` | WP-13 ✔ | det, cam, hash |
+| `0x004C3740` (`thiscall(E)`, `ret`, jedyne wywołanie `0x0050F855`) | `Initialize` skryptu poziomu przed odczytem — faza `Load` (`holdrand` z CRC pliku); działa tylko przy `[pGame+0x3550] == 7` | `coop_sync.cpp` | WP-13 ✔ (dopisany w wersji 2.4) | det |
+| `0x00578D80` (`cdecl(a, msg)`; wołający `0x00405CDA`, `0x0050F8BB`, `0x0050FD58`, `0x00510CBD`) | wiadomość do skryptu (#109); co-op bierze tylko powrót `0x0050FD5D` — wiadomość 1001 po odczycie w obozie, w fazie `Load` | `coop_sync.cpp` | WP-13 ✔ (dopisany w wersji 2.4) | camp — ikona `+0x21E4` (`0x00578D80(0, 1000)`) przez miejsce wołania `0x00510CAC..0x00510CBD` (WP-61), nie drugim hakiem na tym adresie |
+| 6 operandów „Data\Savegame” (`0x0040A5E2`, `0x0040A5F2`, `0x0040A727`, `0x0040A737`, `0x0040A77B`, `0x0040A78B`) | katalog zapisów — wszystkie albo żaden | `coop_saveroot.cpp` | WP-13 ✔ | — |
+| konstruktor menu głównego `0x0052E1B0` | menu i licznik okien modalnych `[wm+0x1948]` → wynik 3 z pulsu 300 | `coop_sync.cpp` | WP-13 ✔ | — |
+| `0x00410010` (interpreter SI, `thiscall(ai, u8)`, `ret 4`) | dziennik ruchów licznika programu SI — **tylko tryb testowy** z `ailog=N`; poza nim haka nie ma | `coop_contest.cpp` | WP-12b ✔ (narzędzie testowe) | — |
+| rejestry DR0–DR3 wątku gry + procedura wektorowa | pułapki sprzętowe — tylko tryb testowy, bez haka w grze | `coop_trap.cpp` | WP-11a ✔ | contest (`trapai`) |
 | `0x00493A80` albo `0x004C7F50` | „czy da się zaznaczyć”: `0x004C7F50` ma 12 bajtów i względne `call` (hak wymaga przeniesienia go do trampoliny), a RHGame woła `0x00493A80` wprost (`0x00513520`) — wybór w WP-32 | `coop_lock.cpp` | WP-32 | — |
 | miejsca wołania w HUD (`0x005D8340..0x005D835A`, `0x005D80A0..0x005D80D7`, `0x005D7FAD..0x005D7FE7`) albo obsługa wejścia portretu `0x005D7EA0` — nie same `0x004A05A0` / `0x004E0FB0`, które woła też logika | drogi HUD z §2.16 → `HUD_HERO_STATE`, `HUD_PANEL_ACTION` | `coop_cmd.cpp` | WP-32 | lock, barrier |
 | `0x0050F710`, `0x00512310`, `0x00512CB0`, `0x00512EB0` | `Run`, menu pauzy, szybki zapis / odczyt (kody 11 / 12 łapie już klasa w haku tłumacza, §3.3 — te dwa haki tylko, gdyby próba pokazała inną drogę) | `coop_flow.cpp` | WP-41a/b | camp |
@@ -1143,20 +1290,39 @@ p)`; podstawienie tłumacza: `SetLiveTranslator(live)` przed wpisaniem obiektu g
 `SetLiveTranslator(nullptr)` po przywróceniu żywego. Punkty fasady z właścicielem nie były jeszcze uruchomione — [N]
 dla pakietów, które je przejmą.
 
-**Potok taktu** (`coop_tick.h`, WP-00 §3; priorytety stałe, moduły ich nie zmieniają):
+**Potok taktu** (`coop_tick.h`, WP-00 §3; priorytety stałe, moduły ich nie zmieniają) — stan po M1. Miejsc na etapy
+`kMaxStages` = **32** (WP-13, WP-INT; zajęte 26). Część priorytetów leży poza stałymi `coop_tick.h` (oznaczone *) —
+do dopisania w nagłówku przez WP-INT:
 | Priorytet | Etap | Pakiet |
 |---|---|---|
 | 100 `kCloseFrame` | zamknięcie ramki T+D, okno ramek, wysłanie `INPUT` | WP-21a |
 | 200 `kGate` (do 299 `kGateLast`) | bramka; test `co stall` | WP-21a; WP-00 ✔ (test) |
-| 300 `kDrawList` | lista rysowania od nowa (`0x004D1D00`) | WP-11b |
-| 350 `kSessionCam` | blok kamery sesji | WP-11c |
-| 400 `kCommands` | faza poleceń (polecenia sesji, potem gracze; kontekst `Command` ustawia `coop_cmd`); przed `coop_cmd` etap `det` (słowo x87, czekanie na wątek drogi) i `hash` (takt próby); do WP-21a tu zamyka się też ramka kolejki lokalnej | WP-10a ✔, WP-10b ✔, WP-32 |
-| 410 | start sesji testowej `coop_hash` (ziarno sesji po `coop_test`) — priorytet spoza stałych `coop_tick.h` | WP-10b ✔ |
-| 500 `kTickEnter` | WIDOK TAKTU, pola ulotne, wspólny `rand()`, słowo x87, flagi zoomu, wątek drogi — od tego priorytetu (także części „przed” 500–599) kontekst `Tick` | WP-10b ✔, WP-11b |
+| 250 | bramka wczytania: takt 0 dopiero po `PostInitialize`, `co load … hold` do `co go`; H0 przy pierwszym przejściu | WP-13 ✔ (`sync`) |
+| 299 „przed” | bariera: hasz przed następną fazą i porównanie z końcem taktu (test) | WP-12 ✔ (`barrier`) |
+| 300 `kDrawList` | nadpisania `MotionSmooth` oddane (strażnik), lista rysowania od nowa (`0x004D1D00`) | WP-11b ✔ (`view`) |
+| 350 `kSessionCam` | blok lokalny na bok, blok kamery sesji do `E` | WP-11c ✔ (`cam`) |
+| 390* | pułapki: rejestry ustawione, okno C (test) | WP-11a ✔ (`trap`) |
+| 395* | stan sporny: `S+0x193 = 1`, prostokąty PC / NPC, sortowanie `RHTitbits` | WP-12b ✔ (`contest`) |
+| 400 `kCommands` | faza poleceń (polecenia sesji, potem gracze; kontekst `Command` ustawia `coop_cmd`); przed `coop_cmd`: `det` (słowo x87, czekanie na wątek drogi, pola ulotne z migawki + skutek klatki), `hash` (takt próby), `sync` (`co save`); do WP-21a tu zamyka się też ramka kolejki lokalnej | WP-10a ✔, WP-10b ✔, WP-11b ✔, WP-13 ✔, WP-32 |
+| 410* | start sesji testowej `coop_hash` (ziarno sesji) | WP-10b ✔ |
+| 450* | linia fazy w pliku sesji (test) | WP-11b ✔ (`view`) |
+| 500 `kTickEnter` | WIDOK TAKTU, wspólny `rand()`, słowo x87, flagi zoomu, wątek drogi — od tego priorytetu (także części „przed” 500–599) kontekst `Tick` | WP-10b ✔ |
+| 505* | trójka kamera / viewport / zoom sesji do `E` | WP-11c ✔ (`cam`) |
+| 599* | pułapki: okno E (test) | WP-11a ✔ |
 | — | `o_EngineTick` (kontekst `Tick`) | — |
-| 600 / 650 / 700 | części „po”: kamera, blokady, pola ulotne; 700 `det` — flagi zoomu z powrotem | WP-11c, WP-32, WP-10b ✔ |
-| 800 / 850 / 900 | hasz taktu (800 `hash`: hasz lekki, linie, zrzuty; `Complete`), bariera, przebieg | WP-10b ✔, WP-12, WP-41 |
-| 990 / 995 | żywy tłumacz z powrotem w parze (`coop_cmd`); słowo x87 żywe z powrotem, gdy było inne (`det`) — spoza stałych `coop_tick.h` | WP-10a ✔, WP-10b ✔ |
+| 1* „po” | pułapki: okno A (test) | WP-11a ✔ |
+| 600 `kCamAfter` | rozkazy kamery kończone w takcie, kamera sesji bierze cele, widok lokalny z powrotem z celami | WP-11c ✔ |
+| 650 | blokady | WP-32 |
+| 690* | `poke` (test) | WP-11b ✔ |
+| 700 | `det`: flagi zoomu z powrotem, migawka pól ulotnych | WP-10b ✔, WP-11b ✔ |
+| 800 | hasz taktu (`hash`: hasz lekki, linie, zrzuty; `Complete`) | WP-10b ✔ |
+| 850 `kBarrier` | bariera: hasz końca taktu (lekki, w trybie `deep` pełny) | WP-12 ✔ |
+| 860* | linia haszu pełnego w pliku sesji (test, `co deepevery`) | WP-12 ✔ |
+| 900 | przebieg | WP-21a, WP-41 |
+| 990* / 995* / 999* | żywy tłumacz z powrotem w parze (`coop_cmd`); słowo x87 żywe z powrotem (`det`); rejestry pułapek zerowane (`trap`) | WP-10a ✔, WP-10b ✔, WP-11a ✔ |
+
+Przebiegi pętli (`AddPass`): 600 `trap`, 610 `view`, 620 `cam`, 630 `hash` (`co deephash`), 640 `barrier`, 650
+`contest`, 660 `sync` (`co load` w poziomie). Puls 300 `kPulseSync` — `co load` z menu głównego.
 
 Etap ma część „przed” (`false` = wstrzymaj takt) i „po” (tylko gdy silnik wykonał takt). **Wstrzymać takt wolno tylko
 etapom ≤ 299** — dalej wpis `[ERROR]` w logu i takt idzie. Wstrzymany takt zwraca `[pGame+0x3550]`. Puls: każde
@@ -1182,40 +1348,45 @@ pliku [K] — ta reguła obowiązuje wszystkie moduły (§9 pkt 10).
 | 1 | Dźwięk zużywa wspólny `rand()`, także z rysowania; `rand()` w kodzie okien (rozmowa `0x0052B801`, drżenie kursora `0x005F1AC3`) | [Z] s6; [K, WP-30b §1.1] | **Zapora RNG**: wspólny generator działa tylko w czterech fazach na wątku gry — polecenia, takt, wczytywanie, `PostInitialize`; kod dźwięku `0x005A6000..0x005B5800` i wszystko poza fazami dostaje generator lokalny; **na czas pętli okna otwartego w fazie** kontekst jest `Live`, więc też lokalny (§3.3). [Z, WP-10b]: w N1 3 946 losowań wspólnych równych w każdej powtórce; lokalnie — kod dźwięku w fazie, rysowanie, menu | 10b ✔, 10a ✔ |
 | 2 | Ziarno startowe z zegara | [K] | ziarno od gospodarza w `SYNC_GO` (`Det::SetSessionSeed`, dziś woła je sesja testowa) | 10b ✔, 22 |
 | 3 | `srand(time)` przy zapisie | [K] | `time` w `0x00414AB8` zwraca bieżący `holdrand` (hak `0x00642A9F`, filtr powrotu `0x00414ABD`): wczytanie przywraca generator z chwili zapisu | 10b ✔ |
-| 4 | Losowania w trakcie wczytywania (m.in. z `0x0047EF70`); w obozie `Initialize` skryptu przed odczytem | [K, audyt; K, WP-30c §7]; [Z, WP-10b] F1: 0 losowań między `srand` wczytania a pierwszym taktem, 76 przy budowie poziomu przed tym `srand` | faza „wczytywanie” wspólna, `holdrand` z CRC pliku na wejściu (`Det::PhaseEnter`) | 13 |
+| 4 | Losowania w trakcie wczytywania (m.in. z `0x0047EF70`); w obozie `Initialize` skryptu przed odczytem | [K, audyt; K, WP-30c §7]; [Z, WP-10b] F1: 0 losowań między `srand` wczytania a pierwszym taktem, 76 przy budowie poziomu przed tym `srand` | faza „wczytywanie” wspólna, `holdrand` z CRC pliku na wejściu (`Det::PhaseEnter`), także dla `Initialize` przed odczytem w każdym nowym `RHGame` (hak `0x004C3740`) [Z, WP-13: F2 166, F1 65, obóz 26 wspólnych losowań, równe w A i B] | 13 ✔ |
 | 5 | **Animacja zoomu zamraża logikę** | [K] §2.12 | WIDOK TAKTU: `[E+0x4790]`, `[E+0x4791]` = 0 na czas `o_EngineTick`, potem przywrócone — w co-op świat nie staje przy zoomie [Z: powtórka z kółkiem co 200 taktów równa] | 10b ✔ |
-| 6 | **Rozkazy kamery kończy rysowanie; symulacja czyta i pisze pola kamery** (`[E+0x4719]`, `[E+0xD8]`, cele kamery i zoomu; prostokąt widoku w `0x004D90B0`, przycięcie celu w `0x005758D0`) | [K] §2.12 | **blok kamery sesji** (§4.2): wspólne wartości w fazach symulacji, rozkaz z `[E+0x45AC]` kończony po takcie (`vtbl[3](0,1)`) i pole zerowane — rysowanie już nic nie kończy; lokalna kamera dostaje tylko cele i dojeżdża sama | 11c |
+| 6 | **Rozkazy kamery kończy rysowanie; symulacja czyta i pisze pola kamery** (`[E+0x4719]`, `[E+0xD8]`, cele kamery i zoomu; prostokąt widoku w `0x004D90B0`, przycięcie celu w `0x005758D0`) | [K] §2.12 | **blok kamery sesji** (§4.2): wspólne wartości w fazach symulacji, rozkaz z `[E+0x45AC]` kończony po takcie (`vtbl[3](0,1)`) i pole zerowane — rysowanie już nic nie kończy; lokalna kamera dostaje tylko cele i dojeżdża sama. [Z, WP-11c]: N4 bez kamery sesji przy dwóch widokach lokalnych — rozjazd w takcie 130, z nią równe; A1.2 (h) ×10 | 11c ✔ |
 | 7 | **Kolejność dróg według prostokąta widoku** | [K] §2.11; [Z, WP-10b] prostokąt gry ważny w każdym kroku N1 | hak `0x005532A0` podaje prostokąt z `+0x10 = 0`: wszystkie zlecenia klasy 3, kolejność zgłoszeń | 10b ✔ |
 | 8 | Wątek drogi: wynik zależy od szybkości procesora; start wątku — po wczytaniu **i w takcie** (`0x004D28E0`) — zleca zadanie poza hakiem | [K] §2.11; [Z, WP-10b] czekanie potrzebne ~10 razy na 3 000 taktów, ≤ 0,15 ms | hak `0x005532A0`: czekaj przed oryginałem (stan ≠ 2, 4) i po nim; hak `0x005546E0`: czekaj po każdym starcie wątku; to samo czekanie na wejściu fazy poleceń (limit 5 s + log) | 10b ✔ |
-| 9 | Najechanie liczone w rysowaniu zapisuje pola elementu (`[el+0x92]`, `+0xA0`, `+0xA4`) | [K]: czytają je tylko funkcje rysujące, kliknięcia nie; `+0xA0` / `+0xA4` są w pliku zapisu (`0x00462330`), `+0x92` nie [K, WP-30b §3.4]; związek z rozjazdem cam [N] | pola ulotne: migawka po takcie, przywrócenie przed fazą poleceń, poza haszem lekkim i w masce haszu pełnego; najechania w poleceniu nie ma | 11b, 12 |
+| 9 | Najechanie liczone w rysowaniu zapisuje pola elementu (`[el+0x92]`, `+0xA0`, `+0xA4`) | [K]: czytają je tylko funkcje rysujące, kliknięcia nie; `+0xA0` / `+0xA4` są w pliku zapisu (`0x00462330`), `+0x92` nie [K, WP-30b §3.4]; związek z rozjazdem cam [N] | pola ulotne: migawka po takcie (700), przywrócenie przed fazą poleceń (400), poza haszem lekkim i w masce haszu pełnego; najechania w poleceniu nie ma; pierwsza faza poziomu bierze je „jak zastane” — po wczytaniu migawka `Det::VolatileSnapshot` (WP-13) | 11b ✔, 12 ✔ |
 | 10 | Strefa `[E+0xC8]` i reszta zbioru F zmieniane w rysowaniu i przy wczytaniu | [K] §3.2 | F na gracza; kopia robocza między taktami; po wczytaniu wartości kanoniczne | 31a |
-| 11 | Testy trafienia po liście rysowania `E+0x48FC` | [K]: lista nie zależy od kamery, ale powstaje tylko w rysowaniu (`0x004D1D00`) — z pozycji pośrednich, czasem sprzed ostatniego taktu; usunięty element w niej zostaje. [N] czy slot `+0x18` czyta stan z rysowania (WP-11a). Scalanie `E+0x4998` z `E+0x49D8` nie zależy od adresów: przy równej głębi porządek po id `[el+0xC]`, głębię pisze symulacja [K, WP-30b §6]; [N] wartości NaN | `0x004D1D00(E)` na początku fazy poleceń, po przywróceniu prawdziwych pozycji; plan B §4.4 | 11a, 11b |
+| 11 | Testy trafienia po liście rysowania `E+0x48FC` | [K]: lista nie zależy od kamery, ale powstaje tylko w rysowaniu (`0x004D1D00`) — z pozycji pośrednich, czasem sprzed ostatniego taktu; usunięty element w niej zostaje. Slot `+0x18` czyta stan taktu, nie rysowania gry [Z, WP-11a]. Scalanie `E+0x4998` z `E+0x49D8` nie zależy od adresów: przy równej głębi porządek po id `[el+0xC]`, głębię pisze symulacja [K, WP-30b §6]; [N] wartości NaN | `0x004D1D00(E)` na początku fazy poleceń (etap 300), po oddaniu nadpisań `MotionSmooth`, i po pętli okna w fazie; plan B §4.4. [Z, WP-11a / WP-11b]: slot `+0x18` czyta punkt zaczepienia i animację sprite'a — rysowanie gry ich nie pisze (§2.18); lista z ostatniej klatki różniła się od zbudowanej od nowa tylko w takcie 0 po wczytaniu (pusta) | 11a ✔, 11b ✔ |
 | 12 | Zanik podświetlenia `+0x480..+0x48C` (krokowany przy każdym narysowaniu postaci) | [Z]; WP-01b: nagranie ↔ powtórka w drugim lustrze różnią się w 14–40 taktach (klawisz bohatera przy odsuniętej kamerze — postać pojawia się na ekranie w innym takcie) | **hasz lekki bez `+0x480 / +0x488 / +0x48A / +0x48C`**, maska haszu pełnego; dla plików sondy `coop_compare.py --cosmetic-ok` (zrzut co takt) | 10b ✔, 12 |
-| 13 | Flagi ruchu `+0x70/+0x71` zerowane w rysowaniu; rysowanie sortuje listę `E+0x49D8` według głębi | [K] | w haszu / w zrzutach różnic (kolejność `E+0x49D8`, `[S+0x1C4]`); `Tick` chodzi po `E+0x48D8` sortowanej po id | 11a |
+| 13 | Flagi ruchu `+0x70/+0x71` (oczekujący ruch / droga) — stawia je logika, wykonuje i kasuje w takcie `0x00464230` (**wykonanie ruchu, nie rysowanie** — poprawka wersji 2.4), a **rysowanie zeruje je człowiekowi z `[el+0x12] = 0`** w każdej klatce (`0x004917E9`, `0x00486AE9`); rysowanie sortuje listę `E+0x49D8` według głębi | [K + Z, WP-11a §5.1, WP-11b §2.3]; głębię `[S+0x1C4]` pisze tylko symulacja; w N1 / N3 nikt flag nie stawia | migawka po takcie (700) i przywrócenie przed fazą poleceń (400) **+ skutek jednej klatki** (elementom listy rysowania z metodą `0x00491570` / `0x00486A80` i `[el+0x12] = 0` flagi = 0) — samo przywrócenie zmieniłoby grę wobec jednoosobowej; test celowany: bez poprawki rozjazd w takcie 101, z nią równo; `Tick` chodzi po `E+0x48D8` sortowanej po id | 11a ✔, 11b ✔ |
 | 14 | Logika czyta listę zaznaczonych | [K] | w takcie lista = suma w kolejności: numer gracza, potem kolejność zaznaczania; na końcu „niczyje” | 31a |
 | 15 | Logika wysyła zdarzenia przez tłumacza — także o konkretnym bohaterze i także w fazie poleceń (np. 18(0) z uchwytu zaznaczenia z zastąpieniem, `0x004DC331`) | [K] §2.13; [K, WP-30c §2] | trasowanie w haku `0x005460C0` (§3.2): właściciel bohatera / wszyscy / świat; w poleceniu gracza p „światem” jest tłumacz p, a zdarzenie z argumentem 0 z uchwytu jego zdarzenia zostaje w widoku p; pola F neutralne w takcie | 10a ✔, 31a |
-| 16 | Pozostałe odczyty kamery, viewportu, zoomu, tłumacza w takcie | [K] znane miejsca: §2.12, §2.13; [N] przez metody wirtualne | **pułapki sprzętowe** (§4.3): lista odczytów pusta poza zneutralizowanymi | 11a |
+| 16 | Pozostałe odczyty kamery, viewportu, zoomu, tłumacza w takcie | [K] znane miejsca: §2.12, §2.13; [N] przez metody wirtualne | **pułapki sprzętowe** (§4.3): lista odczytów pusta poza zneutralizowanymi — **A1.6 ✔** (WP-11c na N1 / N3 / N4, G0 także na N2: 0 nowych miejsc w oknie E) | 11a ✔, 11c ✔ |
 | 17 | Słowo sterujące x87 | [K] `0x027F` z kodu (§2.8); [Z] `fsqrt` i `pow` zależą od precyzji; [Z, WP-10b] w działającej grze z `Renderer=1` zawsze `0x027F` (`forced=0`); `Renderer=0` [N] | `0x027F` wymuszane na wejściu każdej fazy symulacji (polecenia, takt, wczytywanie, `PostInitialize`, po pętli okna w fazie); uzgodnienie wymaga `Renderer=1` | 10b ✔ |
 | 18 | Instrukcje przestępne x87 na różnych procesorach; na procesorze hybrydowym także między rdzeniami P i E | [Z] PC użytkownika (i9-9900K) policzony; partner [N] | G1a (tabela — czeka na plik partnera), G1 (powtórka); plan B §4.6; przy różnicy między rodzajami rdzeni — wątek gry przypięty do jednego rodzaju | 03, 14, 15 |
-| 19 | Kolejność według wskaźników, niezainicjowana pamięć | [N]; s4 [Z] | długie testy z różnymi kamerami; G1 | 11a, 33 |
-| 20 | **Logika czeka na dźwięk: koniec kwestii mówionej z właścicielem** (np. „Hm?” strażnika) zgłasza logice aktualizacja dźwięku w czasie rzeczywistym — `0x005A97A5` → `właściciel->vtbl[0x9C]`, u żołnierza `0x0048ED90`: stan AI `+0xC9C` z powrotem `0x79` (§2.9). **Wpis z wersji 2.2 („logika na dźwięk nie czeka”) był błędny** — WP-30b sprawdzało wyniki funkcji dźwięku, nie wywołania zwrotne z aktualizacji | [K + Z, WP-10b §2, §5 pkt 1]: rozjazd w takcie 739 przy takcie 5 ms; dżingiel `0x005A88E0`, kopia kamery w menedżerze dźwięku, opcja `[snd+0x20B]` do logiki nie wracają, innych wywołań zwrotnych nie ma [K]; słuch NPC — poz. 33 | **hak `0x005A8B70`**: w co-op kwestia kończy się dla logiki od razu, jak w grze z wyłączonym dźwiękiem (`0x005A8CE9`); gracz słyszy ją w całości; `co voice game` = oryginał. A1.1 przy 5 ms i obciążeniu ✔; A1.2 (f) i A1.4 potwierdzają. Alternatywa (§12 domyślne 18): koniec kwestii w symulacji po liczbie taktów z długości w banku dźwięku (`0x005A93E0`) | 10b ✔, 11a, 12 |
-| 21 | Ustawienia moda i gry | §4.5 | uzgodnienie + testy niezależności | 11a, 21c |
+| 19 | Kolejność według wskaźników, niezainicjowana pamięć | [N]; s4 [Z]; [Z, WP-12 §4 pkt 4, WP-12b §2.4]: w strumieniu `Serialize` są surowe wskaźniki (`+0x4788` / `+0x478C`, struktura `0x0048B939`, człowiek `+0x1D8`, elementy sekwencji, `+0x6BC` bloku NPC `0x0048B8E8`, trzy wskaźniki `0x00586B44`) i bajty niezainicjowane (u16 `+0x4EA` `0x0048B93E`, rekord SI `+0x10` `0x0040F4F7` — bajty stosu, zlecenie drogi `+0x02` `0x0055B08E`) — symulacji nie zmieniały (hasz lekki, losowania równe) | wycięte z haszu pełnego; tłumaczenie wskaźnik → id przy resync [N] — WP-42; długie testy z różnymi kamerami; G1 | 11a ✔, 12b ✔, 33, 42 |
+| 20 | **Logika czeka na dźwięk: koniec kwestii mówionej z właścicielem** (np. „Hm?” strażnika) zgłasza logice aktualizacja dźwięku w czasie rzeczywistym — `0x005A97A5` → `właściciel->vtbl[0x9C]`, u żołnierza `0x0048ED90`: stan AI `+0xC9C` z powrotem `0x79` (§2.9). **Wpis z wersji 2.2 („logika na dźwięk nie czeka”) był błędny** — WP-30b sprawdzało wyniki funkcji dźwięku, nie wywołania zwrotne z aktualizacji | [K + Z, WP-10b §2, §5 pkt 1]: rozjazd w takcie 739 przy takcie 5 ms; dżingiel `0x005A88E0`, kopia kamery w menedżerze dźwięku, opcja `[snd+0x20B]` do logiki nie wracają, innych wywołań zwrotnych nie ma [K]; słuch NPC — poz. 33 | **hak `0x005A8B70`**: w co-op kwestia kończy się dla logiki od razu, jak w grze z wyłączonym dźwiękiem (`0x005A8CE9`); gracz słyszy ją w całości; `co voice game` = oryginał. A1.1 przy 5 ms i obciążeniu ✔; A1.2 (f) ✔ i A1.4 ✔ (WP-12, G0: bez haka powrót SI różni się o 104–141 taktów między 40 i 5 ms, z hakiem o 0). Alternatywa (§12 domyślne 18): koniec kwestii w symulacji po liczbie taktów z długości w banku dźwięku (`0x005A93E0`) | 10b ✔, 11a ✔, 12 ✔ |
+| 21 | Ustawienia moda i gry | §4.5; [Z] A1.2 (c), (d), (h) — rozdzielczość, HD, klatki pośrednie, VSync, „lupa” — bez rozjazdu (WP-11a–11c, G0) | uzgodnienie + testy niezależności; wyjątek: pas `FullHeightView` × `UIScale` (poz. 38) | 11a ✔, 21c |
 | 22 | Różne pliki gry, inny język | — | uzgodnienie (§4.7) | 21c |
 | 23 | Okna: pętla okna otwartego w fazie symulacji (klawisze przez tłumacz, rysowanie z krokiem kamery, `rand()`); okna z wyborem | [K, WP-30b §1]: rozmowa, tekst, „Debrief” bez wyniku; okno komunikatu = potwierdzenia: „tak” → kat. 0 kod 41 / 42 / 44, „nie” bez śladu, pytanie otwiera rysowanie u każdego; okno z przycisku HUD — tylko u klikającego [K, WP-30c]; pytanie, menu pauzy, mapa kampanii, podsumowanie — z wejścia albo `Run`; [Z, WP-10a] okno z danych poziomu otwarte w takcie: pętla w `Live`, takt idzie dalej po zamknięciu | `OnDialog` w każdej fazie: kontekst żywy na czas pętli (§3.3); pytanie okna z `Tick` tylko u gospodarza, „nie” = `CONFIRM_CLOSE` (§5.5); okna z HUD i mapa — tylko gospodarz; siatka: resync | 10a ✔, 41b, 40, 42 |
-| 24 | Interfejs woła symulację z pominięciem zdarzeń (portrety, panele, obóz) | [K, WP-30b §4]: drogi z §2.16 i §2.14; obóz [K, WP-30c §2–§5]: pięć przycisków (ikona → skrypt, V, mapa ×2, przewijanie — lokalne), reszta HUD idzie przez tłumacza | `HUD_HERO_STATE`, `HUD_PANEL_ACTION` (misja), `CAMP_ACTION(SEND)` (obóz, każdy gracz), V / mapa — gospodarz poza ramką + SYNC, zapis „Sherwood” = `SAVE_POINT` gospodarza; **bariera zapisu** na haszu pełnym łapie resztę — każde naruszenie = nowy rodzaj polecenia albo blokada | 12, 32, 41a, 61 |
+| 24 | Interfejs woła symulację z pominięciem zdarzeń (portrety, panele, obóz) | [K, WP-30b §4]: drogi z §2.16 i §2.14; obóz [K, WP-30c §2–§5]: pięć przycisków (ikona → skrypt, V, mapa ×2, przewijanie — lokalne), reszta HUD idzie przez tłumacza | `HUD_HERO_STATE`, `HUD_PANEL_ACTION` (misja), `CAMP_ACTION(SEND)` (obóz, każdy gracz), V / mapa — gospodarz poza ramką + SYNC, zapis „Sherwood” = `SAVE_POINT` gospodarza; **bariera zapisu** na haszu pełnym łapie resztę — każde naruszenie = nowy rodzaj polecenia albo blokada. [Z, WP-12, G0]: A1.3 — 3 042 sprawdzenia z interfejsem, jedyne naruszenie = próba kontrolna przycisku portretu `panel+0x5FC` | 12 ✔, 32, 41a, 61 |
 | 25 | Polecenia testowe harnessu zmieniają grę lokalnie | [K] | w testach co-op tylko przez `co …` | §9 |
 | 26 | Zegar w logice | [Z] zero odczytów | tryb przyspieszony to potwierdza | — |
-| 27 | Symulacja poza `Tick`: uchwyty poleceń wykonują rozkazy i krok sekwencji; `PostInitialize` z `Run` po rysowaniu | [K] §2.1, §2.13 | faza poleceń jest fazą symulacji (zapora RNG, słowo x87, blok kamery sesji); hak `0x00404570` — kontekst jak wczytywanie, przed taktem 0, H0 po nim | 10a, 10b, 13 |
-| 28 | Zapis gry zmienia stan: usuwa zakończone sekwencje (`0x0058A430`), resetuje tłumacz z `E+0x68`, przerywa zoom; liczy strefę pod lokalnym wskaźnikiem `E+0xC4..0xCC`, zeruje `[E+0x48D0]`, czyści `E+0x4AB0` | [K] §2.2; lista sekwencji jest zapisywana **bez filtra „zakończona”** [K, WP-30b §3.2] | zapis jako polecenie sesji `SAVE_POINT` w tym samym takcie u wszystkich (wolno go wykonać po `o_EngineTick`, byle tak samo wszędzie); przed haszem pełnym zawsze `0x0058A430`; skutki gałęzi zapisu po haszu cofane (§4.3) | 12, 13, 41a |
+| 27 | Symulacja poza `Tick`: uchwyty poleceń wykonują rozkazy i krok sekwencji; `PostInitialize` z `Run` po rysowaniu | [K] §2.1, §2.13 | faza poleceń jest fazą symulacji (zapora RNG, słowo x87, blok kamery sesji); hak `0x00404570` — kontekst `PostInit`, przed taktem 0 (bramka 250), H0 po nim [Z, WP-13: N2 z odprawą w `PostInitialize`, A1.2 (i) ✔] | 10a ✔, 10b ✔, 13 ✔ |
+| 28 | Zapis gry zmienia stan: usuwa zakończone sekwencje (`0x0058A430`), resetuje tłumacz z `E+0x68`, przerywa zoom; liczy strefę pod lokalnym wskaźnikiem `E+0xC4..0xCC`, zeruje `[E+0x48D0]`, czyści `E+0x4AB0` | [K] §2.2; lista sekwencji jest zapisywana **bez filtra „zakończona”** [K, WP-30b §3.2] | zapis jako polecenie sesji `SAVE_POINT` w tym samym takcie u wszystkich (wolno go wykonać po `o_EngineTick`, byle tak samo wszędzie) — WP-13 ✔: zapis wprost, bez bramki `0x004C7C90` (czyta LOKALNY stan animacji zoomu), licznik `[0x006C0BCC]` przywracany; A1.5 (a) ✔ — `SAVE_POINT` przy czekającym wyniku drogi, hasz pełny równy wzorcowi w każdym takcie; przed haszem pełnym zawsze `0x0058A430`; skutki gałęzi zapisu po haszu cofane (§4.3) | 12 ✔, 13 ✔, 41a |
 | 29 | Słuchacz RHGame wysyła zdarzenia do silnika (kod 8 z uchwytów kodów 1 i 3 / 4) | [K] §2.6 | RHGame wykonywany dla poleceń każdego gracza na każdej maszynie | 10a, 31b |
 | 30 | Blok `Tick` `0x004C7633` czyta `[tr+0x1F]` i pisze F oraz tłumacz | [K] §2.13; [Z, WP-10a] wykrycie i odtworzenie dla gracza działają (`co tickblock replay`); przypadek wygranej walki [N] | w takcie nieaktywny (tłumacz świata); do WP-31a pominięty, od WP-31a odtwarzany dla gracza razem z jego F (§3.2) | 10a ✔, 31a |
 | 31 | Mod przelicza wskaźnik i ślad gestu lokalnym stanem „lupy” i pisze tłumacz przez `[0x6C0C4C]` / `E+0x68` | [K] §2.10 | w kontekście polecenia przeliczenia wyłączone, pozycje w pikselach klatki; mod bierze żywy tłumacz z fasady (gałąź HD [N]) | 00 ✔, 10a ✔ |
 | 32 | Akcje „cała drużyna” (kat. 2 kody 1, 3, 4, 10 z argumentem 0) chodzą po wektorze drużyny, nie po zaznaczeniu | [K] §2.6 | przy wykonaniu rozwijane na bohaterów trzymanych przez gracza, który je wydał | 32 |
-| 33 | **Słuch strażników zależy od dźwięku**: szum otoczenia `0x0048A830` (krok NPC w takcie) liczony ze źródeł dźwięku, które rejestruje i włącza rysowanie (tylko przy włączonym dźwięku), a wyłącza aktualizacja FMOD w czasie rzeczywistym | [K, WP-30b §5.2] §2.9; [N] jak często zmienia decyzję AI; kandydat na rozjazd `s5 cam` sondy (kamera zmienia, co narysowano) | hak `0x0048A830` w procesie co-op liczy szum deterministycznie — WP-10b ✔ wybrał wariant „stała” (żadne źródło się nie liczy, szum tylko wygasa; własne źródła poziomu [N]; §2.9, §12 domyślne 14); `co noise game` = oryginał; pomiar A1.4 (dźwięk wł. / wył., kamera blisko / daleko) i `s5 cam` przed i po haku (WP-11a) | 10b ✔, 11a, 12 |
-| 34 | **Profil wpływa na symulację**: trudność `[profil+0x1C]`, `+0x53` (znaczniki 5–7 i ich losowania) — zapis tego nie niesie; `+0x51` nie (żaden skrypt nie woła #184) | [K, WP-30b §5.1; K, WP-30c §9] §2.17 | `SYNC_GO` niesie pola gospodarza, klient wstawia je do profilu w pamięci na czas sesji; zmiana opcji w sesji — blokada u klienta, SYNC u gospodarza | 13, 22, 41a, 41b |
+| 33 | **Słuch strażników zależy od dźwięku**: szum otoczenia `0x0048A830` (krok NPC w takcie) liczony ze źródeł dźwięku, które rejestruje i włącza rysowanie (tylko przy włączonym dźwięku), a wyłącza aktualizacja FMOD w czasie rzeczywistym | [K, WP-30b §5.2] §2.9. **W danych tej gry nieczynna** [Z + K, G0 §3]: każde źródło ma zasięg 0, szum ze źródeł zawsze 0 (733 658 obliczeń na 10 poziomach); `s5 cam` sondy to nie ten kanał (WP-11a: N1 z oryginalnym szumem i kamerą w rogu równe nagraniu; przyczyna 2026-11-19 — najpewniej zapora RNG albo tłumacz świata / blok widoku, [N]) | hak `0x0048A830` — wariant „stała” (WP-10b ✔), równoważny oryginałowi; zostaje jako zabezpieczenie (§12 do potwierdzenia pkt 7); `co noise game` = oryginał; A1.4 ✔ | 10b ✔, 11a ✔, 12 ✔, G0 ✔ |
+| 34 | **Profil wpływa na symulację**: trudność `[profil+0x1C]`, `+0x53` (znaczniki 5–7 i ich losowania) — zapis tego nie niesie; `+0x51` nie (żaden skrypt nie woła #184) | [K, WP-30b §5.1; K, WP-30c §9] §2.17 | `SYNC_GO` niesie pola gospodarza `+0x1C`, `+0x53`, klient wstawia je do profilu w pamięci na czas sesji (`Sync::InsertProfile`, WP-13 ✔; bez nich rozjazd od taktu 1186); `+0x51` poza haszem pełnym (WP-12) — wypada; zmiana opcji w sesji — blokada u klienta, SYNC u gospodarza | 13 ✔, 22, 41a, 41b |
+| 36 | **Stan sporny: rysowanie pisze, polecenie czyta** — sprite `S+0x193` (test trafienia co do piksela `0x005B9E30` bierze ostatnio narysowany obraz), prostokąt `S+0x1A0..0x1B0` (ramka zaznaczania), kolejność `RHTitbits` (losowania rodzajów 5 / 6 po indeksie) | [K + Z, WP-12 §4, WP-12b §2] §2.18; wcześniej nieznany — A1.2 go nie złapało, widział go dopiero hasz pełny | przed każdą fazą poleceń i po pętli okna w fazie (etap 395, `coop_contest`): `S+0x193 = 1`, prostokąty PC / NPC z `0x005B9CE0`, `0x005C72A0` jak przez klatkę; pola czytane tylko przez rysowanie — LOKALNE, poza haszem. Migawka po takcie odrzucona (zmieniała ramkę zaznaczania N1 w takcie 1085). Test celowany: bez poprawki klik `n1s` w takcie 136 nie trafia; hasz pełny równy między procesami przy 40 / 5 ms, w HD i z klatkami pośrednimi. Kolejność `RHTitbits` bez rozjazdu w nagraniach (brak rodzajów 5 / 6) [N] | 12 ✔, 12b ✔ |
+| 37 | `MotionSmooth` moda nadpisuje pozycje i punkt zaczepienia sprite'a (`0x0055F290`) na czas klatki | [Z, WP-11a §5.3] | strażnik (etap 300): nadpisania nieoddane przez klatkę są oddawane przed fazą poleceń (`MotionSmooth::CoopRestorePending`, WP-INT tylko w budowie ON); test celowany „klatka przerwana”: bez strażnika rozjazd w takcie 2 | 11b ✔ |
+| 38 | Kamera sesji zależna od lokalnej konfiguracji: odczyt pliku przycina kamerę widokiem lokalnym (§2.2); przycięcia `widescreen_patch` w takcie czytają pas `FullHeightView` × `UIScale` (§2.18) | [K + Z, WP-11c §7 pkt 5, WP-12b §7, WP-13 §2.3] | kamera sesji z bajtów pliku, kanonicznie 1280 × 720, zoom 1, bez pasa (WP-13 ✔; N3 w HD równe). **Otwarte**: pas w przycięciach w takcie przy dolnej krawędzi mapy — pas kanoniczny (80) w kontekstach `≠ Live` (WP-INT w `widescreen_patch.cpp`) albo warunek w `HELLO` (§10 R21) | 11c ✔, 13 ✔, 21c |
+| 39 | Pierwsza klatka tła okna otwartego w fazie rysowana przed `OnDialog` — krok kamery na bloku sesji, `rand()` rysowania z generatora wspólnego, ewentualne zdarzenie zoomu przez tłumacz świata | [Z + K, WP-11c §7 pkt 4] §2.18; dziś deterministyczne (N4 w 1280 i HD równe) | punkt fasady „tło okna w fazie” (WP-INT: `timing.cpp` `Hook_RenderFrame` albo `ui_scale.cpp` `Begin/EndBackdropRender`) z wywołaniem zwrotnym dla `cam`, `view`, `det` (§10 R22) | WP-INT, 31b |
+| 40 | H0 zależy od drogi wczytania: `S+0x184` (bieżąca klatka animacji sprite'a) różna „w miejscu” i „z nowym `RHGame`” | [Z, WP-13 §4.3] | `Hash::DeepLoad` maskuje `S+0x184` tylko w H0 (takt 0 ustawia ją od nowa przed odczytem); SYNC porównuje `core` + kamerę (G0 ✔) | 13 ✔, G0 ✔ |
 | 35 | Konsola deweloperska (kat. 0 kody 36 / 37): polecenia zmieniają symulację wprost, natywna #23 | [K, WP-30b §2.2]; żaden skrypt nie woła #23 [K, WP-30c §9] | kody 36, 37 — BLOKADA; oszustwa tylko przez `co cheat` | 10a ✔ |
 
-### 4.2 Kamera sesji (WP-11c)
+### 4.2 Kamera sesji (WP-11c ✔)
 WP-30a Q13 rozstrzygnęło pytanie z wersji 2: krok kamery z rysowania **zmienia** pola, które takt czyta
 (`[E+0xD8]`, `[E+0x4719]` → `0x005C7AC0`; `[E+0x45AC]` → wykonawca rozkazów), a symulacja sama czyta kamerę,
 viewport i zoom (`0x004D90B0`, `0x005758D0`) i pisze cele. Sam hak `0x004CDFC0` niczego by tu nie załatwił —
@@ -1223,8 +1394,10 @@ zamiast niego sesja ma **własną, wirtualną kamerę**:
 
 - **Blok kamery sesji** (wartości wspólne, zmienia je wyłącznie symulacja): `E+0xD8` (śledzony element), `+0x4719`
   (flaga śledzenia), `+0x45AC` (czekający rozkaz), cele `+0x4748`, `+0x4750`, `+0x4758`, `+0x4764`, `+0x45B0`,
-  `+0x45B4`; do tego pozycja kamery sesji oraz stały viewport i zoom sesji (kanoniczne — te same na każdej
-  maszynie).
+  `+0x45B4`, a obok to, co w takcie piszą śledzenie i rozkazy: `+0x476C`, `+0x477C`, `+0x48D0`; do tego pozycja
+  kamery sesji oraz stały viewport i zoom sesji — **kanonicznie 1280 × 720 przy zoomie 1,0** (widok świata obu
+  konfiguracji laboratorium), te same na każdej maszynie. Poza blokiem (lokalne): animacja zoomu (`+0x4768`,
+  `+0x4790/1`, `+0x48C0`), przewijanie (`+0x4774`, `+0x48B8`), kopia kamery `+0x4740`.
 - **Na wejściu taktu, wczytywania i `PostInitialize`** blok i kanoniczna trójka kamera / viewport / zoom są
   wstawiane do `E`; `0x004D90B0` (prostokąt widoku, środkowanie) i `0x005758D0` (przycięcie celu, w skrajnym
   przypadku zoom 1,0) liczą wtedy wszędzie to samo. **W poleceniu gracza p** stoi blok widoku z polecenia (§3.3)
@@ -1242,6 +1415,22 @@ zamiast niego sesja ma **własną, wirtualną kamerę**:
 - **Pętla okna w środku fazy** (§3.3) rysuje tło z krokiem kamery `0x004CDFC0`: na jej czas blok kamery sesji jest
   odkładany i wstawiana jest kamera lokalna (wywołanie zwrotne `OnDialog` z `coop_cmd`), inaczej krok kamery
   skończyłby rozkaz z `[E+0x45AC]` po tylu klatkach, ile trwało okno [K, WP-30b §1.5].
+- **Jak zbudowane** [Z, WP-11c §2]: etap 350 (blok lokalny na bok, sesyjny do `E`; trójka zostaje żywa — każde
+  polecenie wstawia własną), 505 (trójka sesji na `o_EngineTick`), 600 `kCamAfter` (rozkaz kończony: pole zerowane,
+  potem `vtbl[3](0, 1)`, łańcuch do 8; kamera sesji bierze cele od razu; reguła kroku kamery „śledzony NPC leży →
+  śledzenie wyłączone” raz na takt; widok lokalny dostaje cele przeliczone `0x005758D0` / `0x004D90B0` na lokalny
+  viewport i zoom). Skok (typ 7, #20) przechodzi do widoku lokalnego przez środek widoku sesji — przy krawędzi mapy
+  traci punkt surowy (ruch niesie `+0x4750`, bez straty).
+- **Wczytanie** [Z, WP-11c §2.3, WP-13 §2.3]: kamera sesji z **bajtów pliku** (`E+0x4738..0x475F` łapane hakiem
+  `0x005F52B0` przez `Hash::SetRawWatch`), obcięta kanonicznie jak w grze do 1280 × 720 przy zoomie 1, bez pasa
+  interfejsu — ta sama na każdej maszynie (N3 w HD równe). Kamera lokalna w miejscu wraca tam, gdzie gracz ją miał;
+  **zoom i „lupa” po wczytaniu jeszcze nie wracają** (WP-22).
+- **Skutek dla gracza** [Z, WP-11c §4.3]: przerywnik ze skryptową kamerą biegnie w co-op inaczej niż w grze
+  jednoosobowej (rozkazy kamery kończą się w takcie wydania), ale tak samo u każdego (§12 domyślne 5).
+- **Otwarte**: pas `FullHeightView` × `UIScale` w przycięciach w takcie (§4.1 poz. 38, §10 R21); pierwsza klatka tła
+  okna przed `OnDialog` (poz. 39, R22); natywna #148 (słuchacz dźwięku) czyta w takcie kamerę sesji — dotyczy tylko
+  dźwięku lokalnego [N]; rozkaz kamery wykonany w poleceniu (skok przesuwa kamerę żywą, `coop_cmd` decyduje
+  „zostaje / wraca”) — WP-31b [N]; przelot kamery w `PostInitialize` na starcie misji [N] — WP-22.
 - Wersja pełna (krok kamery sesji raz na takt, przerywniki czekają na przelot) — tylko jeśli tempo przerywników
   okaże się ważne.
 
@@ -1253,37 +1442,63 @@ zamiast niego sesja ma **własną, wirtualną kamerę**:
   (etap 800; tabela blokad dojdzie z WP-32). **Nie widzi stanu AI żołnierzy** (baza wirtualna `+0xA44..`, stan
   `+0xC9C`) ani obiektów z listy AI `[0x006C06D4]` [Z, WP-10b §6]: rozjazd AI wychodzi w nim dopiero przez ruch albo
   `rand` (w serii 5 ms po 242 taktach). Drugim, czulszym wskaźnikiem jest plik losowań sesji (`_rand.txt`: takt,
-  faza, miejsce, wartość); hasz pełny (WP-12) obejmie AI przez `Serialize`.
-- **Hasz pełny**: przejście `RHEngine::Serialize` w trybie zapisu z hakiem na `0x005F52B0`, który liczy zamiast pisać.
-  **Maska** [K, WP-30b §3.6]:
+  faza, miejsce, wartość); hasz pełny (WP-12 ✔) obejmuje AI przez `Serialize`.
+- **Hasz pełny** (WP-12 ✔, WP-12b ✔): przejście `RHEngine::Serialize 0x004C4570` w trybie zapisu własnym archiwum
+  (0x60 B jak obiekt gry, `FILE*` CRT gry na pusty plik w lustrze) z **hakiem stałym** na `0x005F52B0`, który dla tego
+  archiwum liczy zamiast pisać, a każde inne przepuszcza; podserializator rozpoznawany po adresie powrotu względem ESP
+  wejścia. Kontekst `Live` na czas wywołania (0 losowań wspólnego generatora). Koszt [Z]: N1 ~105 tys. bloków, ~10 ms,
+  N3 ~225 tys., ~21 ms — co takt tylko w teście; w sesji H0, resync, co N taktów. **Trzy wartości**: `total` (wszystko
+  poza maską), **`core`** (bez stanu spornego: sprite'y `S+0x193`, `S+0x1A0..0x1B0`, segment `RHTitbits` — rekordy
+  sumowane bez kolejności) i kamera sesji (`Cam::Session()`). Po WP-12b `total` i `core` są równe między dwoma
+  procesami w każdym takcie N1–N4 przy 40 ms, 5 ms, w HD i z klatkami pośrednimi [Z, G0]; wyjątek: przy natywnej
+  animacji zoomu (1280) `total` różni się przez 6 taktów po każdym kroku kółka (G0 §6 pkt 1). **Między maszynami
+  porównuje się `core` (+ kamerę) — H0 przy SYNC, resync, długie testy; `total` tylko do diagnozy** (G0).
+  **H0** = `Hash::DeepLoad()` — ten sam hasz z wyciętym `S+0x184` sprite'ów (§3.5 krok 6).
+  **Maska** [K, WP-30b §3.6; rozszerzona i zmierzona w WP-12 §2.1, WP-12b §2.3–§2.4]:
   1. pomijane: kamera `E+0x4738`, zoom `+0x475C`, `+0x4760`, **cały blok `+0x4780..0x48BF`** (0x140 B jednym
      wywołaniem, z surowymi wskaźnikami `+0x4788` / `+0x478C`), `RHMinimap` (`0x00549650`), menedżer dźwięku
-     (`0x005A9C50`), `RHGame +0x3558 / +0x3559`, `RHGroundMark` (`0x0051C380` — do pomiaru w WP-12, czy usuwanie
-     zależy od klatek), w elementach `+0xA0`, `+0xA4`, `+0x70`, `+0x71` i zanik `+0x480..+0x48C`;
+     (`0x005A9C50`), `RHGame +0x3558 / +0x3559`, `RHGroundMark` (`0x0051C380` — usuwanie zależy od klatek, zmierzone
+     w WP-12), w elementach `+0xA0`, `+0xA4`, `+0x70`, `+0x71` i zanik `+0x480..+0x48C`;
   2. z bloku kamery sesji (§4.2): `+0x4748`, `+0x4750`, `+0x4758`, `+0x4764`, `+0x45B0`, `+0x45B4`, `+0x4719`, `+0xD8`,
      `[E+0x45AC]` — z niego liczone są też znaczniki typu 8 w `E+0x4668`;
   3. z wartości kanonicznych F (albo pomijane): `+0xD4`, `+0x471C`, `+0x4720`, obiekt `[E+0x4724]`, `+0x4D85`,
      `+0x4D88..0x4D97`;
-  4. zawsze z tłumaczem świata w `E+0x68` (sześć bajtów tłumacza wchodzi do strumienia) i po wywołaniu `0x0058A430`
-     na każdej maszynie (lista sekwencji jest zapisywana bez filtra „zakończona”).
+  4. zawsze z tłumaczem świata w `E+0x68` (sześć bajtów tłumacza wchodzi do strumienia; hasz używa kopii obiektu
+     świata z pustymi listami, bo `Reset` na końcu jego `Serialize` je czyści) i po wywołaniu `0x0058A430` na każdej
+     maszynie (lista sekwencji jest zapisywana bez filtra „zakończona”; [Z] pierwszy hasz w poziomie usuwa ~70–80
+     zakończonych sekwencji, powtórki z haszem w każdym takcie są równe nagraniom bez niego);
+  5. doszło w M1: pola F i L `E` po wskaźniku (`+0x6C..+0x74`, `+0x88..+0x93`, `+0xC4..+0xCF`, `+0x471A..+0x4727`,
+     `+0x4738..+0x477F`, `+0x48C0..+0x48D3`), odnośniki zapisywane jako id (`E+0x471C`, `+0x4720`, `+0xD8`, `+0xD4`,
+     `+0x4D94`, `+0x45AC`), całe podserializatory obiektu uzbrojonej akcji i akcji na dwa kliknięcia (`0x005DF510`),
+     `[pc+0x604]`, `RHTitbits +0x24`, `RHGroundMark` (usuwa tylko rysowanie — LOKALNE, WP-12 §5.6), w elementach
+     `+0xA0..+0xA5`; **pola czytane tylko przez rysowanie** — sprite `S+0x18A`, `+0x192`, `+0x19A..0x19D`, animacje
+     znaczników rodzajów 1, 2, 9, 13, 14 (WP-12b); **surowe wskaźniki i bajty niezainicjowane** z §4.1 poz. 19;
+     **licznik programu skryptu SI** (`0x00415403`) w postaci kanonicznej: brak poleceń → `FFFF`, surowe przesunięcie
+     → `FFFE` + wartość, wskaźnik w skrypcie punktu trasy → (numer punktu, przesunięcie), inaczej `FFFD` (WP-12b §2.3).
+     Wskaźniki są wycięte, nie tłumaczone na id — przy resync [N], WP-42.
 
-  Skutki uboczne gałęzi zapisu są po haszu cofane: `Reset` tłumacza, przerwanie zoomu, `ScreenToWorld` i strefa pod
-  wskaźnikiem `E+0xC4..0xCC`, `[E+0x48D0]`, lista `E+0x4AB0`, `[0x006C0A86]`, pola widoku `E+0x4740`, `E+0x4760`,
-  `[E+0x48C0]`, `[E+0x4790..0x4793]` (§2.2). `Campaign.bck` do haszu nie wchodzi (w obozie jest po każdym wczytaniu
-  inny, §2.14). Używany jako H0 przy każdym SYNC, w barierze i na końcu długich testów; okresowo w sesji, jeśli koszt
-  pozwoli ([N], WP-12).
-- **Pułapki sprzętowe** (tylko test): rejestry DR0–DR3 wątku gry i procedura wektorowa łapią odczyty wskazanych pól
-  w czasie `o_EngineTick` i zapisują adresy czytające. Cztery pola po najwyżej 4 bajty naraz, więc lista
-  (`E+0x4728`, `+0x472C`, `+0x4738`, `+0x473C`, `+0x475C`, `+0x4764`, `+0x4748`, `+0x4719`, `+0xD8`, `+0x4790/1`,
-  bajty tłumacza `+0x1F`, `+0x17`, `+0xA2`, `+0x20`, `+0x26`…) idzie w kilku powtórkach tego samego nagrania.
-  Łapane są odczyty w fazie poleceń i w `o_EngineTick`. Kryterium A1.6.
-- **Bariera zapisu**: hasz na końcu taktu T i przed fazą poleceń T+1 muszą być równe; w teście hasz także po każdym
-  zdarzeniu wejścia, żeby wskazać winne.
+  Skutki uboczne gałęzi zapisu są po haszu cofane: `Reset` tłumacza (na kopii), przerwanie zoomu (flagi zoomu 0 na czas
+  wywołania — gałąź się nie wykonuje), `ScreenToWorld` i strefa pod wskaźnikiem `E+0xC4..0xCF`, `[E+0x48D0]`, listy
+  `E+0x4AB0` i `0x006C0FE8` (zamieniane na puste wartowniki), `[0x006C0A86]`, `[0x006C0784]`, **`[0x006C0BCC]`**
+  (§2.2), kursor znaczników `E+0x4694..0x469F`, pola widoku `E+0x4740..0x4747`, `E+0x4760`, `E+0x4768`, `[E+0x48C0]`,
+  `[E+0x4790..0x4793]`, `E+0x45AC`; po każdym haszu kontrola `E`, `RHGame` i `.data` gry. `Campaign.bck` do haszu nie
+  wchodzi (w obozie jest po każdym wczytaniu inny, §2.14). Spis bloków (`SHERWOODFIX_COOP_DEEPCENSUS=T`, `cendiff2.py`)
+  wskazuje różniące się bajty.
+- **Pułapki sprzętowe** (tylko test; WP-11a ✔, `coop_trap`): rejestry DR0–DR3 wątku gry (metoda `SetThreadContext`
+  działa w WoW64) i procedura wektorowa, okna C (faza poleceń), E (`o_EngineTick`), A (części „po”), L (między taktami,
+  tryb `always`). Cztery pola naraz, dziewięć grup na zmianę co takt (`co trap list`); koszt pomijalny (24,5–25,1
+  taktu/s). Wynik — §2.18; **A1.6 ✔** na N1–N4 (G0).
+- **Bariera zapisu** (WP-12 ✔, `coop_barrier`): hasz na końcu taktu T (etap 850, z częściami „po” — także 600
+  `coop_cam`, który kończy rozkazy i wykonuje dalszą sekwencję) i przed fazą poleceń T+1 (etap 299) muszą być równe —
+  naruszenie = inny hasz lekki albo inny `core`; zmiana samego stanu spornego jest liczona osobno. Nie porównuje po
+  wczytaniu ani w pierwszej fazie poziomu. Tryb `light` ~0,3 ms na takt, `deep` — dwa hasze pełne; `passes` wskazuje
+  przebieg pętli, który zmienił stan; części (`DiffParts`) — element, sprite, podserializator. Próba kontrolna:
+  `co barrier hud press N` (kod przycisku portretu `panel+0x5FC`).
 - **Rozjazd**: każda ramka niesie hasze wszystkich taktów wykonanych od poprzedniej ramki (zwykle jeden; przy spadku D
   kilka), każda maszyna porównuje je z własnymi (pierścień 512 taktów) i zna **pierwszy różny takt** z samych ramek
   (`Lockstep::FirstDivergence()`, zgłoszenie `Divergence`) [Z, WP-20 L6]; `HASH_RING` zostaje do diagnostyki. Dalej:
-  zrzut elementów u obu we wspólnym przyszłym takcie, SYNC ze świeżego zapisu. Limit 3 resync na minutę, potem pauza
-  z komunikatem.
+  zrzut elementów u obu we wspólnym przyszłym takcie, hasz pełny (`core`, części `DiffParts`) do wskazania winnego,
+  SYNC ze świeżego zapisu. Limit 3 resync na minutę, potem pauza z komunikatem.
 - Formaty plików haszu i zrzutów — te z sondy; `tools\coop_compare.py` porównuje dwie instancje jak nagranie z
   powtórką (werdykt — §6.1).
 
@@ -1299,14 +1514,14 @@ element. Funkcje „element w punkcie”, wszystkie `thiscall(E, Vec2* świat, i
 | Ustawienie / moduł | Czego dotyka | Postępowanie |
 |---|---|---|
 | `Renderer` | 0 = wrapper GOG (Direct3D 9): możliwa zmiana precyzji x87 | uzgodnienie wymaga `Renderer=1`; słowo x87 wymuszane |
-| `Width`/`Height`, `HDView`, `FullHeightView` (`widescreen_patch.cpp`) | viewport, zoom startowy, przycinanie stożków | LOKALNE; A1.2 c, j |
+| `Width`/`Height`, `HDView`, `FullHeightView` (`widescreen_patch.cpp`) | viewport, zoom startowy, przycinanie stożków; rozdzielczość z INI wpisywana do profilu przy każdym `0x0055DBB0`; pas `80 × UIScale` w przycięciach kamery — także w takcie (§2.18) | LOKALNE; A1.2 c, j ✔; pas w kontekstach symulacji — §4.1 poz. 38 |
 | `SmoothZoom`, `ZoomStep`, `ZoomMax` (`view_zoom.cpp`) | hak `ScreenToWorld`, zoom silnika; bez „lupy” natywna animacja zoomu (poz. 5); `RefreshHud` wysyła kat. 0 kod 9 przez `*(E+0x68)` (pisze `tr+0x26`) | LOKALNE; `RefreshHud` tylko do żywego tłumacza; A1.2 h w obu konfiguracjach |
 | `UIScale`, `MapPosition`, `MapDragCamera`, `MapScale`, `MenuZoom` (`ui_scale.cpp`) | mapowanie wskaźnika, ślad gestu (łatka `0x00546A68` działa na każdym obiekcie tłumacza), `Hook_SwingRecognise` (mapuje ślad lokalną „lupą”) | pozycje wskaźnika w poleceniu są w pikselach klatki gry nadawcy; ślad powstaje w tłumaczu gracza na każdej maszynie tak samo; w kontekście polecenia przeliczenia moda są wyłączone |
 | `VSync`, `FramesPerTick`, `SmoothCameraScroll`, `SmoothCursor` (`timing.cpp`) | liczba `RenderFrame` na takt | [Z] nie zmienia logiki (s5 nx) — poza kamerą skryptową (poz. 6) |
-| `SmoothMotion` (`motion_smooth.cpp`) | pozycje pośrednie na czas rysowania | przywrócone przed fazą poleceń; sortowanie `E+0x49D8` w zrzutach |
+| `SmoothMotion` (`motion_smooth.cpp`) | pozycje pośrednie i punkt zaczepienia sprite'a na czas rysowania | oddawane w tej samej klatce; strażnik przed fazą poleceń (§4.1 poz. 37, WP-11b ✔); A1.2 (d) ✔ |
 | `EdgeScrollSpeed` | prędkość kamery | LOKALNE |
 | `HearingRangePercent`, `BufferMs`, dźwięk wyłączony w opcjach | które dźwięki grają — a przez źródła dźwięku także szum otoczenia, który słyszą strażnicy | zapora RNG; hak szumu otoczenia (poz. 33) |
-| opcje gry w profilu: trudność `+0x1C`, `+0x51`, `+0x53` (§2.17) | symulacja | wartości gospodarza z `SYNC_GO` (poz. 34) |
+| opcje gry w profilu: trudność `+0x1C`, `+0x53` (§2.17); `+0x51` — tylko wygląd | symulacja; `+0x51` nie | `+0x1C`, `+0x53` — wartości gospodarza z `SYNC_GO` (poz. 34); `+0x51` lokalne |
 | `HD*`, `SmoothSprites`, `MinimapHD` (`ddm\*`) | rysowanie | [Z] klatki pośrednie: zero `rand()` |
 | `OptimizeFogOfWar`, `UseSSE2Blit`, `ThreadOptimization` | kopiowanie pamięci, pomiar procesora (wynik tylko w konsoli i opcjach [K]) | bez wpływu |
 | `QuickSaveKey`, `MouseReportRateHz`, `MouseSensitivity` (`input_fix.cpp`) | wejście lokalne | bez wpływu |
@@ -1444,7 +1659,7 @@ Logika wodzi kamerą tylko rozkazami (śledzenie elementu — typ 13) i przy ko�
 | Zapisz, szybki zapis | działa jako polecenie sesji `SAVE_POINT`: w wyznaczonym takcie każda maszyna wykonuje skutki uboczne zapisu (`0x0058A430`), plik pisze tylko gospodarz, z tłumaczem świata w `E+0x68`; zapis nie zmienia generatora. Szybki zapis (kat. 0 kod 11) hak tłumacza zamienia na `SAVE_POINT` — kod 11 nie idzie w ramce | zablokowane w haku `0x00511340` (zapis nie z modułu co-op) — także zapis z menu pauzy, który wykonuje się wewnątrz `0x00512310`; kod 11 porzucany już w haku tłumacza |
 | Wczytaj, szybki odczyt, Powtórz misję | działa → SYNC (szybki odczyt, kod 12, wykonuje się od razu lokalnie — nigdy w ramce) | zablokowane (kod 12 porzucany w haku tłumacza; wynik menu pauzy) |
 | Odpowiedź na okno „cele wykonane / opuścić poziom?” | „tak” → kod 42 w ramce; „nie” → `CONFIRM_CLOSE` (okno z `Tick`) albo lokalne zamknięcie (okno z przycisku HUD) | pytanie się nie otwiera („czeka na gospodarza”) |
-| Opcje gry wpływające na symulację (trudność, `+0x51`, `+0x53`) | zmiana w trakcie epoki → SYNC | zablokowane w sesji |
+| Opcje gry wpływające na symulację (trudność, `+0x53`; `+0x51` jest lokalne) | zmiana w trakcie epoki → SYNC | zablokowane w sesji |
 | Konsola deweloperska (kod 36) | zablokowana (`co cheat` w testach) | zablokowana |
 | Start misji z obozu (V, kod 41), mapa kampanii (kod 44), zakończenie misji | działa (41 / 44 od razu lokalnie, potem SYNC) | zablokowane („czeka na gospodarza”) |
 | Ikona „Wybierz drużynę” w obozie | działa (`CAMP_ACTION(SEND)`) | działa (`CAMP_ACTION(SEND)`, rusza jego bohaterów) |
@@ -1524,7 +1739,9 @@ Gracz bez fokusu wysyła puste ramki. Kryterium A4.4: klawisze wpisywane w innym
   mierzyć w lockstepie (dokładne bajty różnicy — [N], tylko informacyjnie).
 - Postęp kampanii jest w pliku zapisu (kampania serializowana w `0x00511340`) — klient dostaje go z każdym SYNC.
   Trudność i `+0x53` profilu niesie `SYNC_GO` (§3.5 krok 7; `+0x51` — §2.17); czas gry w kampanii (statystyka 6) i
-  `GetTickCount` mapy są poza symulacją [K, WP-30c §8]; czy brakuje czegoś jeszcze: [N] → WP-13.
+  `GetTickCount` mapy są poza symulacją [K, WP-30c §8]. [Z, WP-13, G0]: obóz F3 wczytany z tego samego pliku w dwóch
+  procesach — `Initialize` i wiadomość 1001 w fazie, H0 i hasz pełny równe przez 1 205 taktów; niczego nie brakuje
+  przy jednym wczytaniu, SYNC po mapie — WP-60.
 - [N] → WP-60 (WP-30c §11): czy rozkazy z `Initialize` obozu (przed odczytem) przeżywają odczyt stanu 7 — wczytać
   „Sherwood” z bohaterami w strefie i sprawdzić, czy wychodzą (ważne dla SYNC po mapie); znaczenie `[pc+0x5E8]` i
   `[kampania+0x148]` — pułapka zapisu; #262 w H04 (`ProcessMessage`, rozdzielczość z profilu) — A3.2 na H04.
@@ -1640,6 +1857,21 @@ Gracz bez fokusu wysyła puste ramki. Kryterium A4.4: klawisze wpisywane w innym
   co takt od taktu 0: `SHERWOODFIX_COOP_DUMPEVERY=1` w środowisku przed `coop_lab.ps1` (`-DumpEvery` dotyczy tylko
   sondy — dopięcie `co dumpevery` przy `-Coop 1` proponuje WP-10b §6). N1 = nagranie `n1v` (WP-10b; poprzednie `n1b`
   z WP-10a nagrane bez warstwy determinizmu).
+- **Zapisy w lustrach co-op** (WP-13 ✔): proces co-op czyta i pisze tylko `Data\Savegame_coop` lustra, w laboratorium
+  odświeżany z `Data\Savegame` lustra przy każdym starcie (`-ResetSaves` i `-Run` działają jak dotąd); pliki
+  `SAVE_POINT` (`SP1`, `QuickSave`) zostają między przebiegami. Wejście do poziomu bez kliknięcia: `co load <slot>` z
+  menu głównego (slot inny niż `Restart` — §2.1); `wp13\lab13.ps1 -Plant` kładzie plik zestawu jako slot.
+- **Nagrania M1** (pliki w lustrze nagrywającym, `tools\out\harness\coop_<s>_*`): **N1** `n1v` (A, F1, 3 035 taktów, 150
+  poleceń, walka, gesty; WP-10b), **N2** `n2` (A, F2 od `Restart` jako slot `N2Start`, `Initialize` + odprawa w
+  `PostInitialize`, `f2_spread`, 2 507 taktów; WP-13 — bez przelotu kamery skryptu), **N3** `n3c` (A, F2, 2 039 taktów;
+  WP-11a), **N4** `n4c` (A, F1, skryptowa kamera i okna w takcie, 635 taktów, `SHERWOODFIX_COOP_SCAM=take=144@100` i
+  kliknięcie okien 640,526 / HD 1280,886; WP-11c), `n1s` (B, klik zaznaczający w takcie 136 — test listy rysowania i
+  testu trafienia; WP-11b), `g13` (A, interfejs do A1.3; G0), `n1g` (N1 z oryginalnym szumem). Zapisy youtubera do sondy
+  słuchu: `coopmirror\fixtures\YT_g0\`. Skrypty serii i werdyktów pakietów (`series.ps1`, `verify.py`, `deepcmp.py`,
+  `cendiff2.py`, `trapsites.py`, `divcmp.py`) leżą nieśledzone w `tools\out\coop\wp1*\`, `tools\out\coop\g0\`.
+- **Werdykt powtórki po M1** (`tools\out\coop\wp12\verify.py`): każdy klucz haszu lekkiego w każdym wspólnym takcie,
+  każde losowanie generatora wspólnego, linie X / R (linie R bez pola `cam=` — lokalna kamera nadawcy); hasz pełny
+  `total` i `core` takt po takcie wobec przebiegu wzorcowego lustra A (`co deepevery 1`).
 - Sieć w laboratorium: tylko `127.0.0.1` (bez pytania Zapory na ekranie gracza).
 
 ### 6.2 Testy bez gry
@@ -1667,9 +1899,17 @@ Lockstep: sztuczna symulacja, 2–4 graczy, kolejność rotowana, okno ramek.
 - **Są (WP-10b ✔, `coop_det` / `coop_hash`)**: `co det`, `co seed X`, `co noise det|game`, `co voice det|game`,
   `co randdump`, `co dethelp`; `co hash`, `co dump`, `co dumpevery N`, `co randlog [all]`, `co rawdump ID,…`,
   `co hashhelp`.
-- **Dalej**: `co save` / `co load` · `co host` / `co join` · `co sync` · `co lag MS DRGANIE` (`Net::SetSimLag`) ·
-  `co freeze MS` (`DebugStall`) · `co corrupt` (`DebugSendRaw`) · `co barrier on|off` · `co deephash` ·
-  `co trap POLE…` · `co cheat win`.
+- **Są (M1)**: WP-11a `coop_trap` — `co trap help|set|off|list|stat|dump|clear`, `co sound off|on|state`; WP-11b
+  `coop_view` — `co view [fix|drawlist|guard|volatile on|off]`, `co view fault none|drawlist|flags|cutframe`,
+  `co view poke T|off`, `co viewhelp`; WP-11c `coop_cam` — `co scam [on|off|objs]`, `co scam take ID [T]`,
+  `co scamhelp`; WP-12 `coop_hash` / `coop_barrier` — `co deephash [census|flip51]`, `co deepevery N`,
+  `co barrier [off|light|deep] [passes|nopasses]`, `co barrier hud rect|show|press N`, `co barrier census [auto]`,
+  `co barrierhelp`; WP-12b `coop_contest` — `co contest [stat] | fix sprite|rect|titbits|all on|off | census on|off |
+  ai ID[,..] | trapai X[,..]`, `co contesthelp`; WP-13 `coop_sync` / `coop_saveroot` — `co save NAME [T | path [T]]`,
+  `co load NAME [hold]`, `co go`, `co sync`, `co profile [insert … | restore | own …]`, `co saveroot`, `co synchelp`;
+  G0 — `co noise probe on|off` (sonda szumu). Zmienne testowe — dodatek C.
+- **Dalej**: `co host` / `co join` · `co lag MS DRGANIE` (`Net::SetSimLag`) · `co freeze MS` (`DebugStall`) ·
+  `co corrupt` (`DebugSendRaw`) · `co cheat win`.
 
 ### 6.4 Komputer partnera: tabela x87 (G1a) i powtórka (G1)
 - **G1a — od razu**: `x87table.exe` (gotowy — WP-03: `tools\out\coop\ut_x87\Release\x87table.exe`, instrukcja
@@ -1680,10 +1920,13 @@ Lockstep: sztuczna symulacja, 2–4 graczy, kolejność rotowana, okno ramek.
   dla każdego rodzaju rdzenia. Wynik użytkownika: `tools\cooptest\x87\results\i9-9900K.txt`. Partner uruchamia
   i odsyła `x87table_result.txt` (zapis jako `results\<procesor>.txt`), porównanie `x87table.exe compare` (WP-03 §6).
   Różnica → §4.6. Program jest niepodpisany — SmartScreen ostrzeże (opisane w `CZYTAJ.txt`).
-- **G1 — po G0**: zestaw `SherwoodCoopKit` (ZIP): testowy `winmm.dll`, INI 1280×720, katalog zapisów F1 przez
-  `SaveRoot`, nagrania N1–N3, skrypt jednym kliknięciem (bez UAC, tryb ukryty, wczytanie bez menu, powtórki w trybie
-  przyspieszonym, zebranie haszy, logu, modelu procesora, zestawienia plików, informacji, gdzie system zapisał pliki;
-  przywrócenie `winmm.dll`). Wynik: `coop_compare.py` nagranie użytkownika ↔ powtórka partnera.
+- **G1 — po G0 (G0 ✔; zestaw robi WP-14 — trwa)**: zestaw `SherwoodCoopKit` (ZIP): testowy `winmm.dll`, INI 1280×720,
+  stan wprost w folderze co-op (`Data\Savegame_coop` z `Profiles` — wtedy kopia profili partnera się nie wykona — albo
+  własny `SaveRoot`), nagrania N1–N4 (N2 = `n2` + slot `N2Start`, z odprawą w `PostInitialize`), skrypt jednym
+  kliknięciem (bez UAC, tryb ukryty, wczytanie bez menu przez `co load <slot>`, powtórki w trybie przyspieszonym, zebranie
+  haszy lekkich i pełnych, logu, modelu procesora, zestawienia plików, informacji, gdzie system zapisał pliki;
+  przywrócenie `winmm.dll`). Wynik: powtórka partnera ↔ nagranie użytkownika — hasz lekki, losowania, linie X / R i hasz
+  pełny `core` (werdykt jak w §6.1).
 
 ### 6.5 Sesje przez internet (G2, G3)
 Użytkownik: (1) reguła zapory i ewentualne przekierowanie portu według instrukcji; sprawdzenie portu z zewnątrz
@@ -1725,45 +1968,65 @@ przesunięte do fali 3, potrzebne dopiero przed M6)
   połączenie bez awarii; cztery połączenia. **✔ PASS w WP-02** (dwa przebiegi, różne ziarna; także fuzz).
 - **G1a** tabela x87 z komputera użytkownika i partnera porównana; przy różnicy WP-15 trafia do planu fal.
 
-**M1 — determinizm na jednym PC**
+**M1 — determinizm na jednym PC** — **zamknięty** (WP-10a … WP-13; G0 ✔ — wszystkie kryteria jeszcze raz na jednej
+budowie ON `246E9FEE…`, 43 przebiegi, zero rozjazdów symulacji; `docs\coop\G0.md`)
 - A1.1 Nagranie N1 (F1 przez moduł co-op: zaznaczenie, marsz, walka, **dwa gesty miecza**; 3 000 taktów): trzy
   powtórki z identycznym haszem lekkim i ciągiem losowań; także przy takcie 5 ms i zajętym procesorze. **✔ PASS w
   WP-10b** (nagranie `n1v`, 3 035 taktów, 150 poleceń: p1–p3, `t5`, `busy`, `load`, `zoom` — dzienniki X i R, hasz
-  lekki w każdym takcie i 3 946 losowań równe; `tools\out\coop\wp10b\verify_n1v.txt`).
+  lekki w każdym takcie i 3 946 losowań równe; `tools\out\coop\wp10b\verify_n1v.txt`) i **w G0** (także hasz pełny
+  `total` i `core` między procesami w każdym takcie).
 - A1.2 Powtórki w wariantach, po trzy przebiegi, zero rozjazdów: (a) kamera gdzie indziej; (b) kamera i kursor
   losowo; (c) 1280×720 kontra 2560×1440 HD; (d) klatki pośrednie i VSync wł./wył.; (e) takt 5 ms; (f) dźwięk
   wyłączony; (g) procesor zajęty, niski priorytet; **(h) zoom w tę i z powrotem co ~200 taktów — animacja natywna
   (1280×720) i „lupa” (2560, HD); (i) nagranie N2 od samego startu misji (wczytanie `Restart`, okna otwierane przez
   dane poziomu — rozmowa, tekst, w takcie albo w `PostInitialize` —, przelot kamery) z losowymi postojami 0,5–5 s
   między taktami; (j) nagranie N3 na F2: trzech bohaterów wysłanych naraz w różne strony (początek:
-  `tools\coop_scn\f2_spread.scn`), kamera powtórki w innym rogu mapy i w innej rozdzielczości.**
+  `tools\coop_scn\f2_spread.scn`), kamera powtórki w innym rogu mapy i w innej rozdzielczości.** **✔ PASS**: (a)–(g),
+  (j) — WP-11a (po jednym przebiegu), WP-11b (po trzy, `tools\out\coop\wp11b\verify_a12.txt`); (h) — WP-11c na N4
+  (skryptowa kamera: 10 / 10, natywna animacja i „lupa”); (i) — WP-13 na N2 (`n2`, ×3 z postojami 0,5–5 s, hasz pełny
+  w każdym takcie) — **bez przelotu kamery skryptu** (start F2 go nie ma; [N] → WP-22); wszystkie jeszcze raz w G0.
 - A1.3 Bariera zapisu: 3 000 taktów z użyciem interfejsu (portrety, ekwipunek, mapa, menu Esc, F10) — zero naruszeń
   albo każde opisane i obsłużone. Drogi HUD z §2.16 dostają polecenia dopiero w WP-32: w A1.3 są omijane, a próba
-  kontrolna (jedno naciśnięcie przycisku portretu `panel+0x5FC`) musi dać naruszenie wskazane przez barierę.
+  kontrolna (jedno naciśnięcie przycisku portretu `panel+0x5FC`) musi dać naruszenie wskazane przez barierę. **✔ PASS
+  w WP-12 i G0** (`g13`: 3 042 sprawdzenia, jedyne naruszenie = próba kontrolna; N4 z oknami w takcie — 0 naruszeń).
 - A1.4 Scena z kwestią mówioną: z hakiem kwestii (§4.1 poz. 20) zgodna w czasie rzeczywistym, przyspieszona i bez
   dźwięku; bez haka (`co voice game`) — zmierzone, ile taktów różni się powrót AI. Scena ze strażnikami przy źródłach
   dźwięku (słuch, §4.1 poz. 33): z hakiem szumu zgodna przy dźwięku wł. / wył. i kamerze blisko / daleko; bez haka
-  (`co noise game`) — zmierzone, jak często decyzja AI się różni.
+  (`co noise game`) — zmierzone, jak często decyzja AI się różni. **✔ PASS w WP-12 i G0**: kwestia — z hakiem 0 różnic,
+  bez haka powrót SI po 22 (40 ms) i 126–163 taktach (5 ms); słuch — każde źródło ma zasięg 0, szum ze źródeł zawsze 0,
+  z hakiem i bez to samo (G0 §3).
 - A1.5 Zapis w środku powtórki — także gdy wynik drogi czeka na odbiór — nie zmienia dalszych haszy; dwa przebiegi po
   wczytaniu tego samego pliku (z misji, z menu głównego bez kliknięcia, pod innym profilem — z polami profilu z
   §2.17 wstawionymi jak przez `SYNC_GO`) zgodne przez 2 000 taktów; 10 wczytań z rzędu; zapisy gracza i jego
-  „Kontynuuj” bez zmian.
+  „Kontynuuj” bez zmian. **✔ PASS w WP-13 i G0** (hasz pełny po `SAVE_POINT` równy wzorcowi w każdym takcie; H0 `core`
+  i kamera ×10 identyczne i równe H0 klienta; bez wstawienia pól profilu rozjazd od taktu 1186).
 - A1.6 Pułapki sprzętowe: lista odczytów pól LOKALNYCH w czasie `o_EngineTick` pusta poza miejscami
-  zneutralizowanymi (w N1, N2, N3).
+  zneutralizowanymi (w N1, N2, N3). **✔ PASS** — WP-11c (N1, N3, N4), G0 (także N2): 0 nowych miejsc.
 - **Bramka G0:** A1.1–A1.6. Jeśli A1.2 nie przejdzie po dwóch rundach poprawek — stop i decyzja użytkownika.
+  **✔ GO (2026-11-30, `83659e1`)**: A1.1–A1.6 na jednej budowie, hasz pełny równy między procesami na N1–N4 i w obozie
+  F3, H0 gospodarza w miejscu = H0 klienta z menu. Otwarte do M2: awaria wczytania innego poziomu z wnętrza poziomu
+  (A2.6, §10 R20), N2 bez przelotu kamery (WP-22), porównanie haszu między maszynami na `core` (WP-21a, WP-22).
 
-**G1 — komputer partnera** (po G0; w kalendarzu równolegle z M2): powtórki N1–N3 równe nagraniom użytkownika. Różne →
+**G1 — komputer partnera** (po G0 ✔ i WP-14; w kalendarzu równolegle z M2): powtórki N1–N4 równe nagraniom użytkownika
+(hasz lekki, losowania, X / R, hasz pełny `core`). Różne →
 analiza i §4.6; dwa nieudane podejścia → stop i decyzja.
 
 **M2 — lockstep na localhost**
-- A2.1 Dwie instancje, wspólny start z F1 (równe H0), polecenia tylko u gospodarza, 2 000 taktów — hasze równe.
+- A2.1 Dwie instancje, wspólny start z F1 (równe H0: `core` + kamera sesji), polecenia tylko u gospodarza, 2 000
+  taktów — hasze lekkie równe w każdym takcie, hasz pełny `core` równy co N taktów i na końcu.
 - A2.2 Opóźnienie 80 ± 30 ms: 5 000 taktów, zero rozjazdów; ≤ 1 % taktów spóźnionych ponad 40 ms (*); wstrzymanie
   instancji na 5 s — druga staje po ≤ D taktach i rusza.
 - A2.3 Zamrożenie na 3 s: dogania w ≤ 3 s (*).
 - A2.4 20 kolejnych SYNC bez błędu; w miejscu < 5 s (*), z przeładowaniem poziomu < 30 s (*); po resync kamera
-  każdej instancji tam, gdzie była, zrzut `-ShotOut` bez pasów; profil gospodarza („Continue”, `Profiles`) bez zmian.
+  **i zoom** każdej instancji tam, gdzie były, zrzut `-ShotOut` bez pasów; profil gospodarza („Continue”, `Profiles`)
+  bez zmian, `Profiles` folderu co-op klienta bez wstawionych pól; start misji z przelotem kamery skryptu w
+  `PostInitialize` (zestaw z Emb01 / S01 / S03 / S05) — H0 równe i 1 000 taktów równo.
 - A2.5 Walidacja: zestaw błędnych ramek z programu testowego przeciw instancji — każda zrywa połączenie, instancja
   gra dalej; inny język albo zmieniony plik danych — `REJECT` z powodem.
+- **A2.6 Wczytanie innego poziomu z wnętrza poziomu** (G0 §6 pkt 2: awaria HE → SA, 1 z 7 przejść): przyczyna ustalona
+  — powtórzenie HE → SA z co-op i bez niego (szybki odczyt zapisu SA z HE w grze bez modułu) — i naprawiona albo
+  obejście; potem 20 przejść poziom → inny poziom przez SYNC klienta (w tym HE → SA i wszystkie pary z `YT_g0`) bez
+  awarii, H0 równe.
 
 **M3 — dwóch grających, blokady**
 - A3.1 Dwie ukryte instancje, F2, polecenia ze skryptu na obu, różne kamery i rozdzielczości: **10 000 taktów,
@@ -1856,37 +2119,38 @@ Model każdego pakietu: Opus 5.5 (§8.1). ✔ = oddany (commit w „Stan wykonan
 | **WP-00** ✔ Rusztowanie: opcja CMake, fasada z kontekstami (także `PostInit`), `LiveTranslator()` i `ModInputMappingActive()` z punktami w `test_harness.cpp` (pauza), `view_zoom.cpp` (`RefreshHud`), `ui_scale.cpp` (`Hook_SwingRecognise`), `coop_tick` (potok, puls), zaślepki, `[Coop]`, punkty zaczepienia, `PacerHint`, `SHERWOODFIX_TICKMS`, rozdzielnik `co …`, linia w sondzie. **Uzupełnienia laboratorium z WP-01a**: `SHERWOODFIX_HDROOT` w czterech czytnikach HD (§6.1 pkt 4), trzy deklaracje do nagłówków, mapowanie „bank” bez nazwy (§6.1 pkt 8), zmienne `SHERWOODFIX_COOP…` w `coop_lab.ps1 -Start`; kody wyjścia 4–7 zajęte | tak | max | 01a, 01b (tor gry) | pliki wspólne (§8.1), `src\coop\coop.*`, `coop_tick.*`, zaślepki, `src\coop_probe.cpp` (1 linia), `tools\coop_lab.ps1` (`-Start`) | `0x004C6EF0`, `0x005E1380`, IAT `CreateFileMappingA` (test); punkty fasady | A0.1 (zaliczone na obu budowach); lustro z `-HdRoot` wczytuje postacie HD (zaliczone); odstępstwa: `TickMs()` i część 2 fasady (API dla modułów), kod wyjścia 6 obejmuje też mapowanie „bank” |
 | **WP-10a** ✔ Rdzeń poleceń: przechwycenie na wejściu tłumacza, klasy zdarzeń (z BLOKADĄ 36 / 37 i klasą SESJA dla 11 / 12 — §3.3), obiekty tłumacza gracza / świata (cykl życia z §3.3) i żywy, **trasowanie zdarzeń logiki (§3.2)**, oba słuchacze dla poleceń każdego gracza, wykonanie w takcie z D (etap `kCommands` 400; polecenia sesji przed graczami), nagrywanie i powtórka. **Punkt `OnDialog`** (`ClaimDialog`): kontekst żywy na czas pętli okna w każdej fazie symulacji, z wywołaniem zwrotnym dla det / cam / view (§3.3). `coop_proto_cmd.h`: `CmdEvent` z rodzajem polecenia (zarezerwowane `HUD_HERO_STATE`, `HUD_PANEL_ACTION`, `CAMP_ACTION`; dodatek B). **Podpięcie** (WP-00 §9): `Install()` z `Coop::Install()` (jedna linia w `coop.cpp` — zmiana WP-INT, zgoda w zleceniu), `Tick::AddStage`, w HD `ClaimScreenToWorld` / `ClaimSwingRecognised`, w konfiguracji luster 1280×720 własne haki `0x004DEE70` / `0x00547600` (tam ich nikt nie hakuje), `AddCommands("coop_test", …)`, haki tylko przez `Coop::HookGame`, `ContextScope(Ctx::Command, p)`, `SetLiveTranslator`. **`coop_test`** (§6.3): `co rec` / `co play`, `co wclick X Y [R]`, `co cam X Y`, `co hero N`, `co wander on\|off`, stan w jednej linii (takt sesji, kamera float, zoom). **Laboratorium**: poprawka wyścigu `Enter-FromMenu`, `-Run` przy `-Coop 1` na `co …` (sonda wtedy się nie instaluje), `Invoke-WorldClick` / `Move-CameraTo` na `co wclick` / `co cam`. Próby w jednej instancji: drugi tłumacz w działającej grze (blokada powierzchni pod naszym DirectDraw), blok `Tick` `0x004C7633` (gest trzymany do końca walki), decyzja o kodzie 39, okno z danych poziomu otwarte w takcie (pętla w `Live`) | tak | max | 00, 30a, 30b | `coop_cmd.*`, `coop_proto_cmd.h`, `coop_test.*`, `tools\coop_lab.ps1` (`Enter-FromMenu`, `-Run`), `coop.cpp` (1 linia, WP-INT) | `0x005460C0`, `0x004DC2C0`, `0x00512580`, koniec `0x0050B640`, wejście `0x0050A020`, `0x004DEE70`*, `0x00547600`*; punkt `OnDialog` | N1 przechodzi przez moduł co-op z D = 3 (w tym dwa gesty); dziennik wykonania powtórki równy nagraniu; A0.1 — **zaliczone** (dodatkowo: `src\CMakeLists.txt`, `tools\coop_scn\n1_fight.scn`) |
 | **WP-10b** ✔ Warstwa determinizmu: zapora RNG w czterech fazach (generator według `Context()`, w pętli okna lokalny), ziarno, `time`, słowo x87 `0x027F` na wejściu każdej fazy (i pomiar słowa w działającej grze), wątek drogi (czekanie po odbiorze i po każdym starcie) i prostokąt, flagi zoomu, **szum otoczenia NPC deterministyczny** (hak `0x0048A830`, wariant „stała”, §4.1 poz. 33), **kwestie mówione** (hak `0x005A8B70`, poza pierwotną listą, §4.1 poz. 20), hasz lekki **bez pól zaniku `+0x480/+0x488/+0x48A/+0x48C`**, zrzuty, pliki sesji testowej | tak | max | 10a | `coop_det.*`, `coop_hash.*` | `0x00642A7D`, `0x00642A70`, `0x00642A9F` (`time`, filtr powrotu `0x00414ABD`), `0x005532A0`, `0x005546E0`, `0x0048A830`, `0x005A8B70` | A1.1 — **zaliczone** (także 5 ms, obciążenie, zoom); A0.1 |
-| **WP-11a** (trwa) Pomiar przecieków: pułapki sprzętowe (lista pól z WP-30a §2), warianty A1.2 (w tym (f) dźwięk wyłączony — po hakach WP-10b powinno przejść), zrzuty różnic; przyczyna rozjazdu `s5 cam` z sondy (kandydaci: WP-30a §10, szum otoczenia i koniec kwestii — przed i po hakach z WP-10b: `co noise game`, `co voice game`), czy slot `+0x18` czyta stan z rysowania. Hasz lekki nie widzi AI — drugim wskaźnikiem plik `_rand` (§4.3). Usuwa pozostałość w `coop_test.cpp:275` (`StartSession` sam wpisuje `holdrand = 0x5EED1234`; ziarno daje `Det::SetSessionSeed`) | tak | max | 10b, 01b | `coop_trap.*`, `coop_test.*`, `docs\coop\WP-11a.md` | DR0–DR3 + procedura wektorowa (test) | lista pól i miejsc czytających |
-| **WP-11b** Pola ulotne, blok widoku polecenia, lista rysowania budowana na początku fazy poleceń (`0x004D1D00`) | tak | max | 11a | `coop_det.*`, `coop_view.*` | — | A1.2 a–g, j |
-| **WP-11c** Kamera sesji: blok kamery sesji (§4.2), rozkazy kamery kończone w takcie, cele do kamery lokalnej; kamera lokalna po wczytaniu; blok odkładany na czas pętli okna (wywołanie zwrotne `OnDialog`) | tak | max | 11b | `coop_cam.*` | — (bez haka; `0x004CDFC0` niepotrzebny) | A1.2 h; A1.6 na N1 i N3 |
-| **WP-12** Bariera zapisu (z próbą kontrolną dróg HUD z §2.16), hasz pełny (tłumacz świata w `E+0x68`, `0x0058A430` przed haszem, cofnięcie rozszerzonych skutków gałęzi zapisu, **maska z §4.3 według WP-30b**, pomiar `RHGroundMark`, czy `[el+0x8E]` wchodzi do haszu pełnego — §2.17), scena z mową i ze słuchem strażników z hakami WP-10b i bez nich (`co voice` / `co noise game`, A1.4) | tak | max | 11c, 30b | `coop_barrier.*`, `coop_hash.*`, `tools\coop_compare.py` | hak `0x005F52B0` (na czas haszu) | A1.3, A1.4 |
-| **WP-13** Wczytanie bez menu (faza „wczytywanie” z tłumaczem świata i kompletem słuchaczy — wejście i wyjście przez `Det::PhaseEnter / PhaseLeave`; w obozie obejmuje `Initialize` skryptu przed odczytem `0x0050F855` i wiadomość 1001 po nim `0x0050FD3C..0x0050FD58`), `PostInitialize` jako faza (kontekst `PostInit` zamiast rozpoznania po adresie powrotu `0x00510079` z WP-10a), zapis jako `SAVE_POINT` (także szybki zapis kodu 11 i zapis „Sherwood”, który przechodzi przez `0x00511340`), katalog zapisów, blokada kopii na „Continue”, **wstawianie pól profilu `+0x1C/+0x51/+0x53` na czas sesji** (wartości z `SYNC_GO` dostarczy WP-22; w M1 z polecenia testowego) | tak | max | 10b, 30b | `coop_sync.*`, `coop_saveroot.*` | `0x00511340`, `0x0050F1A0`, `0x00404570`, 6 operandów, `0x0052E1B0` | A1.5; A1.2 i i A1.6 na N2 (start misji: `Restart`, okna z danych poziomu, `PostInitialize`, przelot kamery) |
-| **WP-14** Zestaw dla partnera (G1) | skrypty: nie; nagrania: tak, krótko | xhigh | 11c, 13 | `tools\coop_kit.ps1`, `tools\coop_kit\*` | — | próba zestawu na czystym lustrze; ZIP |
+| **WP-11a** ✔ Pomiar przecieków: pułapki sprzętowe DR0–DR3 (okna C / E / A / L, dziewięć grup), warianty A1.2 (a)–(d), (f), (g), (j) po jednym przebiegu — zero rozjazdów; `s5 cam` sondy to nie szum ani kwestia; slot `+0x18` czyta stan taktu (rysowania gry nie — pisze go tylko `MotionSmooth`); `holdrand` z `coop_test` usunięty; `co sound off`. **Lista rysowania, flagi ruchu i `MotionSmooth` przeszły do WP-11b**, pola F czytane w poleceniu — do WP-31a | tak | max | 10b, 01b | `coop_trap.*`, `coop_test.*`, `docs\coop\WP-11a.md` (+ `coop.cpp` 1 linia, `CMakeLists.txt`) | DR0–DR3 + procedura wektorowa (test) | lista pól i miejsc czytających (§2.18); A0.1 |
+| **WP-11b** ✔ Pola ulotne `+0x70/+0x71` (migawka + skutek jednej klatki; `+0x92`, `+0xA0`, `+0xA4`), lista rysowania od nowa w etapie 300 i po pętli okna, strażnik `MotionSmooth` (WP-INT `CoopPending` / `CoopRestorePending` tylko w budowie ON), blok widoku polecenia bez zmian (pola animacji zoomu — WP-13) | tak | max | 11a | `coop_det.*`, `coop_view.*` (+ `motion_smooth.*` WP-INT) | — | A1.2 a–g, j ×3 ✔; trzy testy celowane („bez poprawki rozjazd, z nią nie”); A0.1 |
+| **WP-11c** ✔ Kamera sesji: blok kamery sesji (§4.2) na kanonicznym widoku 1280 × 720 przy zoomie 1, rozkazy kamery kończone w takcie, cele do kamery lokalnej; kamera lokalna po wczytaniu (zoom — nie); blok odkładany na czas pętli okna; nagranie N4 (skryptowa kamera, wyzwalacz testowy `0x004BA4E0`); API `BeforeLoad` / `AfterLoad` / `PhaseEnter` / `PhaseLeave` / `Session`. Otwarte: pierwsza klatka tła okna przed `OnDialog`, pas `FullHeightView` × `UIScale` (§4.1 poz. 38–39) | tak | max | 11b | `coop_cam.*` | — (bez haka; `0x004CDFC0` niepotrzebny) | A1.2 h ×10 ✔; A1.6 na N1, N3, N4 ✔; test celowany (bez kamery sesji rozjazd w takcie 130); A0.1 |
+| **WP-12** ✔ Bariera zapisu (etapy 299 / 850, próba kontrolna HUD `hud press`), hasz pełny `total` / `core` (tłumacz świata — kopia, `0x0058A430` przed haszem, cofnięcie skutków gałęzi zapisu z `[0x006C0BCC]`, maska rozszerzona, `RHGroundMark` w masce), `[el+0x8E]` poza haszem, A1.4. **Znalazł stan sporny** (rysowanie → takt) — do WP-12b | tak | max | 11c, 30b | `coop_barrier.*`, `coop_hash.*` | hak `0x005F52B0` — **stały** (odstępstwo od „na czas haszu”) | A1.3 ✔, A1.4 ✔; hasz pełny równy w tym samym procesie; A0.1 |
+| **WP-12b** ✔ (dodany po WP-12) Stan sporny: `S+0x193 = 1`, prostokąty PC / NPC, sortowanie `RHTitbits` przed fazą poleceń i po pętli okna (etap 395 — ostatnie z 24 miejsc potoku); w haszu kanoniczny licznik programu SI, pięć nowych cięć (wskaźniki, bajty niezainicjowane), pola tylko-rysowania LOKALNE; migawka po takcie odrzucona | tak | max | 12 | `coop_contest.*`, `coop_hash.cpp` | `0x00410010` — tylko test (`ailog`) | hasz pełny `total` i `core` równy między procesami w każdym takcie N1 / N3 / N4 (40 / 5 ms, HD, klatki pośrednie; N3 HD — poza kamerą z wczytania, domknięte w WP-13); A0.1 |
+| **WP-13** ✔ Wczytanie bez menu (`co load`, `Sync::RequestLoad`; faza `Load` z `Initialize` w każdym nowym `RHGame` i wiadomością 1001 w obozie), `PostInitialize` jako faza z bramką (etap 250), H0, kamera sesji z bajtów pliku (`Hash::SetRawWatch`), `SAVE_POINT` wołający zapis wprost (bez bramki `0x004C7C90`, licznik `[0x006C0BCC]` zachowany), katalog `Data\Savegame_coop`, blokada kopii na „Continue”, pola profilu (`InsertProfile` / `RestoreProfile`); `kMaxStages` 32 (WP-INT); poza listą: `coop_cmd` (`SAVE_POINT` → `Sync::SavePoint`), `coop_hash` (`SetRawWatch`) | tak | max | 10b, 30b | `coop_sync.*`, `coop_saveroot.*` | `0x00511340`, `0x0050F1A0`, `0x00404570`, `0x004C3740`, `0x00578D80` (filtr powrotu `0x0050FD5D`), 6 operandów, `0x0052E1B0` | A1.5 ✔; A1.2 (i) na N2 ×3 ✔ (bez przelotu kamery); N3 w HD ✔; dwie instancje z tym samym plikiem ✔; obóz F3 ✔; A1.6 na N2 — w G0 ✔ |
+| **WP-14** (trwa) Zestaw dla partnera (G1): stan w folderze co-op, nagrania N1–N4 (N2 z `N2Start`), `co load <slot>` z menu | skrypty: nie; nagrania: tak, krótko | xhigh | 11c, 13, G0 ✔ | `tools\coop_kit.ps1`, `tools\coop_kit\*` | — | próba zestawu na czystym lustrze; ZIP |
 | **WP-15** (warunkowy) Zamienniki funkcji przestępnych | tak | max | G1a / G1 | `src\coop\coop_fmath.*` | 14 miejsc w kodzie gry + `_CIpow`, `_CIacos` (§4.6 pkt 3) | ponowne G1 |
 | **WP-20** ✔ Rdzeń lockstep bez gry: 2–4 graczy, kolejność rotowana, okno ramek, wymiana haszy | nie | max | 02 | `coop_lockstep.*`, `coop_proto_lockstep.h`, `tools\cooptest\lockstep\*` | — | L0–L8 zaliczone (kolejność, bramka, nadrabianie, zmiana D, różnica haszy, epoki, integracja z `coop_net`) |
-| **WP-21a** Bramka taktu i ramki w jednej instancji (lockstep zamiast kolejki z 10a — ramka zamykana w `kCloseFrame` 100, nie w etapie 400): `coop_lockstep.cpp` do `src\CMakeLists.txt`; obiekt `Lockstep` jako wskaźnik tworzony z sesją; etapy 100 / 200 / 900; `Net::SetFrameWindow(ls.Window())` po `Attempt()` przed wysłaniem, po `Complete()`, po `BeginEpoch` / `EndEpoch`, u klienta przed `Join()`; `Wait` / `NoEpoch` → takt pominięty, `Run` → `Items()` (polecenia sesji, potem gracze), `o_EngineTick`, `Complete(hasz lekki)` (`Hash::LightTick()` / `Valid()` z WP-10b); `Hint()` → `PacerHint()` (WP-20 §6) | tak | max | 12, 13, 20 | `coop_lockstep.*`, `coop_cmd.*`, `coop_session.*` | — (etapy potoku) | gra z D = 3 przeciw sobie; powtórka równa nagraniu |
-| **WP-21b** Dwie instancje: uzgodnienie, przekazywanie ramek, polecenia gospodarza u klienta. `coop_net.cpp` do `src\CMakeLists.txt` (`ws2_32 bcrypt delayimp`, `/DELAYLOAD`); **`Net` nigdy obiektem statycznym** — wskaźnik na `co host` / `co join`, `Shutdown()` przy wyjściu z gry; `Poll()` w pulsie (priorytet 100) z dławieniem (puls do ~730 000/s); reguły typów `INPUT` (`kNetWindowed`, `kNetStamp`, `kNetRelay`); okno zaparkowane przed `Join`, przy `LinkLost`, w SYNC; reguła „SYNC albo PARK do każdego połączonego przed pierwszą ramką epoki”. Opcja: `Net::SetRelayMask()` w `coop_net` (relay tylko do składu epoki — PARK zbędny) | tak | max | 21a, 02 | `coop_session.*`, `coop_net.*`, `coop_cmd.*` | — | A2.1 (wspólny start ręcznie przez `co load`) |
-| **WP-21c** Walidacja poleceń (lista dozwolonych z zakresami, §3.7; treści zdarzeń transport nie sprawdza), zestawienie danych z językiem, narzędzia `co lag`, `co freeze`, `co corrupt` (`Net::SetSimLag`, `DebugStall`, `DebugSendRaw`); dobór D z RTT (§3.4) | tak | max | 21b | `coop_valid.*`, `coop_session.*`, `tools\cooptest\net\*` (błędne ramki) | — | A2.2, A2.3, A2.5 |
-| **WP-22** SYNC: przesył pliku (`Net::SendFile`), epoki ze składem graczy i D0 (`BeginEpoch` u wszystkich z tą samą maską), `PostInitialize` przed taktem 0 i H0 po niej, sześć bajtów tłumacza dla tłumaczy graczy, READY / GO (z polami profilu gospodarza; ziarno przez `Det::SetSessionSeed`), kamera lokalna po wczytaniu | tak | max | 21c | `coop_sync.*`, `coop_session.*` | — | A2.4 |
-| **WP-31a** Widoki graczy: węzły zaznaczenia, F, tłumacz na gracza w dwóch instancjach, konteksty, trasowanie zdarzeń logiki do właściciela bohatera (§3.2: `HolderOf` zamiast zaznaczenia silnika z WP-10a; **zdarzenie z argumentem 0 z uchwytu zdarzenia gracza p — 18(0) z `0x004DC331` przy zaznaczeniu z zastąpieniem — zostaje w widoku p**); blok `Tick` `0x004C7633` odtwarzany domyślnie razem z F gracza (`co tickblock replay`, §12 domyślne 8) | tak | max | 22, G1, 30a (Q14) | `coop_view.*`, `coop_cmd.*` | — | dwóch grających, 2 000 taktów równo; zaznaczenie z zastąpieniem jednego gracza nie odznacza bohaterów drugiego |
+| **WP-21a** Bramka taktu i ramki w jednej instancji (lockstep zamiast kolejki z 10a — ramka zamykana w `kCloseFrame` 100, nie w etapie 400): `coop_lockstep.cpp` do `src\CMakeLists.txt`; obiekt `Lockstep` jako wskaźnik tworzony z sesją; etapy 100 / 200 / 900; `Net::SetFrameWindow(ls.Window())` po `Attempt()` przed wysłaniem, po `Complete()`, po `BeginEpoch` / `EndEpoch`, u klienta przed `Join()`; `Wait` / `NoEpoch` → takt pominięty, `Run` → `Items()` (polecenia sesji, potem gracze), `o_EngineTick`, `Complete(hasz lekki)` (`Hash::LightTick()` / `Valid()` z WP-10b); `Hint()` → `PacerHint()` (WP-20 §6). **Po M1**: start epoki na bramce wczytania (etap 250 `coop_sync`: takt 0 po `PostInitialize`, przytrzymanie jak `co load … hold` / `Sync::Go()`; `Sync::LastLoad()` daje plik, CRC, drogę i H0); hasz między maszynami — lekki w każdym takcie w `INPUT`, pełny **`core`** (nie `total`) co N taktów (G0 §6 pkt 1); **nadrabianie (`CatchUp`, takty bez klatki)** — sprawdzić, że pola ulotne, stan sporny i kolejność `RHTitbits` (rodzaje 5 / 6, [N]) trzymają się bez klatek: powtórka N1 / N3 z `co catchup`, hasz pełny `core` równy; etapy z priorytetami spoza `coop_tick.h` dopisać tam przez WP-INT; miejsc 32 (26 zajęte) | tak | max | 12 ✔, 13 ✔, 20 ✔, G0 ✔; tor gry po WP-14 | `coop_lockstep.*`, `coop_cmd.*`, `coop_session.*` | — (etapy potoku) | gra z D = 3 przeciw sobie; powtórka równa nagraniu (hasz lekki, losowania, X / R, `core`); nadrabianie bez rozjazdu; A0.1 |
+| **WP-21b** Dwie instancje: uzgodnienie, przekazywanie ramek, polecenia gospodarza u klienta. `coop_net.cpp` do `src\CMakeLists.txt` (`ws2_32 bcrypt delayimp`, `/DELAYLOAD`); **`Net` nigdy obiektem statycznym** — wskaźnik na `co host` / `co join`, `Shutdown()` przy wyjściu z gry; `Poll()` w pulsie (priorytet 100) z dławieniem (puls do ~730 000/s); reguły typów `INPUT` (`kNetWindowed`, `kNetStamp`, `kNetRelay`); okno zaparkowane przed `Join`, przy `LinkLost`, w SYNC; reguła „SYNC albo PARK do każdego połączonego przed pierwszą ramką epoki”. Opcja: `Net::SetRelayMask()` w `coop_net` (relay tylko do składu epoki — PARK zbędny). **Po M1**: wspólny start ręcznie — `co load <slot> hold` z **menu głównego** w obu instancjach (WP-13 ✔; slot inny niż `Restart`; wczytanie innego poziomu z wnętrza poziomu omijać do A2.6), porównanie H0 `core` + kamera z `Sync::LastLoad()`, start epoki po `co go` u obu | tak | max | 21a, 02 | `coop_session.*`, `coop_net.*`, `coop_cmd.*` | — | A2.1 (wspólny start ręcznie przez `co load`); A0.1 |
+| **WP-21c** Walidacja poleceń (lista dozwolonych z zakresami, §3.7; treści zdarzeń transport nie sprawdza), zestawienie danych z językiem, narzędzia `co lag`, `co freeze`, `co corrupt` (`Net::SetSimLag`, `DebugStall`, `DebugSendRaw`); dobór D z RTT (§3.4). **Po M1**: uzgodnienie (§4.7) niesie `FullHeightView` i `UIScale` — dopóki pas w przycięciach kamery w takcie zależy od nich (§4.1 poz. 38), różne wartości to twardy warunek w `HELLO`; po WP-INT „pas kanoniczny w kontekstach symulacji” (zlecenie sesji głównej) warunek wypada; A2.3 przy prawdziwym nadrabianiu — hasz pełny `core` | tak | max | 21b | `coop_valid.*`, `coop_session.*`, `tools\cooptest\net\*` (błędne ramki) | — | A2.2, A2.3, A2.5; A0.1 |
+| **WP-22** SYNC: przesył pliku (`Net::SendFile`), zapis jako `CoopSync` w folderze co-op odbiorcy, epoki ze składem graczy i D0 (`BeginEpoch` u wszystkich z tą samą maską), READY / GO (ziarno przez `Det::SetSessionSeed`; pola profilu `+0x1C`, `+0x53` — **bez `+0x51`**). **Gotowe z WP-13 / G0** (używać, nie budować): wczytanie bez menu (`Sync::RequestLoad`), fazy `Load` / `PostInit`, bramka 250 (`PostInitialize` przed taktem 0, przytrzymanie do `SYNC_GO`), sześć bajtów tłumacza, kamera sesji z bajtów pliku, H0 = `Hash::DeepLoad` — **porównanie `core` + kamera, `total` tylko w logu**, `InsertProfile` / `RestoreProfile`. **Do zrobienia po M1**: zoom i stan „lupy” lokalne po wczytaniu (WP-11c §7 pkt 3: nie przez cel `+0x4764` zaraz po odczycie); `Profiles` folderu co-op bez wstawionych pól (przywracanie wokół `0x0055E160`); start misji z przelotem kamery skryptu w `PostInitialize` — zestaw z Emb01 / S01 / S03 / S05 (N2 go nie ma); **A2.6 — awaria wczytania innego poziomu z wnętrza poziomu** (HE → SA; najpierw powtórzenie z co-op i bez — gra czy moduł; plan B §10 R20) | tak | max | 21c | `coop_sync.*`, `coop_session.*` | — | A2.4, **A2.6**; A0.1 |
+| **WP-31a** Widoki graczy: węzły zaznaczenia, F, tłumacz na gracza w dwóch instancjach, konteksty, trasowanie zdarzeń logiki do właściciela bohatera (§3.2: `HolderOf` zamiast zaznaczenia silnika z WP-10a; **zdarzenie z argumentem 0 z uchwytu zdarzenia gracza p — 18(0) z `0x004DC331` przy zaznaczeniu z zastąpieniem — zostaje w widoku p**); blok `Tick` `0x004C7633` odtwarzany domyślnie razem z F gracza (`co tickblock replay`, §12 domyślne 8). Po M1: F pisane przez rysowanie (`E+0x4718`, `+0x471A`, `+0x6C..+0x70`; WP-11a §5.3) i czytane w poleceniu (ramka `E+0x72/+0x73`, przeciąganie `+0x88..0x8A`, strefa `+0xC4..0xCB`) — lista w §2.18; ramka zaznaczania i test trafienia są już deterministyczne (WP-12b) | tak | max | 22, G1, 30a (Q14) | `coop_view.*`, `coop_cmd.*` | — | dwóch grających, 2 000 taktów równo; zaznaczenie z zastąpieniem jednego gracza nie odznacza bohaterów drugiego |
 | **WP-31b** Kamera lokalna przy cudzych poleceniach (także odróżnienie środkowania z polecenia od rozkazu, §4.2), wygląd zaznaczenia cudzych graczy w RHGame (13–16, 18 — tylko w misji; w obozie lista paneli jest wspólna, WP-30c; czy panele `0x005D9090` są wspólne), okno w środku polecenia w dwóch instancjach (mechanizm `OnDialog` z WP-10a), plan B celu pod kursorem | tak | max | 31a | `coop_view.*`, `coop_cmd.*`, `coop_modal.*` (część poleceń) | — | A3.3; ślad kamery |
 | **WP-32** Blokady zaznaczenia: filtr, przerywnik bez zmiany właścicieli (kody 28 / 29), akcje „cała drużyna” rozwijane na bohaterów gracza, porzucanie zdarzeń o nietrzymanym bohaterze, bohater z posiłków „niczyj” (§5.3); **polecenia HUD `HUD_HERO_STATE`, `HUD_PANEL_ACTION`** (przechwycenie w kodzie HUD, wykonanie w fazie poleceń, reguła blokad — §2.16, §3.3) | tak | max | 31a | `coop_lock.*`, `coop_cmd.*` (polecenia HUD) | `0x00493A80` albo `0x004C7F50` (wybór w pakiecie, §3.8); miejsca wołania w HUD z §3.8 | część A3.1 o blokadach; portrety bez naruszeń bariery |
 | **WP-33a** Długie testy dwóch graczy: scenariusze, poprawki | tak | max | 31b, 32 | `tools\coop_scn\*`, `tools\coop_lab.ps1`, pliki poprawek wskazane w raporcie | — | A3.1 |
 | **WP-33b** „Małpa”, cztery instancje, poprawki | tak | max | 33a | jak wyżej | — | A3.2, A3.4 |
-| **WP-40** Tło bez fokusu, statusy okien („czeka: <gracz>” — przez wywołanie zwrotne punktu `OnDialog` z `coop_cmd`), `coop_lab.ps1 -Focus`; punkt w `watchdog.cpp` przez WP-INT | tak | max | 22 | `coop_modal.*`, `tools\coop_lab.ps1` | IAT `SetCursorPos`, `ClipCursor`, `ShowCursor` | A4.4 |
+| **WP-40** Tło bez fokusu, statusy okien („czeka: <gracz>” — przez wywołanie zwrotne punktu `OnDialog` z `coop_cmd`; w tablicy obserwatorów jest miejsce — 16, G0), `coop_lab.ps1 -Focus`; punkt w `watchdog.cpp` przez WP-INT | tak | max | 22 | `coop_modal.*`, `tools\coop_lab.ps1` | IAT `SetCursorPos`, `ClipCursor`, `ShowCursor` | A4.4 |
 | **WP-41a** Przebieg gospodarza: wykrycie wczytania, start misji, zapis jako `SAVE_POINT` w sesji, `CONFIRM_CLOSE` po „nie” w oknie z `Tick` (okno z przycisku HUD — lokalnie), zmiana opcji profilu w trakcie epoki → SYNC, obóz przejściowy; **kody 41 / 44 w klasie SESJA wykonywane u gospodarza od razu, poza ramką** (WP-10a wkłada je dziś do ramki), 41 kończy epokę → SYNC z `Restart` | tak | max | 22, 33a | `coop_flow.*`, `coop_cmd.*` (klasa 41 / 44) | `0x0050F710` | A4.1, A4.2 |
 | **WP-41b** Przebieg klienta: koniec misji, blokady akcji (przyciski HUD `pGame+0x27D0` / `+0x28BC`, opcje profilu), **pytanie okna komunikatu / potwierdzenia zablokowane** („czeka na gospodarza”), wykonanie `CONFIRM_CLOSE`, czekanie | tak | max | 41a | `coop_flow.*` | `0x00512310`, `0x005368D0` (albo slot `0x00536500`); `0x00512CB0`, `0x00512EB0` tylko w razie potrzeby (§3.8) | A4.5; część A4.4 |
-| **WP-42** Rozjazd: pierścień, zrzuty, resync z tabelą blokad | tak | max | 22, 32 | `coop_session.*`, `coop_hash.*` | — | A4.3 |
+| **WP-42** Rozjazd: pierścień, zrzuty, resync z tabelą blokad; hasz pełny `core` i części (`DiffParts`, spis bloków) do wskazania winnego; wskaźniki w strumieniu (dziś wycięte) — tłumaczenie wskaźnik → id, jeśli resync tego potrzebuje [N] | tak | max | 22, 32 | `coop_session.*`, `coop_hash.*` | — | A4.3 |
 | **WP-43** Rozłączenia, powroty, zwolnienie blokad — odejście i powrót jako nowe epoki (SYNC / PARK, §3.5), „graj dalej” bez gracza | tak | max | 42 | `coop_session.*`, `coop_net.*` | — | A4.6 |
 | **WP-44** Zabezpieczenia w sesji: nasłuch na żądanie, odmowa przy uprawnieniach administratora i przy `-GAMEPAD` (§5.1), „wrogi klient” | tak, krótko | max | 43 | `coop_session.*`, `tools\cooptest\net\*` | — | A4.7 |
 | **WP-50** Nakładka i strona panelu: otwarcie sesji, dołączenie, stan, znaczniki | tak | xhigh | 41b | `coop_ui.*`; przez WP-INT `settings_menu.cpp`, `ddm_present.cpp` | — | §5.1 z panelu, zrzuty `-ShotOut` |
 | **WP-51** Paczka testowa (skrót bez uprawnień), instrukcja (zapora, router, hasło), zbieranie logów | nie | xhigh | 44 | `tools\coop_collect.ps1`, `tools\make_coop_test.ps1`, `docs\COOP_TEST_PL.md` | — | paczka rozpakowana na lustrze działa od zera |
 | **WP-70…** Rundy poprawek po G2 / G3 | tak | max | G2 | według zgłoszenia | — | powtórzenie scenariusza z logu |
 | **WP-60** Obóz w lockstepie: SYNC w obozie (zapis na żądanie; faza wczytywania z `Initialize` i wiadomością 1001 — od WP-13), drużyna ze strefy wyjścia (skrypt, bez kodu co-op), panele drużyny wspólne — 18(0) z zaznaczenia z zastąpieniem jednego gracza zdejmuje wszystkie: odbudowa listy z tabeli blokad po fazie poleceń albo zachowanie gry (§5.8); hasz pełny bez pierwszego bloku `Campaign.bck`; [N] z WP-30c §11 (rozkazy `Initialize` po odczycie, `[pc+0x5E8]`, `[kampania+0x148]`) | tak | max | G2, 30c ✔ | `coop_camp.*`, `coop_flow.*` | — | A6.1 |
-| **WP-61** Akcje interfejsu obozu: **`CAMP_ACTION(SEND)`** z ikony `+0x21E4` (`0x00578D80(0, 1000)`) — każdy gracz, w kontekście polecenia p, stan ikony z zaznaczenia lokalnego; V `+0x27D0` — gospodarz: `SAVE_POINT` „Sherwood”, pytanie, kod 41 poza ramką; mapa (`+0x22B0`, `+0x28BC` / kod 44, 41 przy `[pGame+0x57]`) — gospodarz, po zamknięciu zapis obozu na żądanie i SYNC; przewijanie `+0x1C48` / `+0x1D14` lokalne | tak | max | 60 | `coop_camp.*`, `coop_proto_cmd.h` | miejsce wołania ikony `0x00510CAC..0x00510CBD`; uchwyty z WP-30b §4 i WP-30c §2–§4 | A6.2 |
+| **WP-61** Akcje interfejsu obozu: **`CAMP_ACTION(SEND)`** z ikony `+0x21E4` (`0x00578D80(0, 1000)`) — każdy gracz, w kontekście polecenia p, stan ikony z zaznaczenia lokalnego; V `+0x27D0` — gospodarz: `SAVE_POINT` „Sherwood”, pytanie, kod 41 poza ramką; mapa (`+0x22B0`, `+0x28BC` / kod 44, 41 przy `[pGame+0x57]`) — gospodarz, po zamknięciu zapis obozu na żądanie i SYNC; przewijanie `+0x1C48` / `+0x1D14` lokalne | tak | max | 60 | `coop_camp.*`, `coop_proto_cmd.h` | miejsce wołania ikony `0x00510CAC..0x00510CBD` (sam `0x00578D80` ma już hak `coop_sync` — nie drugi hak na tym adresie); uchwyty z WP-30b §4 i WP-30c §2–§4 | A6.2 |
 | **WP-62** Koniec misji w punktach wyjścia przez gospodarza (warunek liczy skrypt poziomu — `CheckVictoryCondition` / #178, §5.7; znaczenie `[pc+0x5E8]` — pułapka); przejścia misja ↔ obóz u wszystkich | tak | max | 61 | `coop_flow.*`, `coop_camp.*` | — (nic do przechwycenia, WP-30c §6) | A6.3 |
 | **WP-63** Kampania: trzy misje, zapis i powrót | tak | xhigh | 62 | `tools\coop_scn\*`, poprawki | — | A6.4 |
-| **WP-INT** Integracja na zlecenie (zmiana pliku wspólnego) | tak | max | — | pliki wspólne | — | budowa + A0.1 |
+| **WP-INT** Integracja na zlecenie (zmiana pliku wspólnego). **Zaległe po M1** (jedno zlecenie w fali 5, przed M3 — A3.1 gra w różnych rozdzielczościach; chwilę wybiera sesja główna): pas kanoniczny (80) w przycięciach `widescreen_patch.cpp` w kontekstach `≠ Live` (§4.1 poz. 38); punkt fasady „tło okna w fazie” w `timing.cpp` / `ui_scale.cpp` (poz. 39); priorytety etapów spoza `coop_tick.h` do nagłówka; usunięcie martwego `FromPostInitialize`; komentarze `coop.h` (`ClaimDialog` — właściciel `coop_cmd`) i `coop.cpp` (kolejność instalacji); takt sesji w `co stat`; `[Coop] InputDelay` przycięte do 15 | tak | max | — | pliki wspólne | — | budowa + A0.1 |
 
 (*) własny hak tylko wtedy, gdy adresu nie zajął `view_zoom.cpp` / `ui_scale.cpp` — czyli poza trybem HD, w tym w
 konfiguracji luster 1280×720 (WP-00 §4); w trybie HD punkt fasady.
@@ -1973,9 +2237,9 @@ kampanii — i §4 — HUD).
 | **1** ✔ | WP-01b | WP-02, WP-30b | `coop_lab.ps1`, `coop_compare.py`, `coop_scn` / `coop_net.*`, `coop_proto_net.h`, `tools\cooptest\net` / notatka |
 | **2** ✔ | WP-00 (razem z uzupełnieniami laboratorium z WP-01a) | WP-20 (WP-30c nieuruchomiony → fala 3) | pliki wspólne, `coop.*`, `coop_tick.*`, zaślepki, `coop_lab.ps1` (`-Start`) / `coop_lockstep.*`, `coop_proto_lockstep.h`, `tools\cooptest\lockstep` (poza źródłami DLL) |
 | **3** ✔ | WP-10a → WP-10b | WP-30c (WP-14 i WP-51 nieuruchomione → fala 4) | `coop_cmd`, `coop_proto_cmd.h`, `coop_test`, `coop_lab.ps1` (`Enter-FromMenu`, `-Run`), `coop.cpp` (1 linia, WP-INT), potem `coop_det`, `coop_hash` / `docs\coop\WP-30c.md` |
-| **4** (trwa) | WP-11a (trwa) → WP-11b → WP-11c → WP-12 → WP-13 (z nim A1.2 i — N2 od startu misji) → nagrania do WP-14 | WP-14 (skrypty), WP-51 (szkic instrukcji) — gdy pozwala limit | szeregowo / `tools\coop_kit*` / `docs\COOP_TEST_PL.md`, `coop_collect` |
-| — | **G0**; zestaw do partnera, **G1** w tle | | |
-| **5** | WP-21a → WP-21b → WP-21c → WP-22 | — | szeregowo |
+| **4** ✔ | WP-11a → WP-11b → WP-11c → WP-12 → WP-12b (dodany) → WP-13 (z nim A1.2 i — N2 od startu misji) | — (WP-14 i WP-51 nieuruchomione w tej fali) | szeregowo |
+| — | **G0 ✔** (GO, `83659e1`); **WP-14 — trwa** (zestaw do partnera; uruchamia instancje gry, więc zajmuje tor gry); potem **G1** w tle | WP-51 (szkic instrukcji) — gdy pozwala limit | `tools\coop_kit*` / `docs\COOP_TEST_PL.md`, `coop_collect` |
+| **5** | WP-21a → WP-21b → WP-21c → WP-22 (WP-21a startuje, gdy WP-14 zwolni tor gry); WP-INT z zaległymi po M1 — w tej fali, przed M3 | — | szeregowo |
 | **6** | (po G1) WP-31a → WP-31b → WP-32 → WP-33a → WP-33b | — | szeregowo |
 | **7** | WP-40 → WP-41a → WP-41b → WP-42 → WP-43 → WP-44 → WP-50 | WP-51 | szeregowo / paczka i instrukcja |
 | — | **G2** | | |
@@ -2021,7 +2285,13 @@ Od fali 3 praca jest w większości szeregowa — prawie wszystko wymaga gry, a 
 16. **Najpierw pomiar, potem hipoteza**; niesprawdzone oznaczać [N]. Raport krótko, po polsku, ze ścieżkami
     bezwzględnymi.
 17. **Potok i puls** (§3.8): moduł rejestruje etapy i puls z własnego `Install()`; takt wstrzymuje tylko etap ≤ 299;
-    każda funkcja pulsu sama się dławi (puls bywa wołany ~730 000 razy/s).
+    każda funkcja pulsu sama się dławi (puls bywa wołany ~730 000 razy/s). Miejsc: etapy 32 (26 zajętych), obserwatorzy
+    pętli okna 16 (6 zajętych) — `Tick::AddStage` i `AddDialogObserver` przy braku miejsca zwracają `false`: sprawdzać
+    wynik i pisać do logu.
+18. **Rysowanie a symulacja** (§2.18): pole, które rysowanie pisze między taktami, a symulacja czyta, dostaje w fazach
+    symulacji wartość kanoniczną „jak po jednej klatce” — nie migawkę sprzed rysowania (WP-12b); pole czytane tylko przez
+    rysowanie zostaje LOKALNE i wypada z haszu pełnego. Każdy nowy kanał sprawdza bariera i hasz pełny `core` między
+    dwoma procesami (40 ms, 5 ms, HD).
 
 ---
 
@@ -2029,25 +2299,30 @@ Od fali 3 praca jest w większości szeregowa — prawie wszystko wymaga gry, a 
 
 | # | Ryzyko | Jak i kiedy mierzone | Plan B |
 |---|---|---|---|
-| R1 | Widok w symulacji: dalsze odczyty kamery, zoomu, viewportu w takcie (przez metody wirtualne); cudze zdarzenie wykonane przy innej kamerze; pętla okna rysująca w środku fazy; przyczyna rozjazdu `s5 cam` z sondy wciąż nieznana (kandydaci z kodu: zapisy F z rysowania, `WorldToScreen` w geście, `[tr+0x1F]` w `Tick`, szum otoczenia ze źródeł dźwięku włączanych przez rysowanie — §4.1 poz. 33 — i koniec kwestii z aktualizacji dźwięku, poz. 20; dwa ostatnie mają już haki WP-10b) | pułapki A1.6, warianty A1.2 (M1, WP-11a — trwa); A3.1 (M3) | neutralizacja miejsca po miejscu; cel rozstrzygany u nadawcy (§4.4); stop na G0 |
+| R1 | Widok w symulacji — **w jednej instancji domknięte** (M1: A1.2 i A1.6 ✔ na N1–N4, kamera sesji, lista rysowania, stan sporny; `s5 cam` się nie odtwarza). Zostaje: cudze zdarzenie wykonane przy innej kamerze i rozdzielczości w dwóch instancjach; rozkaz kamery wykonany w poleceniu; pas `FullHeightView` (R21), tło okna przed `OnDialog` (R22) | A3.1 (M3), WP-31b | neutralizacja miejsca po miejscu; cel rozstrzygany u nadawcy (§4.4) |
 | R2 | Różne wyniki x87 (także między rdzeniami P i E) | G1a (plik użytkownika jest, czeka na partnera), G1 | §4.6: pomiar częstości, resync, WP-15, przypięcie wątku gry |
-| R3 | Czas rzeczywisty w logice: wątek drogi, słuch strażników (§4.1 poz. 33) i koniec kwestii mówionej (poz. 20) — zneutralizowane w WP-10b (A1.1 przy 5 ms i obciążeniu ✔); zostaje kanał jeszcze nieznaleziony (koniec kwestii wyszedł dopiero w pomiarze, statycznie go przeoczono) | A1.2 e, f, g (WP-11a); A1.4 | synchronizacja; hak na wywołanie zwrotne jak `0x005A8B70`; czas w taktach zamiast czasu rzeczywistego (np. koniec kwestii z długości w banku) |
+| R3 | Czas rzeczywisty i klatki w logice: wątek drogi, koniec kwestii mówionej (poz. 20), pola ulotne, stan sporny (poz. 36), `MotionSmooth` (poz. 37) — zneutralizowane w M1 (A1.1, A1.2, A1.4 ✔; hasz pełny równy między procesami przy 40 / 5 ms i w HD); słuch strażników nieczynny w danych gry (G0). Zostaje kanał jeszcze nieznaleziony — trzy ostatnie wyszły dopiero w pomiarze (kwestia — w powtórce 5 ms, stan sporny — w haszu pełnym), statycznie je przeoczono | hasz pełny `core` w G1, A2.x, A3.1, A3.2; bariera | synchronizacja; hak na wywołanie zwrotne jak `0x005A8B70`; wartość kanoniczna „jak po jednej klatce” (§9 pkt 18); czas w taktach zamiast czasu rzeczywistego |
 | R4 | Tłumacz na gracza: podstawianie pary wskaźników, ukryci słuchacze, trasowanie zdarzeń logiki do właściciela (w tym zdarzenia z argumentem 0 z polecenia gracza — 18(0)); symulacja poza `Tick` (uchwyty poleceń, `PostInitialize`) — przeoczony kanał | WP-10a ✔ w jednej instancji (drugi obiekt, cykl życia, gesty); WP-31a (dwie instancje), bariera A1.3 | plan B z §3.3 (przechwytywanie u słuchacza silnika) |
-| R5 | Interfejs zmienia symulację z pominięciem zdarzeń — w misji (portrety: `0x004A05A0`, akcja upuszczona na portret `0x004E17C0` — znane z WP-30b §4), w obozie znane w całości (WP-30c ✔): ikona → skrypt, przycisk V, mapa kampanii, przewijanie lokalne | bariera A1.3 (z próbą kontrolną), A3.2, A6.1, A6.2 | `HUD_HERO_STATE`, `HUD_PANEL_ACTION` (WP-32), `CAMP_ACTION` (WP-61), `SAVE_POINT`; nowe przypadki jako polecenie; rzadkie — blokada + resync |
+| R5 | Interfejs zmienia symulację z pominięciem zdarzeń — w misji (portrety: `0x004A05A0`, akcja upuszczona na portret `0x004E17C0` — znane z WP-30b §4), w obozie znane w całości (WP-30c ✔): ikona → skrypt, przycisk V, mapa kampanii, przewijanie lokalne | bariera A1.3 ✔ (próba kontrolna `panel+0x5FC` wskazana), A3.2, A6.1, A6.2 | `HUD_HERO_STATE`, `HUD_PANEL_ACTION` (WP-32), `CAMP_ACTION` (WP-61), `SAVE_POINT`; nowe przypadki jako polecenie; rzadkie — blokada + resync |
 | R6 | Nasłuch z internetu: błąd w parserze albo w kodzie gry osiągalny z sieci | A0.4 zaliczone w pętli zwrotnej (z fuzzem); A2.5, A4.7 („wrogi klient”); [N] prawdziwe łącze, NAT, IPv6, Zapora (§3.7) | §3.7; w razie wątpliwości VPN zamiast otwartego portu |
 | R7 | Okna modalne z wyborem; pętle okien w środku fazy; koniec misji; przerywniki | listy z WP-30a / WP-30b / WP-30c gotowe; WP-10a ✔ (pętla w `Live`), A4.4, A4.5, G2 | `CONFIRM_CLOSE`, pytanie tylko u gospodarza; resync jako siatka |
-| R8 | Wczytanie bez menu zawodzi (menu główne, otwarte okna, obóz — w obozie wczytanie idzie zwykłą drogą stanu 7, WP-30c Q23) | A1.5 | klient dołącza z misji; awaryjnie jedno kliknięcie „Wczytaj” |
+| R8 | Wczytanie bez menu zawodzi (menu główne, otwarte okna, obóz) — **zrobione i zmierzone** (WP-13, G0: z menu, w miejscu, obóz F3; A1.5 ✔); zostaje wczytanie innego poziomu z wnętrza poziomu (R20) i otwarte okna w chwili SYNC | A1.5 ✔; A2.4, A2.6 | klient dołącza z menu; awaryjnie jedno kliknięcie „Wczytaj” |
 | R9 | Obóz wspólny — mechanika znana (WP-30c ✔: strefa wyjścia, skrypt, pięć przycisków); zostają: SYNC w obozie po mapie (czy rozkazy z `Initialize` przeżywają odczyt [N]), panele zdejmowane przez 18(0) z zaznaczenia innego gracza | A6.1, A6.2 (WP-60, WP-61) | zakres obozu etapami: najpierw wybór drużyny i start, zajęcia później |
-| R10 | Zależność od wskaźników / sterty; niezainicjowana pamięć | A1.2, A3.2, G1 | poprawka punktowa; częstszy resync |
+| R10 | Zależność od wskaźników / sterty; niezainicjowana pamięć — w strumieniu `Serialize` znalezione (surowe wskaźniki, bajty stosu, licznik SI jako różnica adresów; §4.1 poz. 19), symulacji nie zmieniały | A3.2, G1; WP-42 | wycięte z haszu; tłumaczenie wskaźnik → id przy resync; poprawka punktowa; częstszy resync |
 | R11 | Blokady a skrypty: suma zaznaczeń, bohaterowie „niczyi”, przerywniki (kody 28 / 29), samouczek | Q3 (odpowiedź: skrypt zaznacza tylko #112 — „wszyscy” / „nikt”); M3, M6 | reguły dla wskazanych skryptów |
 | R12 | Praca w tle bez fokusu (historycznie kruche miejsce) | A4.4 | utrata fokusu = wspólna pauza |
 | R13 | TCP: przycięcia przy utracie pakietów; gwiazda podwaja drogę klient–klient (przy 3–4 graczach i D = 3 czekało 47–59 % taktów, WP-20 L2) | histogram w G2 | D z RTT (§3.4), ENet (zgoda) |
 | R14 | Bez uprawnień administratora gra u partnera nie zapisze plików tam, gdzie się spodziewamy | zestaw G1 | instrukcja instalacji poza `Program Files`; `SaveRoot` w profilu użytkownika |
 | R15 | Resync za długi; zapis chwilowo niemożliwy (`0x004C7C90`) | A2.4 | zapis przy najbliższej okazji; pauza z napisem |
 | R16 | RHGame jest ogniwem symulacji (kod 8 z uchwytów kodów 1, 3 / 4) [K, WP-30a] — wykonywany dla poleceń każdego gracza na każdej maszynie; zostaje ryzyko, że jego uchwyty wyglądu (panele HUD) przy cudzych poleceniach psują lokalny HUD albo dalej zmieniają symulację | bariera, A3.1; WP-31b | pomijać tylko uchwyty czysto wyglądowe (13–16, 18) i tylko w misji — w obozie zmieniają wspólną listę paneli (WP-30c), tam pomijać nie wolno |
-| R17 | Profil klienta wpływa na symulację — [K, WP-30b]: trudność `+0x1C`, `+0x53` (§2.17; `+0x51` nie — WP-30c) | A1.5; [N] inne pola → WP-13; #262 (rozdzielczość z profilu) w skrypcie H04 → A3.2 | pola gospodarza w `SYNC_GO` (WP-22), wstawiane na czas sesji (WP-13); albo twardy warunek w `HELLO` |
+| R17 | Profil klienta wpływa na symulację — trudność `+0x1C`, `+0x53` (§2.17; `+0x51` nie — WP-30c, WP-12); [Z, WP-13]: inny profil bez wstawienia — rozjazd od taktu 1186, z wstawieniem — równo; wstawione pola mogą trafić do `Profiles` folderu co-op | A1.5 ✔; #262 (rozdzielczość z profilu — `widescreen_patch` wpisuje tam wartości z INI) w skrypcie H04 → A3.2 | pola gospodarza w `SYNC_GO` (WP-22), wstawiane na czas sesji (`Sync::InsertProfile`, WP-13 ✔), przywracanie wokół `0x0055E160` (WP-22); albo twardy warunek w `HELLO` |
 | R18 | Instancje na jednym PC wpływają na siebie w nieznany jeszcze sposób | A0.3 zaliczone: druga instancja nie zmienia symulacji pierwszej (bit w bit, WP-01b) | osobna sesja Windows albo drugi komputer |
-| R19 | Jeden tor gry = wąskie gardło kalendarza | — | drugi tor decyzją sesji głównej (własne lustra, katalog budowy, port, drzewo robocze) |
+| R19 | Jeden tor gry = wąskie gardło kalendarza (teraz: WP-14 trzyma tor, WP-21a czeka) | — | drugi tor decyzją sesji głównej (własne lustra, katalog budowy, port, drzewo robocze) |
+| R20 | **Awaria przy wczytaniu innego poziomu z wnętrza poziomu** (G0 §6 pkt 2: `co load`, przejście HE → SA, 1 z 7 — HC → HD → HE i SC → SD → EF → EG → TQ przeszły): `ACCESS_VIOLATION` (zapis `0xFDD5E007`) w CRT przy końcu starego `RHGame`, tuż po zwolnieniu obiektów tłumacza; stos `free` ← `0x00552D2B` (w `0x00552C40`) ← `0x00552370` ← `0x004BF918`. Przyczyna nieznana — gra czy moduł co-op [N]. Tą drogą pójdzie SYNC klienta, który jest w innym poziomie (koniec misji, wejście do obozu, dołączenie) | A2.6 (WP-22): powtórzenie HE → SA z co-op i bez (szybki odczyt w grze bez modułu); log `crash_A_probe_HE_to_SA.log` w `tools\out\coop\g0\` | poprawka w module, jeśli to on; jeśli gra — SYNC klienta z innego poziomu zawsze przez menu główne (wyjście do menu, potem wczytanie z menu: 9 / 9 bez błędu w G0) |
+| R21 | Kamera sesji zależna od lokalnej konfiguracji: pas `80 × UIScale` przy `FullHeightView` w przycięciach kamery `widescreen_patch.cpp` także w takcie — przy dolnej krawędzi mapy kopia sesji (pozycja, decyzja środkowania `0x004D90B0` i jej zapis) może się różnić u graczy o innej skali interfejsu | A3.1 z różnymi `UIScale` / `FullHeightView` i celem kamery przy dolnej krawędzi | WP-INT: pas kanoniczny w kontekstach `≠ Live`; do tego czasu twardy warunek w `HELLO` (WP-21c) |
+| R22 | Pierwsza klatka tła okna otwartego w fazie rysowana przed `OnDialog` (§2.18): krok kamery na bloku sesji (mógłby skończyć rozkaz albo wysłać zdarzenie zoomu przez tłumacz świata, gdy skrypt ustawi cel zoomu #21 i w tym samym takcie otworzy okno), `rand()` rysowania z generatora wspólnego — liczba losowań rysowania może zależeć od konfiguracji | A3.1, A3.2 z oknami z danych poziomu w HD i 1280 | WP-INT: punkt fasady „tło okna w fazie” z wywołaniem zwrotnym dla `cam`, `view`, `det`; WP-31b sprawdza w dwóch instancjach |
+| R23 | Takty bez klatki (nadrabianie): pola ulotne, stan sporny i kolejność `RHTitbits` są liczone „jak po jednej klatce”, ale przy prawdziwym nadrabianiu niesprawdzone; rodzaje znaczników 5 / 6 (losujące po kolejności) w nagraniach nie wystąpiły | A2.3 (WP-21a / WP-21c), scena ze znacznikami 5 / 6 | poprawka w `coop_contest` / `coop_det`; nadrabianie z klatką co takt |
+| R24 | Koszt haszu pełnego 6–21 ms (N3 ~21 ms; dwa procesy na jednym PC ~45 ms) — za drogi co takt | H0, resync, co N taktów w A2.x | hasz lekki w każdym takcie, pełny co N taktów i przy SYNC; spis bloków tylko w diagnozie |
 
 Jeśli lockstep padnie na G0 albo G1: zostaje wspólne sterowanie jedną grą przez strumień (Parsec,
 `docs\COOP_PROBE.md`) — bez własnych kamer i blokad.
@@ -2056,31 +2331,33 @@ Jeśli lockstep padnie na G0 albo G1: zostaje wspólne sterowanie jedną grą pr
 
 ## 11. Szacunek zużycia
 
-Miara: świeże sesje subagentów i procent tygodniowego limitu. **Stawki z rzeczywistego zużycia** (WP-10a, WP-10b,
-WP-30c na Opus 5.5): pakiet z wysiłkiem max ~2–3 %, z xhigh liczę ~1,5–2 % (w wersji 2.2: 2,5–3,5 % i 1,5–2,5 %).
-Wszystkie pakiety idą na Opus 5.5 (§8.1). Licznik konta 2026-11-30 (tydzień od 2026-11-29 14:00): **34 % limitu
-wszystkich modeli** — fale 0–3 (11 pakietów; WP-01b i WP-02 dwa razy), plan, audyt, scalenia (w tym na Fable 5.2) i
-przerwane przebiegi. Względem wersji 2.2 urosły: WP-11a (kwestie i szum przed i po hakach, pozostałość `holdrand`),
-WP-31a (18(0) z polecenia gracza, blok `Tick` domyślnie), WP-41a (41 / 44 poza ramką), WP-60 (panele, SYNC po
-mapie); zmalał WP-62 (bez haków na strefy).
+Miara: świeże sesje subagentów i procent tygodniowego limitu. **Stawka z rzeczywistego zużycia**: pakiet na Opus 5.5
+kosztuje **~1–3 %** limitu tygodniowego (M1: siedem przebiegów — WP-11a, 11b, 11c, 12, 12b, 13, G0 — razem ze
+scaleniami i commitami sesji głównej 34 % → 44 %, czyli ~1,4 % na przebieg; pakiety rozpoznania i z długimi seriami
+bliżej 3 %). Wszystkie pakiety idą na Opus 5.5 (§8.1). Licznik konta 2026-11-30 po M1 (tydzień od 2026-11-29 14:00):
+**44 % limitu wszystkich modeli** — fale 0–4, G0, plan, audyt, scalenia (w tym na Fable 5.2) i przerwane przebiegi.
+Względem wersji 2.3 doszły: WP-12b (nieplanowany), zaległy WP-INT po M1, A2.6 w WP-22.
 
 | Odcinek | Pakiety | Sesje | Limit tygodniowy |
 |---|---|---|---|
 | M0 ✔ (+ WP-20) | 01a, 01b, 02, 03, 30a, 30b, 00; 20 | zrobione (~10) | **rzeczywisty** (2026-11-29 ~23:00): 28 % limitu wszystkich modeli i 40 % osobnego limitu Fable — razem z planem, audytem i scaleniami na Fable 5.2 |
 | Fala 3 ✔ | 10a, 10b (M1), 30c (M6) | zrobione (3) | **rzeczywisty**: razem z M0 i scaleniami 34 % (2026-11-30) — ~2 % na pakiet |
-| M1 + zestaw — pozostało | 11a (trwa), 11b, 11c, 12, 13, 14 | 5,5 | ~12–17 % |
-| M2 | 21a, 21b, 21c, 22 (20 ✔) | 4 | ~8–12 % |
-| M3 | 31a, 31b, 32, 33a, 33b | 5 | ~10–15 % |
-| M4 + paczka | 40, 41a, 41b, 42, 43, 44, 50, 51 | 8 | ~15–22 % |
-| **Do G2 — pozostało** | | **~22,5** | **~45–66 %** |
-| M5 poprawki po G2 | 70… (3–5) | 3–5 | ~6–15 % |
-| M6 obóz i kampania + poprawki po G3 | 60, 61, 62, 63, 70… (30c ✔) | 6–8 | ~12–23 % |
-| Sesja główna: zlecanie, przegląd, commity, integracje | | — | ~15–25 % |
-| Zapas na R1–R5 (w tym WP-15) | | 4–7 | ~8–21 % |
+| M1 ✔ + G0 ✔ | 11a, 11b, 11c, 12, 12b, 13; G0 | zrobione (7) | **rzeczywisty**: razem ze scaleniami 44 % (2026-11-30) — ~1,4 % na przebieg |
+| Zestaw dla partnera | 14 (trwa) | 1 | ~1–3 % |
+| M2 | 21a, 21b, 21c, 22 (20 ✔) | 4 | ~4–12 % |
+| WP-INT zaległe po M1 | INT | 1 | ~1–3 % |
+| M3 | 31a, 31b, 32, 33a, 33b | 5 | ~5–15 % |
+| M4 + paczka | 40, 41a, 41b, 42, 43, 44, 50, 51 | 8 | ~8–24 % |
+| **Do G2 — pozostało** | | **~19** | **~19–57 %** (przy stawce M1 ~1,5–2 %: ~30–40 %) |
+| M5 poprawki po G2 | 70… (3–5) | 3–5 | ~3–15 % |
+| M6 obóz i kampania + poprawki po G3 | 60, 61, 62, 63, 70… (30c ✔) | 6–8 | ~6–24 % |
+| Sesja główna: zlecanie, przegląd, scalenia, commity | | — | ~10–20 % |
+| Zapas na R1–R5, R20–R23 (w tym WP-15) | | 4–7 | ~4–21 % |
 
-Razem do pełnej wersji (po G3): **około 120–185 % tygodniowego limitu** — zużyte 34 %, pozostało ~85–150 %, czyli
-co najmniej 1–2 tygodnie samego limitu; w kalendarzu więcej (jeden tor gry, testy z partnerem co kilka dni, nocne
-limity sesji). Punkty wyjścia: G1a (prawie darmo), G0 (po M1, ~15–20 % od teraz), G1.
+Razem do pełnej wersji (po G3): zużyte **44 %**, pozostało **~45–135 %** tygodniowego limitu — przy stawce z M1
+(~1,5–2 % na pakiet) realnie ~65–90 %, czyli razem ~110–135 %; co najmniej jeszcze jeden tydzień limitu, w
+kalendarzu więcej (jeden tor gry, testy z partnerem co kilka dni, nocne limity sesji). M2 (~4–12 %) mieści się w
+bieżącym tygodniu. Punkty wyjścia: G1a (prawie darmo), G1 (po WP-14), G2 (~30–40 % od teraz).
 
 ---
 
@@ -2101,7 +2378,9 @@ limity sesji). Punkty wyjścia: G1a (prawie darmo), G0 (po M1, ~15–20 % od ter
 2. Co-op działa bez uprawnień administratora (start ze skrótu z paczki).
 3. Program tabeli x87 na obu komputerach w fali 0.
 4. W testach także gospodarz gra na osobnym katalogu zapisów (kopia profilu).
-5. Przerywniki: kamera skryptowa nie wstrzymuje skryptu („przeskakuje”).
+5. Przerywniki: kamera skryptowa nie wstrzymuje skryptu („przeskakuje”). Zmierzone w WP-11c: przerywnik ze skryptową
+   kamerą biegnie w co-op w innym tempie niż w grze jednoosobowej (rozkazy kamery kończą się w takcie wydania, nie po
+   przelocie), ale tak samo u każdego gracza; lokalna kamera dojeżdża do celów sama.
 6. Zoom nie zatrzymuje świata.
 7. Hasło sesji obowiązkowe poza testami na jednym PC.
 
@@ -2120,15 +2399,15 @@ limity sesji). Punkty wyjścia: G1a (prawie darmo), G0 (po M1, ~15–20 % od ter
     świat tylko ze skryptów i pliku) — prosta zmiana klasy (§3.2).
 
 **Przyjęte domyślnie po falach 1–2 (wersja 2.2; można zmienić):**
-13. **Opcje gry, które sterują symulacją** (trudność, `[profil+0x51]`, `[profil+0x53]`) w sesji są opcjami
+13. **Opcje gry, które sterują symulacją** (trudność, `[profil+0x53]`) w sesji są opcjami
     gospodarza: `SYNC_GO` je niesie, klient gra z nimi (jego profil na dysku bez zmian), w menu klienta są w sesji
     zablokowane. Alternatywa: twardy warunek w `HELLO` — sesja odmawia, gdy ustawienia się różnią (§3.5 krok 7).
-    **Po WP-30c `[profil+0x51]` steruje tylko wyglądem** — może zostać opcją każdego gracza; wypada z `SYNC_GO`, gdy
-    WP-12 sprawdzi hasz pełny (§2.17).
-14. **Słuch strażników w co-op liczony deterministycznie** (hak `0x0048A830`): szum otoczenia nie zależy od kamery,
-    klatek ani od tego, co akurat gra. WP-10b wybrał wariant „stała”: żadne źródło dźwięku się nie liczy, szum tylko
-    wygasa — w głośnych miejscach (woda, tłum) strażnik słyszy lepiej niż w grze jednoosobowej z dźwiękiem. A1.4
-    mierzy różnicę (`co noise game` = oryginał; §2.9, §4.1 poz. 33).
+    **`[profil+0x51]` steruje tylko wyglądem** (WP-30c) i nie wchodzi do haszu pełnego (WP-12) — jest opcją każdego
+    gracza, wypada z `SYNC_GO` i z blokady menu u klienta (§2.17).
+14. **Słuch strażników w co-op liczony deterministycznie** (hak `0x0048A830`, wariant „stała”: żadne źródło dźwięku
+    się nie liczy, szum tylko wygasa). **Po G0**: w tej wersji gry każde źródło dźwięku ma zasięg 0, więc szum ze
+    źródeł jest zawsze 0 także w oryginale — gracz nie zauważy żadnej różnicy, a hak niczego dziś nie zmienia (§2.9,
+    §4.1 poz. 33; czy go zostawić — „do potwierdzenia” pkt 7).
 15. **Konsola deweloperska** (kat. 0 kod 36) w co-op zablokowana; oszustwa tylko przez `co cheat` (§3.3).
 16. **Okno „cele wykonane / opuścić poziom?”**: pytanie tylko u gospodarza, u klienta napis „czeka na gospodarza”;
     „nie” gospodarza zamyka okno u wszystkich (`CONFIRM_CLOSE`, §5.5).
@@ -2144,6 +2423,18 @@ limity sesji). Punkty wyjścia: G1a (prawie darmo), G0 (po M1, ~15–20 % od ter
 19. **Okna z przycisków HUD** (V, mapa kampanii w obozie; `+0x27D0` / `+0x28BC` w misji) otwierają się tylko u
     gospodarza i jego „nie” zamyka je lokalnie; okno „cele wykonane” z `Tick` jak w pkt 16 (§5.5).
 
+**Przyjęte domyślnie po M1 (wersja 2.4; można zmienić):**
+20. **Takt 0 po `Restart` biegnie w co-op po `PostInitialize`** (w grze jednoosobowej przed nią) — o jeden przebieg
+    pętli później; bez tego `PostInitialize` (skrypt, okna, kamera) wypadałaby u różnych graczy w różnych taktach
+    (§2.1, §3.5 krok 5).
+21. **Rysowanie nie zmienia symulacji** — w fazach symulacji pola, które gra liczy w klatce, mają wartość „jak po
+    jednej klatce” (§2.18): klik ocenia kształt bieżącej klatki animacji (nie ostatnio narysowany obraz), ramka
+    zaznaczania w pierwszym takcie po wczytaniu łapie bohatera tam, gdzie stoi (nie według prostokąta z pliku), ukryty
+    człowiek nie niesie oczekującego ruchu do następnego taktu. W zwykłej grze gracz tego nie zauważy (WP-11b, WP-12b §5).
+22. **Hasz między maszynami porównuje `core` i kamerę sesji**; `total` (ze stanem spornym) tylko w logach (G0).
+23. **Kamera sesji ma kanoniczny widok 1280 × 720 przy zoomie 1** — cele przerywników przelicza się na widok każdego
+    gracza; przy krawędzi mapy skok kamery skryptu może pokazać trochę inny wycinek niż w grze jednoosobowej (§4.2).
+
 **Do potwierdzenia przez użytkownika (plan idzie z założeniem):**
 1. **Cel akcji**: czy bohatera trzymanego przez jednego gracza drugi może leczyć albo coś mu podać. *Założenie: tak;
    blokada dotyczy zaznaczania i rozkazów.*
@@ -2156,10 +2447,17 @@ limity sesji). Punkty wyjścia: G1a (prawie darmo), G0 (po M1, ~15–20 % od ter
 5. **Okna z wyborem**: decyduje ten, kto je wywołał; sprawy misji — gospodarz. *Założenie: tak.* (WP-30b: wszystkie
    okna, których wynik wraca do logiki, to dziś sprawy gospodarza — §5.5.)
 6. Po testach: czy gospodarz ma grać co-op na swoim zwykłym profilu; czy co-op idzie do publicznego wydania (po G2 / G3).
+7. **Hak słuchu strażników `0x0048A830`** (po G0): w tej wersji gry nic nie zmienia (zasięg źródeł 0). *Założenie:
+   zostaje jako zabezpieczenie* (koszt pomijalny; chroni, gdyby inne wydanie albo poziom miały źródło z zasięgiem).
+   Alternatywa: usunąć — mniej kodu w grze.
+8. **Jeśli awaria HE → SA (A2.6) okaże się błędem samej gry**: *założenie — SYNC klienta, który jest w innym poziomie,
+   idzie zawsze przez menu główne* (krótka plansza menu u klienta, wczytanie z menu działało 9 / 9). Alternatywa:
+   łatka w kodzie gry (więcej pracy i ryzyka).
 
 **Do zrobienia przez użytkownika, gdy przyjdzie pora:** przekazać partnerowi `x87table.exe` z `CZYTAJ.txt` (paczkę
 przygotowuje sesja główna) i odesłać jego `x87table_result.txt` — to zamyka G1a (wynik z PC użytkownika już jest);
-wysłać zestaw G1; przed G2 — reguła zapory, przekierowanie portu, hasło sesji.
+po WP-14 wysłać zestaw G1 (G0 zaliczone) i odesłać wyniki partnera; przed G2 — reguła zapory, przekierowanie portu,
+hasło sesji.
 
 ---
 
@@ -2174,17 +2472,19 @@ Wersja 2.1: wyniki fali 0 zmieniły sposób rozwiązania w B1, M2, M3, m2, m3, m
 (dowody: `docs\coop\WP-30a.md`, `docs\coop\WP-03.md`). Wersja 2.2: wyniki fal 1–2 zmieniły albo zamknęły B1, M2, M4,
 M5, M6, M7, M8, M10, m4, m7, m9, m10, m13 i m16 (dowody: `docs\coop\WP-30b.md`, `WP-02.md`, `WP-20.md`, `WP-01b.md`,
 `WP-00.md`). Wersja 2.3: wyniki fali 3 potwierdziły albo zmieniły B1, M2, M3, M4, m1, m3, m7, m8 i m13 (dowody:
-`docs\coop\WP-10a.md`, `WP-10b.md`, `WP-30c.md`).
+`docs\coop\WP-10a.md`, `WP-10b.md`, `WP-30c.md`). Wersja 2.4: M1 i G0 zamknęły w działającej grze B1, M2, M5, m3,
+m5, m6, m8 i m15 (dowody: `docs\coop\WP-11a.md`, `WP-11b.md`, `WP-11c.md`, `WP-12.md`, `WP-12b.md`, `WP-13.md`,
+`G0.md`).
 
 | Id | Decyzja | Gdzie w planie |
 |---|---|---|
-| **B1** | **Przyjęte.** Założenie „kamera poza symulacją” było fałszywe. Doszedł WIDOK TAKTU, neutralny prostokąt dróg, kończenie rozkazów kamery w takcie, pułapki sprzętowe. Korekta do pkt 4: rejestry DR dają 4 pola naraz — lista idzie w kilku powtórkach. Po WP-30a Q13: takt czyta też pola, które krok kamery zmienia z rysowania (`[E+0xD8]`, `[E+0x4719]`), a symulacja sama czyta kamerę, viewport i zoom — zamiast haka `0x004CDFC0` **blok kamery sesji** z kanoniczną kamerą w fazach symulacji. Po WP-30b: na czas pętli okna otwartego w fazie blok jest odkładany (krok kamery z tła okna inaczej kończyłby rozkaz po klatkach). WP-10b ✔: prostokąt dróg nieważny i flagi zoomu 0 w takcie (powtórka z zoomem co 200 taktów równa). | D8, D11, §2.12, §3.2, §3.3, §4.1 poz. 5–7, 16, §4.2, §4.3, WP-10b, 11a, 11c, A1.2 h–j, A1.6 |
+| **B1** | **Przyjęte.** Założenie „kamera poza symulacją” było fałszywe. Doszedł WIDOK TAKTU, neutralny prostokąt dróg, kończenie rozkazów kamery w takcie, pułapki sprzętowe. Korekta do pkt 4: rejestry DR dają 4 pola naraz — lista idzie w kilku powtórkach. Po WP-30a Q13: takt czyta też pola, które krok kamery zmienia z rysowania (`[E+0xD8]`, `[E+0x4719]`), a symulacja sama czyta kamerę, viewport i zoom — zamiast haka `0x004CDFC0` **blok kamery sesji** z kanoniczną kamerą w fazach symulacji. Po WP-30b: na czas pętli okna otwartego w fazie blok jest odkładany (krok kamery z tła okna inaczej kończyłby rozkaz po klatkach). WP-10b ✔: prostokąt dróg nieważny i flagi zoomu 0 w takcie (powtórka z zoomem co 200 taktów równa). **M1 ✔**: kamera sesji zbudowana (WP-11c; N4 ze skryptową kamerą — bez niej rozjazd, z nią równo), A1.6 na N1–N4 bez nowych miejsc, rysowanie → symulacja domknięte (pola ulotne, lista rysowania, stan sporny — WP-11b, WP-12b). | D8, D11, §2.12, §3.2, §3.3, §4.1 poz. 5–7, 16, §4.2, §4.3, WP-10b, 11a, 11c, A1.2 h–j, A1.6 |
 | **B2** | **Przyjęte.** Błąd w §2.5 wersji 1 poprawiony; start z katalogiem roboczym lustra, strażnik katalogu w DLL, `1045\` w lustrze, skróty plików gracza przed i po. | §2.5, §6.1, WP-01a, A0.2, §9 pkt 2 |
 | **M1** | **Przyjęte.** Trzy nazwane zdarzenia; hak podmienia nazwę w każdym wywołaniu, instalowany w `DllMain`. | §2.5, §6.1 pkt 3, WP-01a, A0.2 |
-| **M2** | **Przyjęte.** Konteksty haków, tłumacz świata i neutralne F w takcie, przy wczytywaniu i w `PostInitialize`, filtr wyłączony poza poleceniami. Reguła przenoszenia skutków ustalona po WP-30a Q14: zdarzenia logiki są **trasowane** — o bohaterze do widoku gracza, który go trzyma, kody 28 / 29 / 46 do wszystkich tłumaczy (sam tłumacz świata nie wystarcza: kod 22 przy sumie zaznaczeń odznacza wszystkich). Po WP-30b doszedł kontekst pętli okna: w każdej fazie symulacji `OnDialog` wstawia na czas pętli kontekst żywy. WP-10a ✔ (jedna instancja): w kontekście polecenia „światem” reguł jest tłumacz gracza p; po WP-30c zdarzenie z argumentem 0 z uchwytu polecenia p (18(0) z zaznaczenia z zastąpieniem) zostaje w widoku p — WP-31a. | D8, D9, §2.13, §3.2, §3.3, §4.1 poz. 15, WP-10a, WP-31a, A3.1 |
+| **M2** | **Przyjęte.** Konteksty haków, tłumacz świata i neutralne F w takcie, przy wczytywaniu i w `PostInitialize`, filtr wyłączony poza poleceniami. Reguła przenoszenia skutków ustalona po WP-30a Q14: zdarzenia logiki są **trasowane** — o bohaterze do widoku gracza, który go trzyma, kody 28 / 29 / 46 do wszystkich tłumaczy (sam tłumacz świata nie wystarcza: kod 22 przy sumie zaznaczeń odznacza wszystkich). Po WP-30b doszedł kontekst pętli okna: w każdej fazie symulacji `OnDialog` wstawia na czas pętli kontekst żywy. WP-10a ✔ (jedna instancja): w kontekście polecenia „światem” reguł jest tłumacz gracza p; po WP-30c zdarzenie z argumentem 0 z uchwytu polecenia p (18(0) z zaznaczenia z zastąpieniem) zostaje w widoku p — WP-31a. **M1 ✔**: fazy `Load` i `PostInit` z tłumaczem świata i trasowaniem (WP-13; N2, obóz F3). | D8, D9, §2.13, §3.2, §3.3, §4.1 poz. 15, WP-10a, WP-31a, A3.1 |
 | **M3** | **Przyjęte, rozwiązane inaczej.** Nic nie trzeba liczyć „na zapas”: rozpoznanie gestu biegnie przy wykonaniu na tłumaczu gracza ze śladu odtworzonego z jego zdarzeń ruchu, z blokiem widoku z polecenia. Przy nadaniu liczona jest tylko pozycja świata (bez wykonania); elementu pod kursorem nie trzeba — kliknięcia liczą trafienie od nowa z listy rysowania budowanej przed fazą poleceń (WP-30a Q2). Wariant audytu (wynik `0x00547600` przy nadaniu) zostaje planem B. Potwierdzone w WP-10a / WP-10b: gesty rozpoznane na tłumaczu gracza, równe w każdej powtórce N1. | D9, §3.3, §4.4, Q16, dodatek B, A1.1 (dwa gesty) |
 | **M4** | **Przyjęte, rozszerzone po WP-30b.** Okno z logiki ma własną pętlę gry nie tylko w poleceniu, ale w każdej fazie symulacji (głównie w takcie) — `OnDialog` (właściciel `coop_cmd`, WP-10a) przełącza na czas pętli kontekst na żywy. Wynik do logiki oddaje tylko okno potwierdzenia (kod 41 / 42 / 44); „nie” gospodarza = `CONFIRM_CLOSE`, pytanie u klientów zablokowane. Po WP-30c: okna z przycisków HUD powstają tylko u klikającego, więc `CONFIRM_CLOSE` dotyczy tylko okna z `Tick`; 41 / 44 nigdy w ramce (gospodarz lokalnie + SYNC). WP-10a ✔: pętla okna otwartego w takcie biegnie w `Live`. | §2.15, §3.3 „okno otwarte w fazie symulacji”, §5.5, Q7, Q15, WP-10a, WP-31b, WP-41b, A3.2, A4.4 |
-| **M5** | **Przyjęte.** Po WP-30b maska haszu pełnego i lista skutków ubocznych gałęzi zapisu rozszerzone (blok `E+0x4780..0x48BF`, minimapa, dźwięk, strefa pod lokalnym wskaźnikiem). | §2.2, §3.5 krok 6, §4.3, WP-11c, WP-12, WP-22, A2.4 |
+| **M5** | **Przyjęte.** Po WP-30b maska haszu pełnego i lista skutków ubocznych gałęzi zapisu rozszerzone (blok `E+0x4780..0x48BF`, minimapa, dźwięk, strefa pod lokalnym wskaźnikiem). **M1 ✔**: hasz pełny zbudowany (WP-12, WP-12b; `total` / `core`, licznik `[0x006C0BCC]`, wskaźniki wycięte), H0 = `core` + kamera (G0), `SAVE_POINT` bez zmiany dalszych haszy (A1.5). | §2.2, §3.5 krok 6, §4.3, WP-11c, WP-12, WP-22, A2.4 |
 | **M6** | **Przyjęte i rozszerzone** odpowiedzią użytkownika (publiczny adres). Wykonane w WP-02 (A0.4): HMAC kluczem PBKDF2 z solą sesji, odmowa w podpisanym `AUTH_OK`, żeton powrotu w `AUTH_OK`, limit łączny liczy tylko złe hasła, fuzz dekodera. | D4, §3.6, §3.7, dodatek B, WP-02 ✔, 21c, 44, A0.4, A2.5, A4.7 |
 | **M7** | **Przyjęte.** Bez dowiązań, `SHERWOODFIX_HDROOT`, kopiowanie bez `/MIR`. WP-01a objął `HDROOT` tylko tłami; postacie, czcionki i menu — WP-00 (zrobione: 0 × `HD sprites: no store`). | §6.1 pkt 4, §9 pkt 3, WP-01a, WP-00 |
 | **M8** | **Przyjęte.** F2 gotowy (WP-01b: czterech bohaterów, scenariusz `f2_spread`). | A0.1, A1.2 h–j, F2 w WP-01b |
@@ -2193,19 +2493,19 @@ M5, M6, M7, M8, M10, m4, m7, m9, m10, m13 i m16 (dowody: `docs\coop\WP-30b.md`, 
 | **M11** | **Przyjęte.** | §4.7, §6.1, WP-21c, A2.5 |
 | **m1** | **Częściowo.** Przyjęte: licznik `u16`, limit 64, sklejanie, reguła przepełnienia. **Odrzucone: „ruchu nie wysyłać”** — gałąź ruchu tłumacza `0x00546A3D..0x00546AC8` buduje ślad gestu i pozycję `[tr+0x84]`; skoro rozpoznanie biegnie przy wykonaniu (M3), tłumacz gracza potrzebuje ruchów na każdej maszynie. Idzie najwyżej jeden ruch na ramkę (~1 KB/s). WP-10a: „trzymany” przycisk gra wysyła w każdym przebiegu — przy trzymaniu jedno polecenie na takt (~1,35 KB/s na gracza); pominięcie wymaga sprawdzenia `0x004DDFB0`. | §3.3, §3.4 |
 | **m2** | **Przyjęte** w wariancie „odroczyć całe rozesłanie”: przechwycenie na wejściu tłumacza, wykonanie przez `o_Translator` — z obu słuchaczami na każdej maszynie (WP-30a: RHGame wysyła kod 8 do silnika, więc jest częścią symulacji). | D9, §3.2, §3.3 |
-| **m3** | **Częściowo odrzucone.** Zatrzymanie i start wątku drogi są w gałęzi **odczytu**, nie zapisu: `0x0055AAB2..0x0055AAB7` (`mov al,[esi+4]` / `test al,al` / `je 0x0055AF02`), a `[archiwum+4] != 0` to odczyt (`0x00414AAF..0x00414AB4`, `0x005114BC`); gałąź zapisu `0x0055AF02…` tylko pisze. Zapis u samego gospodarza nie rusza więc wątku. Przyjęte: czekanie na wątek po wczytaniu i na wejściu taktu, próba zapisu przy wyniku czekającym na odbiór. Po WP-30a: wątek staje i rusza także w takcie (`0x004D28E0`), więc czekanie idzie po każdym starcie (hak `0x005546E0`). WP-10b ✔: czekanie potrzebne ~10 razy na 3 000 taktów, ≤ 0,15 ms. | D12, §2.11, §3.5 krok 4, §4.1 poz. 8, A1.5 |
+| **m3** | **Częściowo odrzucone.** Zatrzymanie i start wątku drogi są w gałęzi **odczytu**, nie zapisu: `0x0055AAB2..0x0055AAB7` (`mov al,[esi+4]` / `test al,al` / `je 0x0055AF02`), a `[archiwum+4] != 0` to odczyt (`0x00414AAF..0x00414AB4`, `0x005114BC`); gałąź zapisu `0x0055AF02…` tylko pisze. Zapis u samego gospodarza nie rusza więc wątku. Przyjęte: czekanie na wątek po wczytaniu i na wejściu taktu, próba zapisu przy wyniku czekającym na odbiór. Po WP-30a: wątek staje i rusza także w takcie (`0x004D28E0`), więc czekanie idzie po każdym starcie (hak `0x005546E0`). WP-10b ✔: czekanie potrzebne ~10 razy na 3 000 taktów, ≤ 0,15 ms. WP-13 ✔: `SAVE_POINT` przy czekającym wyniku drogi — dalsze hasze równe (A1.5 a). | D12, §2.11, §3.5 krok 4, §4.1 poz. 8, A1.5 |
 | **m4** | **Przyjęte.** Kod 21 zablokowany; okno komunikatu na liście okien — po WP-30b to ten sam obiekt co okno potwierdzenia, a takt stoi tylko w czasie jego animacji. | §2.1, §2.15, §3.4, §5.5, Q7 |
-| **m5** | **Przyjęte.** Hak `0x0050F1A0` pomija kopię na „Continue”, napis zastąpiony nakładką, w testach gospodarz na osobnym katalogu — miniatura niepotrzebna. | D14, §3.5 krok 7, WP-13, A2.4 |
-| **m6** | **Przyjęte.** | §2.2, WP-13 |
+| **m5** | **Przyjęte.** Hak `0x0050F1A0` pomija kopię na „Continue”, napis zastąpiony nakładką, w testach gospodarz na osobnym katalogu — miniatura niepotrzebna. WP-13 ✔ (`Data\Savegame_coop`, kopia pomijana dla plików modułu). | D14, §3.5 krok 8, WP-13, A2.4 |
+| **m6** | **Przyjęte.** WP-13 ✔: wczytanie bez menu w miejscu i przez nowy `RHGame` — ta sama symulacja od taktu 0. | §2.2, WP-13 |
 | **m7** | **Przyjęte.** Blokada w haku `0x00511340`; po WP-30b kody 11 / 12 u klienta porzucane już w haku tłumacza, a z sieci są błędem protokołu (WP-10a ✔); po WP-30c tak samo 41 / 44. | §3.3, §3.7, §5.5 tabela |
-| **m8** | **Przyjęte.** H0 haszem pełnym; zapora RNG ma trzy fazy — po WP-30a cztery: polecenia, takt, wczytywanie i `PostInitialize` (H0 po niej). Zapora zrobiona w WP-10b (A1.1); fazy wczytywania i `PostInitialize` — WP-13. | §3.5, §4.1 poz. 1, 4, 27 |
+| **m8** | **Przyjęte.** H0 haszem pełnym; zapora RNG ma trzy fazy — po WP-30a cztery: polecenia, takt, wczytywanie i `PostInitialize` (H0 po niej). Zapora zrobiona w WP-10b (A1.1); fazy wczytywania i `PostInitialize` — WP-13 ✔ (H0 po niej, `Hash::DeepLoad`, G0). | §3.5, §4.1 poz. 1, 4, 27 |
 | **m9** | **Przyjęte.** Nowy hak IAT `SetWindowTextA`, strażnik w DLL, atrapa poza ekranem; A0.3 zaliczone (2,05 s / 0,16 s). | §6.1, WP-01a, WP-01b, A0.3 |
 | **m10** | **Przyjęte.** Okno numerów ramek sprawdza transport (WP-02); zakres `[T, zamknięte + 15]` wynika z rachunku rdzenia (WP-20), ustawiany u każdego przed każdym wysłaniem, poza epoką zaparkowany. | §3.4, §3.6, §3.7, dodatek B |
 | **m11** | **Przyjęte.** Przełącznik „bez `Present`” woła w zamian `Flush()` — bez tego pamięć i tempo się sypały (WP-01a). | §3.4, §6.1 pkt 6, §9 pkt 13 |
 | **m12** | **Przyjęte inaczej:** `coop_lab.ps1 -Focus` po PID zamiast zmian w `gamectl.ps1` (wspólne narzędzie zostaje nietknięte). | WP-40, A4.4 |
 | **m13** | **Przyjęte.** Scenariusze w punktach świata — dziś klik w świat przez skrypt (WP-01b), polecenia DLL `co wclick` / `co cam` / `co hero` — zrobione w WP-10a. | §6.1, §6.3, WP-10a |
 | **m14** | **Przyjęte.** | §5.6, A4.4 |
-| **m15** | **Przyjęte.** | §4.1 poz. 13, WP-11a |
+| **m15** | **Przyjęte.** WP-11a ✔ zmierzył (czyta takt `0x00464230`, zeruje rysowanie), WP-11b ✔ zneutralizował (migawka + skutek jednej klatki). | §4.1 poz. 13, WP-11a, WP-11b |
 | **m16** | **Przyjęte.** Zbiór F ostatecznie z WP-30a Q1 (doszły `+0x71`, `+0x78..+0x87`, `+0xD4`; `+0x49E0` z wersji 2 był błędem przesunięcia — to `E+0x4A40`, stan symulacji); WP-30b dodało `+0x4D85`, `+0x4D88..+0x4D97` (akcja na dwa kliknięcia). | §3.2 zbiór F, §4.3, §6.2, §9 pkt 11–12 |
 | §7 audytu | Szacunek przyjęty (i powiększony o obóz); decyzje 1–7 wpisane jako domyślne. | §11, §12 |
 
@@ -2269,6 +2569,12 @@ M5, M6, M7, M8, M10, m4, m7, m9, m10, m13 i m16 (dowody: `docs\coop\WP-30b.md`, 
 | `0x005A8B70` (`0x005A8CE9`), `0x005A9420` (`0x005A972D`, `0x005A97A5`), `0x005A93E0`, `0x0048ED90`, `0x005A8D10` | kwestia z właścicielem (gałąź „bez dźwięku”); aktualizacja dźwięku (`timeGetTime`, wywołanie `vtbl[0x9C]`); długość z banku; uchwyt żołnierza (stan AI `+0xC9C` → 0x79); ucięcie kwestii przez AI |
 | `0x00414AB8` / `0x00414ABD`, `0x0040A29B`, `0x00414B4C`, `0x0040A2A1` | `time` w zapisie (adres powrotu), `time` przy starcie gry; `srand` w `Serialize` AI, `srand` przy starcie |
 | `0x006C0B3C`, `0x006C0FA8`, `0x006C07FC`, `0x006C0E48` | `RHGame*`, `RHEngine*`, kampania, menedżer profili |
+| `0x004C3740` (`0x0050F855`), `0x0050FD58` / `0x0050FD5D`, `0x0052ED80..0x0052EDC9`, `[menu+0xA44]`, `0x00544B30`, `[wm+0x1948]` | `Initialize` skryptu przed odczytem; wiadomość 1001 (wywołanie / powrót); przycisk „Wczytaj” menu głównego, jego stan, zamknięcie pętli; licznik okien modalnych |
+| `[0x006C0BCC]`, `0x004C4A41`, `0x004C4C4F`, `0x004C5E30..0x004C5F13`, `0x0055E160` | licznik id klasy `0x00678B54` (podbija każdy zapis); jego zapis do pliku; `RHFastFindGrid` przy zapisie; przycięcie kamery przy odczycie; zapis `Profiles` |
+| `0x00464230`, `0x004917E9` / `0x004917EF` (`0x00491570`), `0x00486AE9` / `0x00486AEC` (`0x00486A80`), `0x0055F290`, `0x005BD560` | wykonanie oczekującego ruchu w takcie; zerowanie flag ruchu przez rysowanie PC / NPC; `RHPositionInterface::Update`; głębia `[S+0x1C4]` |
+| `0x005BBA00`, `0x005B9E30` (`0x005B9FAC`), `0x005B9CE0`, `0x004CDCC0` → `0x004622D0`, `0x005C72A0` / `0x005C8980`, `0x005C7C40`, `0x005C7CA1`, `0x00415403`, `0x00410010` | rysowanie sprite'a (`S+0x193`); test trafienia co do piksela; prostokąt sprite'a; ramka zaznaczania; sortowanie `RHTitbits`; losowania znaczników 5 / 6; zapis licznika programu SI; interpreter SI |
+| `0x004BA4E0`, `0x005B3C20` / `0x005B3C40`, `[src+0x16]`, `0x005A79F0` / `0x005A7900` | „weź” obiekt (wyzwalacz N4); zasięg / głośność źródła dźwięku; zasięg (zawsze 0); dźwięk gry wył. / wł. |
+| `0x00552C40` (`0x00552D2B`), `0x00552370`, `0x004BF918` | stos awarii HE → SA (§10 R20) |
 
 ## Dodatek B — protokół (wersja 1)
 
@@ -2314,7 +2620,7 @@ gospodarza), nie zdarzenia; każde zdarzenie z **bajtem długości** (format `Cm
 | `HELLO` / `WELCOME` / `REJECT` | K→G / G→K | uzgodnienie (§4.7); numer gracza i żeton powrotu są już w `AUTH_OK` |
 | `STATUS` | oba | stan gracza (okno, menu, bez fokusu, wczytuje, obóz) |
 | `SYNC_BEGIN` / plik / `SYNC_END` | G→K | epoka, id poziomu, rozmiar, CRC; plik przesyłem transportu `FILE_*` (rodzaj z magią `GSHR`, ≤ 8 MB, epoka i id poziomu w `tag0` / `tag1`) — `SYNC_DATA` = `Net::SendFile` |
-| `SYNC_READY` / `SYNC_GO` | K→G / G→K | H0 pełny / maska graczy epoki, ziarno, D0, tabela blokad, pola profilu gospodarza `+0x1C`, `+0x51`, `+0x53` |
+| `SYNC_READY` / `SYNC_GO` | K→G / G→K | H0 (`core` i kamera sesji z `Hash::DeepLoad`; `total` tylko do logu) / maska graczy epoki, ziarno, D0, tabela blokad, pola profilu gospodarza `+0x1C`, `+0x53` (`+0x51` wypadło po WP-12) |
 | `PARK` | G→K | gracz połączony, ale wyłączony z nowej epoki: okno ramek zaparkowane (§3.5) |
 | `DUMP_AT` | G→K | diagnostyka rozjazdu |
 | `MODAL_RESULT` | od gracza, który wywołał okno, albo od gospodarza | rezerwa (§5.5) |
@@ -2353,7 +2659,7 @@ obozu: `CAMP_ACTION(id, argumenty)` — `SEND` (ikona `+0x21E4`, każdy gracz, b
 | `Name` | nazwa profilu | nazwa gracza w napisach |
 | `InputDelay` | 3 | D w taktach na start epoki (ustawia gospodarz; potem dobór z RTT, §3.4). Zakres 1..15 — największe D rdzenia lockstepu to 15, a `coop.cpp` (WP-00) przyjmuje dziś 1..16: przycięcie do 15 w WP-21a (WP-INT) |
 | `AutoResync` | 1 | resync bez pytania |
-| `SaveRoot` | `Data\Savegame_coop` | katalog zapisów procesu co-op (w fazie testów u obu) |
+| `SaveRoot` | `Data\Savegame_coop` | katalog zapisów procesu co-op (w fazie testów u obu; WP-13 ✔ — odmowa, gdy to folder gracza, leży w nim albo go zawiera; pierwsze uruchomienie kopiuje profile gracza) |
 | `BackgroundRun` | 1 | gra nie staje bez fokusu |
 | `AllowElevated` | 0 | 1 = zgoda na sieć w procesie z uprawnieniami administratora (tylko diagnostyka) |
 
@@ -2361,7 +2667,10 @@ Tylko test (`SHERWOODFIX_TEST=1`): `SHERWOODFIX_LAB`, `SHERWOODFIX_HDROOT`, `SHE
 `SHERWOODFIX_TICKMS` (1..1000 ms, działa tylko przy włączonym co-op), `SHERWOODFIX_COOP`, `SHERWOODFIX_COOP_ADDR`,
 `SHERWOODFIX_COOP_PORT`, `SHERWOODFIX_SAVEROOT` — w trybie testowym mają pierwszeństwo przed `[Coop]`; `co stat`
 pokazuje `by=ini|env|default`. `[Coop]` czyta `coop.cpp` raz, w `DllMain`; hasło trafia do logu tylko jako
-„set / none” (WP-00 §5).
+„set / none” (WP-00 §5). Doszły w M1 (tylko tryb testowy, przedrostek `SHERWOODFIX_COOP`; obok `_DUMPEVERY` z WP-10b): `_TRAP`, `_TRAPEVERY`,
+`_SOUND=off`, `_ATSTART` (polecenia `co` w takcie 0 sesji; WP-11a), `_VIEW` (WP-11b), `_SCAM` (WP-11c),
+`_DEEPEVERY`, `_DEEPCENSUS`, `_BARRIER` (WP-12), `_CONTEST`, `_AIPC=raw`, `_HASHLOCAL=off` (WP-12b), `_H0CENSUS`
+(WP-13), `_NOISEPROBE` (G0).
 
 ---
 
@@ -2386,4 +2695,14 @@ pokazuje `by=ini|env|default`. `[Coop]` czyta `coop.cpp` raz, w `DllMain`; hasł
 | 2026-11-30 | WP-10b ✔ `91fca0d` | A1.1 PASS (nagranie `n1v`, 3035 taktów: p1–p3, `t5`, `busy`, `load`, `zoom` — linie X i R 150/150, hasz lekki w każdym takcie, 3946 losowań; `tools\out\coop\wp10b\verify_n1v.txt`); A0.1 PASS obie budowy. **Nowe źródło rozjazdu, do wpisania w §2.9, §3.8, §4.1 (poz. 20 jest błędna):** koniec kwestii mówionej z właścicielem (np. „Hm?” strażnika) zgłaszany logice przez aktualizację dźwięku w czasie rzeczywistym (`0x0048ED90` → stan SI 0x79); hak `0x005A8B70` — w co-op logika kończy kwestię od razu, jak gra z wyłączonym dźwiękiem, gracz słyszy całość (`co voice game` = oryginał). Decyzja użytkownika jak §12 poz. 14. `coop_test.cpp:275` jeszcze sam pisze `holdrand` (WP-INT) (`docs\coop\WP-10b.md`) |
 | 2026-11-30 | WP-30c ✔ `9e0593b` | Q17–Q24, Q26 odpowiedziane (`docs\coop\WP-30c.md`): drużyna = bohaterowie w strefie wyjścia obozu (lokacja 227), ikona `+0x21E4` = `CAMP_ACTION(SEND)` każdego gracza, V `+0x27D0` gospodarza; kody 41 / 44 nigdy w ramce; koniec misji liczy skrypt poziomu; `[profil+0x51]` tylko wygląd; 18(0) z zaznaczenia z zastąpieniem (WP-31a / WP-60) |
 | 2026-11-30 | plan, wersja 2.3 | wyniki fali 3 (WP-10a, WP-10b, WP-30c) wprowadzone; szacunek z rzeczywistego zużycia (34 % limitu tygodniowego) |
-| — | dalej | WP-11a w torze gry — **trwa**; potem WP-11b (noc 2026-11-30: limit tygodniowy do 52 %, najwyżej 2 subagentów) |
+| 2026-11-30 | WP-11a ✔ `c206555` | pułapki DR0–DR3 (`coop_trap`, okna C / E / A / L), A1.2 (a)–(d), (f), (g), (j) po jednym przebiegu — zero rozjazdów; w `o_EngineTick` czytane tylko pola już zneutralizowane; `s5 cam` to nie szum ani kwestia; slot `+0x18` czyta stan taktu; `holdrand` z `coop_test` usunięty; lista rysowania, flagi ruchu i `MotionSmooth` → WP-11b, pola F → WP-31a; A0.1 PASS (`docs\coop\WP-11a.md`) |
+| 2026-11-30 | WP-11b ✔ `d4fa96b` | A1.2 (a)–(g), (j) ×3 PASS (`tools\out\coop\wp11b\verify_a12.txt`); pola ulotne `+0x70/+0x71` z „skutkiem jednej klatki”, lista rysowania od nowa (etap 300), strażnik `MotionSmooth` (WP-INT `motion_smooth.*`, tylko ON); trzy testy celowane; poprawka: `0x00464230` = wykonanie ruchu w takcie, nie rysowanie; A0.1 PASS (`docs\coop\WP-11b.md`) |
+| 2026-11-30 | WP-11c ✔ `279dd0a` | kamera sesji `coop_cam` (kanoniczny widok 1280 × 720, zoom 1; rozkazy kończone w takcie); nagranie N4; A1.2 (h) 10 / 10, A1.6 na N1 / N3 / N4 PASS; test celowany: bez kamery sesji rozjazd w takcie 130; kamera lokalna po wczytaniu (zoom — nie); otwarte: pierwsza klatka tła okna, pas `FullHeightView` × `UIScale`, tablica obserwatorów okna (4 — naprawione w G0: 16); A0.1 PASS (`docs\coop\WP-11c.md`) |
+| 2026-11-30 | WP-12 ✔ `4095438` | bariera zapisu (`coop_barrier`), hasz pełny `total` / `core` (hak `0x005F52B0` stały); A1.3 PASS (jedyne naruszenie — próba kontrolna), A1.4 PASS (kwestia; słuch — 0 różnic); `[el+0x8E]` poza haszem; **znaleziony stan sporny** (rysowanie → takt); A0.1 PASS (`docs\coop\WP-12.md`) |
+| 2026-11-30 | WP-12b ✔ `051b106` | stan sporny zneutralizowany (`coop_contest`, etap 395: `S+0x193`, prostokąty, `RHTitbits`); licznik SI kanoniczny, pięć cięć w haszu; hasz pełny równy między procesami na N1 / N3 / N4 przy 40 / 5 ms, HD, klatkach pośrednich (N3 HD poza kamerą z wczytania); `0x00410010` tylko w teście; A0.1 PASS (`docs\coop\WP-12b.md`) |
+| 2026-11-30 | WP-13 ✔ `e8ff856` | `coop_sync` / `coop_saveroot`: wczytanie bez menu, fazy `Load` / `PostInit`, bramka 250, H0, kamera sesji z bajtów pliku, `SAVE_POINT` wprost, `Data\Savegame_coop`, pola profilu; haki `0x004C3740`, `0x00578D80` poza dawną §3.8; `kMaxStages` 32; A1.5 PASS, A1.2 (i) N2 ×3 PASS, N3 HD PASS, obóz F3 PASS; A0.1 PASS (`docs\coop\WP-13.md`) |
+| 2026-11-30 | G0 ✔ `83659e1` | **GO** — A1.1–A1.6 na jednej budowie ON `246E9FEE…` (43 przebiegi, zero rozjazdów symulacji; A1.6 także na N2), hasz pełny między procesami N1–N4 i obóz równy; H0 = `core` + kamera z maską `S+0x184` (`Hash::DeepLoad`); słuch: każde źródło ma zasięg 0; obserwatorzy okna 16; otwarte do M2: awaria `co load` HE → SA (1 z 7), N2 bez przelotu kamery; A0.1 PASS (`docs\coop\G0.md`) |
+| — | M1 | **zamknięty**; G0 zaliczone |
+| 2026-11-30 | plan, wersja 2.4 | wyniki M1 i G0 (WP-11a, WP-11b, WP-11c, WP-12, WP-12b, WP-13, G0) wprowadzone; pakiety M2 poprawione, A2.6; szacunek: 44 % limitu tygodniowego |
+| 2026-11-30 | WP-14 | **trwa** (zestaw dla partnera; tor gry) |
+| — | dalej | po WP-14: fala 5 — WP-21a → WP-21b → WP-21c → WP-22 (+ WP-INT z zaległymi po M1); G1 w tle, gdy partner dostanie zestaw |

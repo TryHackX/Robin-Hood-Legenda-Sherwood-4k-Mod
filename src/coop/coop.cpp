@@ -8,6 +8,7 @@
 #include "coop_trap.h"
 #include "coop_view.h"
 #include "coop_cam.h"
+#include "coop_barrier.h"
 #include "../config.h"
 #include "../logger.h"
 #include "../test_harness.h"
@@ -211,6 +212,7 @@ void Install() {
     Trap::Install();                 // WP-11a (WP-INT): hardware read traps, test mode only (coop_trap) - before cmd: it sees co rec / play / stop
     View::Install();                 // WP-11b (WP-INT): the command phase's view of the world (coop_view) - before cmd: it sees co rec / play / stop
     Cam::Install();                  // WP-11c (WP-INT): the session camera block (coop_cam) - before cmd: it sees co rec / play / stop
+    Barrier::Install();              // WP-12 (WP-INT): the write barrier and the HUD control test (coop_barrier) - before cmd
     Cmd::Install();                 // WP-10a (WP-INT): the command core and its test verbs (coop_cmd, coop_test)
     Logger::Info("Coop: installed - %d hooks.", g_hooks.load());
 }

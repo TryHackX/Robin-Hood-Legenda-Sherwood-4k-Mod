@@ -1,6 +1,7 @@
 #include "coop_hash.h"
 
 #if SHERWOODFIX_COOP
+#include "coop_cam.h"
 #include "coop_cmd.h"
 #include "coop_det.h"
 #include "coop_tick.h"
@@ -8,12 +9,15 @@
 #include "../test_harness.h"
 
 #include <windows.h>
+#include <intrin.h>
 #include <share.h>
 #include <algorithm>
+#include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <initializer_list>
+#include <iterator>
 
 // See coop_hash.h. WP-10b (docs\COOP_PLAN.md §4.3). Nothing here is made before DllMain: plain arrays and plain values
 // only (docs\COOP_PLAN.md §9 item 10). The game's memory is read inside __try (an element may go away).
@@ -25,6 +29,8 @@ constexpr uintptr_t kAddrCtrOrders   = 0x006C0C6C;   // the next RHOrder number 
 // lists counts once)
 constexpr int kElementLists[] = { 0x48D8, 0x4918, 0x49D8, 0x49B8, 0x4998 };
 constexpr int kStageSession = 410;                  // after coop_cmd's 400 (coop_test has started its session there)
+constexpr int kStageDeep = 860;                     // WP-12: after the barrier's 850 (it computes the tick's full hash first)
+constexpr int kPassDeep = 630;                      // WP-12: loop pass - co deephash
 
 struct Field { uint16_t off, size; };
 // RHElement::Serialize (0x00462337): the probe's base fields without the move flags +0x70 / +0x71 (drawing zeroes
@@ -247,6 +253,10 @@ char     g_dir[MAX_PATH] = {};         // <game dir>\tools\out\harness\ (coop_te
 FILE*    g_hashFile = nullptr;
 FILE*    g_randFile = nullptr;
 FILE*    g_dumpFile = nullptr;
+FILE*    g_deepFile = nullptr;             // WP-12: coop_<s>_<tag>_deep.txt (co deepevery N)
+uint32_t g_deepEvery = 0;
+uint32_t g_deepLines = 0;
+uint32_t g_deepCensusTick = 0xFFFFFFFFu;  // test: SHERWOODFIX_COOP_DEEPCENSUS=T - the census of session tick T
 uint32_t g_tick0 = 0;                  // the level tick of the session's tick 0
 uint8_t* g_game = nullptr;             // the session's RHGame
 volatile uint32_t g_curTick = 0;       // the session tick of the attempt in progress
@@ -287,7 +297,7 @@ bool ValidName(const char* s) {
 }
 
 void CloseFiles() {
-    for (FILE** f : { &g_hashFile, &g_randFile, &g_dumpFile, &g_rawFile }) {
+    for (FILE** f : { &g_hashFile, &g_randFile, &g_dumpFile, &g_rawFile, &g_deepFile }) {
         if (*f) { std::fclose(*f); *f = nullptr; }
     }
 }
@@ -301,6 +311,7 @@ void EndSessionLocked(const char* why) {
             std::fprintf(g_hashFile, "# %s\n", det);
             std::fprintf(g_hashFile, "# end ticks=%u why=%s lines=%u dumps=%u\n", g_curTick + 1, why, g_lines, g_dumps);
         }
+        if (g_deepFile) std::fprintf(g_deepFile, "# end ticks=%u why=%s deep lines=%u\n", g_curTick + 1, why, g_deepLines);
         const bool census = Det::WriteCensus(g_name, g_tag);
         Logger::Warn("Coop: hash - session '%s' tag %s ended (%s) after %u hash lines, %u dumps%s.", g_name, g_tag, why, g_lines, g_dumps,
                      census ? ", the rand() census in coop_<s>_<tag>_census.txt" : "");
@@ -328,6 +339,14 @@ void StartSession(uint32_t T, uint8_t* E, uint8_t* game) {
         g_randFile = OpenOut(leaf, "w");
         std::snprintf(leaf, sizeof(leaf), "coop_%s_%s_dump.txt", g_name, g_tag);
         g_dumpFile = OpenOut(leaf, "w");
+        if (g_deepEvery) {
+            std::snprintf(leaf, sizeof(leaf), "coop_%s_%s_deep.txt", g_name, g_tag);
+            g_deepFile = OpenOut(leaf, "w");
+            if (g_deepFile) std::fprintf(g_deepFile, "# coop_hash '%s' tag %s: the full hash (RHEngine::Serialize, masked) after every %u-th tick: "
+                                                     "<tick> <total> core= stream= cam= w= b= mw= mb= seq=before/after side= rand= skips= 8e= seg=sound/minimap/ground unseg= ms=\n",
+                                         g_name, g_tag, g_deepEvery);
+        }
+        g_deepLines = 0;
         g_tick0 = T;
         g_curTick = 0;
         g_game = game;
@@ -520,6 +539,943 @@ void StageHash(Tick::Info& t) {
     }
 }
 
+// ---- the light STATE hash now (WP-12: the barrier) -----------------------------------------------------------------
+uint64_t LightNowImpl(uint8_t* E, int* nOut) {
+    if (nOut) *nOut = 0;
+    if (!E) return 0;
+    const int n = CollectElements(E);
+    if (n < 0) return 0;
+    uint64_t all = 0;
+    for (int i = 0; i < n; ++i) {
+        ElemInfo info{};
+        if (ReadElement(g_el[i], info)) all += Mix(info.h);
+    }
+    const uint32_t hr = Det::SharedState();
+    uint32_t ctr[2] = {};
+    ReadMem(kAddrCtrElements, &ctr[0], 4);
+    ReadMem(kAddrCtrOrders, &ctr[1], 4);
+    Fnv f;
+    f.Add(&all, 8);
+    f.Add(&hr, 4);
+    f.Add(ctr, 8);
+    f.Add(&n, 4);
+    if (nOut) *nOut = n;
+    return f.h;
+}
+
+// ==== the FULL hash (WP-12; see coop_hash.h) ==========================================================================
+constexpr uintptr_t kAddrRawBlock   = 0x005F52B0;   // archive raw block: thiscall(ar, const void* p, uint32 n), ret 8 -> 0 / < 0
+constexpr uintptr_t kAddrEngSer     = 0x004C4570;   // RHEngine::Serialize: thiscall(E, archive*), ret 4 -> al
+constexpr uintptr_t kSerBegin = 0x004C4570, kSerEnd = 0x004C6040;   // its body (return addresses into it = its calls)
+constexpr uintptr_t kAddrCrtFopen   = 0x00643C43;   // the game's CRT: fopen(name, mode), cdecl
+constexpr uintptr_t kAddrCrtFtell   = 0x00643A8F;   // ftell(FILE*), cdecl
+constexpr uintptr_t kAddrCrtFseek   = 0x006439D6;   // fseek(FILE*, long, int), cdecl
+constexpr uintptr_t kAddrApply51    = 0x004C02D0;   // thiscall(E) -> al: [el+0x8E] of the live list = [profile+0x51]
+constexpr uintptr_t kAddrProfileSlot = 0x006C0E70;  // the profile: [0x006C0E48 + 0x28] (getter 0x0055DBB0)
+constexpr uintptr_t kAddrSaveFlag   = 0x006C0A86;   // zeroed by Serialize (0x004C4592)
+constexpr uintptr_t kAddrAiSeed     = 0x006C0784;   // the save's seed (0x00414AB8 time() -> 0x004148B0 -> here)
+constexpr uintptr_t kAddrLoadList   = 0x006C0FE8;   // a std::list the save branch erases (0x004C56F2..0x004C5717): head +4, size +8, flag +0x10
+constexpr uintptr_t kAddrCtrGrid    = 0x006C0BCC;   // the id counter of class 0x00678B54 (0x00520AE0): RHFastFindGrid's Serialize
+                                                    // makes one such object (0x004F97A8) - every save / full hash counts it up
+constexpr uintptr_t kDataBegin = 0x006A6000, kDataEnd = 0x006C35F8;   // Game.exe .data (the side-effect check)
+constexpr int kESize = 0x4DA0, kGameSize = 0x3560, kTrSize = 0xAC;
+constexpr int kSeqMgr = 0x43F8, kSeqMgrSize = 0x28;     // RHSequenceManager in E (its count: u16 at +0xC)
+// the body's calls (return addresses) whose writes are masked as a whole, or tell what they are
+constexpr uint32_t kRetSound = 0x004C4C2B, kRetElements = 0x004C4C48, kRetArmed = 0x004C4CBF, kRetMinimap = 0x004C4E8A,
+                   kRetGround = 0x004C56B4, kRetTwoClick = 0x004C5FE1;
+constexpr uint32_t kRetFlagA = 0x004C5BB5, kRetFlagB = 0x004C5C00;   // the waiting order's flag byte (E+0x45AC), a stack byte
+// two-argument calls of the body whose field is masked - references written as ids (0x004C3E70, 0x004C3AF0, 0x0058B7C0):
+// E+0x471C, E+0x4720 (F: the armed action), E+0xD8 (B), E+0xD4 (F), E+0x4D94 (F), E+0x45AC (B: the waiting order, twice)
+constexpr uint32_t kRetMaskedRefs[] = { 0x004C4CCE, 0x004C4CDD, 0x004C568D, 0x004C569C, 0x004C5FF0, 0x004C5BE2, 0x004C5C88 };
+bool IsMaskedRef(uint32_t ret) {
+    for (uint32_t r : kRetMaskedRefs) if (r == ret) return true;
+    return false;
+}
+// single write sites (the immediate return address) whose bytes are drawing state: RHTitbits' records (0x005C3A60
+// copies each to the stack) - +0x24 written and read only between the ticks by the drawing (traps: 0x005C7391,
+// 0x005C7512, 0x005C8A8C, 0x005C8C23 from 0x004C92DE). (+0x0A is the tick's: RHTitbits::Update 0x005C7AC0 counts it,
+// 0x005C7F0C / 0x005C7F35.) And the PCs' [pc+0x604] (written at 0x00493EB3): the selection fade's "started" flag - the
+// PC's draw 0x00491570 sets it (0x0049160B / 0x0049162C) and is its only reader (0x0049161C); the barrier's census.
+constexpr uint32_t kRetMaskedSites[] = { 0x005C3C22, 0x005C3C38, 0x00493EB8 };
+// RHTitbits' list: the drawing SORTS it every frame (0x004D0C4E -> 0x005C73A5 relinks the nodes: 0x005C8A11, 0x005C8C11,
+// 0x005C8D07 - traps, window L), so its order before the next tick depends on the frames drawn. Its records are hashed
+// one by one and summed (order-independent): a record starts with the write returning to 0x005C3BB4 and ends with the
+// third write of 0x005DF510 (rec+0x1C Vec3; that third component is rec+0x24, the drawing's - masked there too).
+// RHTitbits::Update 0x005C7AC0 (the tick) walks the list by index - whether the order changes what it does: [N].
+constexpr uint32_t kRetTitbits = 0x004C56C0, kRetTitRec = 0x005C3BB4, kRetTitRecEnd = 0x005DF53C;
+bool IsMaskedSite(uint32_t ret) {
+    for (uint32_t r : kRetMaskedSites) if (r == ret) return true;
+    return false;
+}
+// RAW POINTERS and garbage inside blocks (two instances at the same tick, census against census - N1 tick 20 / 600, N3
+// tick 400, N4 tick 200: these bytes differ between processes, nothing else does): a 16-byte struct {Vec2, pointer, ..}
+// written whole at 0x0048B939 (element +0x4DC: the pointer +0x4E4, set by 0x0048D0DE / 0x0048FC94), 0x0056DF81,
+// 0x0040F1A3 and 0x004B761B; a human's +0x1D8 (the 28-byte block +0x1D0 at 0x00479FD7; the light hash has always skipped
+// it); sequence elements: +0x3C (0x0058504B), +0x94 / +0x8C / +0x90 / +0x74 (0x00589945, 0x0058997C, 0x005899B3,
+// 0x00589A1E), 0x0058507C, the two pointers of the 12-byte block at 0x00586B3F; the padding of an AI record
+// (0x00415008, a list at +0x34C of 0x004148B0's object: bytes 6..7). Their targets are not compared (a pointer -> id
+// translation: [N]).
+struct SiteCut { uint32_t ret; uint32_t a, b; };
+constexpr SiteCut kSiteCuts[] = {
+    { 0x0048B93E, 8, 12 }, { 0x0056DF86, 8, 12 }, { 0x0040F1A8, 8, 12 }, { 0x004B7620, 8, 12 }, { 0x00479FDC, 8, 12 },
+    { 0x00585050, 0, 4 },  { 0x0058994A, 0, 4 },  { 0x00589981, 0, 4 },  { 0x005899B8, 0, 2 },  { 0x00589A23, 0, 2 },
+    { 0x00585081, 0, 4 },  { 0x00586B44, 4, 12 }, { 0x0041500D, 6, 8 },
+};
+void Append(char* out, size_t size, size_t& pos, const char* fmt, ...);
+const uint8_t kPrologRaw[] = { 0x56, 0x8B, 0xF1, 0x57, 0x8B, 0x06 };
+// RHEngine::Serialize up to its last push: the body's ESP = entry - 0x64, so a call of the body with one argument (the
+// archive) has [entry-0x6C] = its return address, [entry-0x68] = the archive; a call with two (the archive, a field)
+// [entry-0x70] = return, [entry-0x6C] = archive, [entry-0x68] = the field
+const uint8_t kPrologEngSer[] = { 0x64, 0xA1, 0x00, 0x00, 0x00, 0x00, 0x6A, 0xFF, 0x68, 0xFE, 0xC1, 0x65, 0x00, 0x50, 0x64, 0x89, 0x25,
+                                  0x00, 0x00, 0x00, 0x00, 0x83, 0xEC, 0x48, 0x53, 0x55, 0x56, 0x8B, 0x74, 0x24, 0x64, 0x33, 0xDB, 0x57 };
+const uint8_t kPrologApply51[] = { 0x53, 0x56, 0x8B, 0xF1, 0x57, 0xB9, 0x48, 0x0E, 0x6C, 0x00 };
+
+struct Range { uint16_t a, b; };   // [a, b)
+// E: kept out of the full hash (docs\coop\WP-30b.md §3.6; WP-11c §8). B = the session camera block (its values: Cam::Session)
+const Range kEMask[] = {
+    {0x006C, 0x0075},   // F: +0x6C, +0x72 / +0x73 (the frame), +0x74
+    {0x0088, 0x0094},   // F: dragging +0x88..+0x8A, +0x8C, +0x90
+    {0x00C4, 0x00D0},   // L: the zone under the local pointer (ScreenToWorld)
+    {0x00D4, 0x00DC},   // F +0xD4 (whose vision cone), B +0xD8 (the followed element)
+    {0x45AC, 0x45B6},   // B: the waiting camera order +0x45AC, +0x45B0, +0x45B4
+    {0x4718, 0x4728},   // B +0x4719 (follow); F the armed action +0x471A..+0x4727 (+0x471C, +0x4720, object +0x4724)
+    {0x4738, 0x4780},   // L camera +0x4738, view copy +0x4740, zoom +0x475C / +0x4760, zoom animation +0x4768..; B +0x4748, +0x4750, +0x4758, +0x4764, +0x476C, +0x477C
+    {0x4780, 0x48C0},   // L + W: the raw block 0x140 B (scroll, flags, speeds, the zoom animation's surfaces +0x4788 / +0x478C)
+    {0x48C0, 0x48D4},   // L: +0x48C0, +0x48D0
+    {0x4D85, 0x4D86},   // F: the two-click action
+    {0x4D88, 0x4D98},   // F: its state (+0x4D94 its element)
+};
+const Range kGameMask[] = { {0x3558, 0x355A} };                    // RHGame: HUD buttons toggled by a dialog's animation
+const Range kElMask[] = { {0x70, 0x72}, {0xA0, 0xA6} };             // the move flags, the hover marks (drawing)
+const Range kHumanMask[] = { {0x480, 0x484}, {0x488, 0x48B}, {0x48C, 0x490} };   // the selection fade (drawing)
+// CONTESTED fields: written by the drawing between the ticks AND read by the tick - in the full hash ("total"), kept
+// out of its "core" (WP-12's barrier found them; docs\coop\WP-12.md §4):
+//  * the element's sprite object S = [el+0x50]: S+0x193 (frame data valid), S+0x19A / S+0x19C, the rectangle S+0x1A0
+//    (0x006079C0, serialized by 0x00607C70 from 0x005B62B4) and S+0x18A - set by 0x005BBA00, which the draw functions
+//    of NPCs / soldiers (0x00486CD9) and of PCs (0x0049184E) call; the tick's per-pixel hit test 0x005B9E30 (slot +0x18,
+//    called from 0x00470D9D, 0x00483280, 0x0048AFF9 ...) reads S+0x193 (0x005B9FAC), S+0x19A / S+0x19C (0x005BA1F4)
+//  * RHTitbits (the whole segment): the drawing re-sorts the list (below) and 0x005C3FC0 (from the titbits' draw
+//    0x005C73E0) writes the records' +0x06 / +0x08 / +0x0A, which RHTitbits::Update 0x005C7AC0 (in the tick) counts
+const Range kSpriteContested[] = { {0x18A, 0x18C}, {0x193, 0x194}, {0x19A, 0x19E}, {0x1A0, 0x1B1} };
+// a write is a field of the element whose base is the nearest below it only inside the element's own memory: every
+// element has >= 0xA8 bytes (its Serialize writes +0xA6), every human >= 0x498 (+0x497), every sprite >= 0x1E8 (its
+// serializer writes +0x1E4) - so the masks above are exact
+constexpr uint32_t kElExact = 0xA8, kHumanExact = 0x498, kSpriteExact = 0x1E8;
+
+bool EMasked(uint32_t off) {
+    for (const Range& r : kEMask) if (off >= r.a && off < r.b) return true;
+    return false;
+}
+
+struct Part { uint32_t key, bytes; uint64_t h; };
+constexpr int kMaxParts = 12000;
+Part g_parts[2][kMaxParts];
+int  g_nParts[2] = {};
+bool g_partsOver[2] = {};
+
+uint8_t* g_dEl[kMaxElements];
+uint32_t g_dId[kMaxElements];
+uint8_t  g_dHuman[kMaxElements];
+int      g_dN = 0;
+uint8_t* g_dSpr[kMaxElements];            // the elements' sprite objects, sorted
+uint32_t g_dSprId[kMaxElements];
+int      g_dSprN = 0;
+
+struct DeepRun {
+    uint8_t* E;
+    uint8_t* game;
+    uint64_t h;
+    uint64_t core;                        // without RHTitbits and the contested sprite fields
+    uint32_t writes, bytes, mWrites, mBytes, cover8E, seg[3], unseg;
+    bool     inTit, inRec;                // inside RHTitbits' segment / one of its records
+    uint64_t recH, titSum;
+    uint32_t titRecs;
+    int      slot, curEl;
+    uint32_t curKey;
+    Part*    cur;
+    FILE*    census;
+};
+DeepRun g_run;
+volatile bool g_running = false;
+uintptr_t g_serEntry = 0;                 // ESP at the entry of RHEngine::Serialize while our hash runs
+uintptr_t g_serFn = kAddrEngSer;
+alignas(16) uint8_t g_ar[0x60];           // our archive (write mode, version 0x30, the FILE = NUL of the game's CRT)
+alignas(16) uint8_t g_trCopy[kTrSize + 4];   // the world translator's copy in E+0x68 for the call
+uint32_t g_fakeNode[4][3];                // empty std::list sentinels (next = prev = itself)
+void*    g_nul = nullptr;
+bool     g_deepOk = false;                // the hook and the prologue check passed
+bool     g_apply51Ok = false;
+uint8_t  g_eBefore[kESize];
+uint8_t  g_gBefore[kGameSize];
+uint8_t  g_dataBefore[kDataEnd - kDataBegin];
+bool     g_gameSaved = false;
+struct Saved { uint8_t flag, loadFlag; uint32_t aiSeed, loadHead, loadSize, ctrGrid; } g_saved;
+uint32_t g_dataChanged[16];               // .data dwords the last hash changed (after the put-back), for the log
+int      g_dataChangedN = 0;
+uint32_t g_sideOff[4];
+uint32_t g_deepCount = 0, g_deepFails = 0;
+double   g_deepMsSum = 0, g_deepMsMax = 0;
+uint32_t g_cacheAttempt = 0xFFFFFFFFu;
+DeepInfo g_cacheInfo;
+bool     g_cacheOk = false;
+
+using PFN_Raw = int(__fastcall*)(uint8_t* ar, void* edx, const uint8_t* p, uint32_t n);
+PFN_Raw o_Raw = nullptr;
+using PFN_Fopen = void*(__cdecl*)(const char*, const char*);
+using PFN_Ftell = long(__cdecl*)(void*);
+using PFN_Fseek = int(__cdecl*)(void*, long, int);
+using PFN_Apply51 = uint8_t(__thiscall*)(void* e);
+
+void MakeEmpty(uint32_t* node) {
+    node[0] = node[1] = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(node));
+    node[2] = 0;
+}
+
+inline void Feed(uint64_t& h, const uint8_t* p, uint32_t n) {
+    while (n >= 8) {
+        uint64_t w;
+        std::memcpy(&w, p, 8);
+        h = (h ^ w) * 0x100000001B3ULL;
+        h ^= h >> 31;
+        p += 8;
+        n -= 8;
+    }
+    while (n) { h = (h ^ *p) * 0x100000001B3ULL; ++p; --n; }
+}
+
+int FindIn(uint8_t* const* arr, int n, const uint8_t* p) {   // the entry with the largest base <= p (-1: none)
+    int lo = 0, hi = n - 1, best = -1;
+    while (lo <= hi) {
+        const int mid = (lo + hi) / 2;
+        if (arr[mid] <= p) { best = mid; lo = mid + 1; } else hi = mid - 1;
+    }
+    return best;
+}
+int FindElement(const uint8_t* p) { return FindIn(g_dEl, g_dN, p); }
+
+const char* SegName(uint32_t key) {
+    switch (key) {
+    case kRetSound: return "sound";
+    case kRetElements: return "elements";
+    case kRetArmed: return "armed";
+    case kRetMinimap: return "minimap";
+    case kRetGround: return "groundmarks";
+    case kRetTwoClick: return "twoclick";
+    case 0x004C4C1F: return "briefings";
+    case 0x004C4C34: return "translator";
+    case 0x004C4C40: return "RHGame";
+    case 0x004C4C54: return "fastfind";
+    case 0x004C4C8A: return "translator2";
+    case 0x004C4C96: return "hiking";
+    case 0x004C56A8: return "sequences";
+    case 0x004C56C0: return "titbits";
+    case 0x004C5726: return "scripts";
+    case 0x004C5CA4: return "aistatic";
+    case 0x004C5D0B: return "paths";
+    case 0x004C5D26: return "missionstat";
+    default: return nullptr;
+    }
+}
+
+// the end of RHTitbits' segment: the sum of its records' hashes (and their count) into the stream's hash
+void FinishTitbits(DeepRun& d) {
+    if (d.inRec) { d.titSum += Mix(d.recH); d.inRec = false; }
+    Feed(d.h, reinterpret_cast<const uint8_t*>(&d.titSum), 8);
+    Feed(d.h, reinterpret_cast<const uint8_t*>(&d.titRecs), 4);
+    d.inTit = false;
+    d.titSum = 0;
+    d.titRecs = 0;
+}
+
+// one raw block of our archive (inside RHEngine::Serialize; game thread)
+void OnRawWrite(const uint8_t* p, uint32_t n, uintptr_t ret0) {
+    DeepRun& d = g_run;
+    ++d.writes;
+    d.bytes += n;
+    const bool inBody = ret0 >= kSerBegin && ret0 < kSerEnd;
+    // the body's call we are in: its return address sits right above its arguments - [entry-0x68] for a call
+    // without stack arguments, [entry-0x6C] with one (the archive), [entry-0x70] with two (the archive, a field).
+    // Arguments are data (a callee may reuse its argument slots, so they are not checked), never code of the body.
+    uint32_t seg1 = 0, seg2 = 0;
+    const uint32_t field2 = 0;
+    if (!inBody && g_serEntry) {
+        const uint32_t* sp = reinterpret_cast<const uint32_t*>(g_serEntry - 0x70);
+        if (sp[2] >= kSerBegin && sp[2] < kSerEnd) seg1 = sp[2];
+        else if (sp[1] >= kSerBegin && sp[1] < kSerEnd) seg1 = sp[1];
+        else if (sp[0] >= kSerBegin && sp[0] < kSerEnd) seg2 = sp[0];
+    }
+    const uintptr_t E = reinterpret_cast<uintptr_t>(d.E);
+    bool masked = false;
+    if (seg1 == kRetSound) { masked = true; ++d.seg[0]; }
+    else if (seg1 == kRetMinimap) { masked = true; ++d.seg[1]; }
+    else if (seg1 == kRetGround) { masked = true; ++d.seg[2]; }
+    else if (seg1 == kRetArmed || seg1 == kRetTwoClick) masked = true;
+    else if (seg2 && IsMaskedRef(seg2)) masked = true;
+    else if (inBody && (ret0 == kRetFlagA || ret0 == kRetFlagB)) masked = true;
+    else if (IsMaskedSite(static_cast<uint32_t>(ret0))) masked = true;
+    if (!inBody && !seg1 && !seg2) ++d.unseg;
+    // RHTitbits: order-independent records
+    const bool tit = seg1 == kRetTitbits;
+    if (d.inTit && !tit) FinishTitbits(d);
+    bool endRec = false;
+    if (tit) {
+        d.inTit = true;
+        if (ret0 == kRetTitRec) {
+            if (d.inRec) d.titSum += Mix(d.recH);
+            d.recH = 1469598103934665603ULL;
+            d.inRec = true;
+            ++d.titRecs;
+        }
+        if (ret0 == kRetTitRecEnd) { masked = true; endRec = true; }
+    }
+
+    struct Cut { uint32_t a, b; } cuts[8], ccuts[8];   // masked (out of everything) / contested (out of the core)
+    int nc = 0, ncc = 0;
+    const uintptr_t up = reinterpret_cast<uintptr_t>(p);
+    int exact = -1, exactSpr = -1;
+    char cls = '?';
+    uint32_t clsOff = 0;
+    auto cut = [&](const Range* r, size_t nr, uint32_t off) {
+        for (size_t i = 0; i < nr && nc < 8; ++i) {
+            const uint32_t a = r[i].a > off ? r[i].a : off;
+            const uint32_t b = r[i].b < off + n ? r[i].b : off + n;
+            if (a < b) cuts[nc++] = { a - off, b - off };
+        }
+    };
+    auto ccut = [&](const Range* r, size_t nr, uint32_t off) {
+        for (size_t i = 0; i < nr && ncc < 8; ++i) {
+            const uint32_t a = r[i].a > off ? r[i].a : off;
+            const uint32_t b = r[i].b < off + n ? r[i].b : off + n;
+            if (a < b) ccuts[ncc++] = { a - off, b - off };
+        }
+    };
+    if (!masked) {
+        if (up >= E && up < E + kESize) {
+            cls = 'E';
+            clsOff = static_cast<uint32_t>(up - E);
+            cut(kEMask, std::size(kEMask), clsOff);
+        } else if (d.game && up >= reinterpret_cast<uintptr_t>(d.game) && up < reinterpret_cast<uintptr_t>(d.game) + kGameSize) {
+            cls = 'G';
+            clsOff = static_cast<uint32_t>(up - reinterpret_cast<uintptr_t>(d.game));
+            cut(kGameMask, std::size(kGameMask), clsOff);
+        } else {
+            const int el = FindElement(p);
+            if (el >= 0) {
+                const uint32_t off = static_cast<uint32_t>(up - reinterpret_cast<uintptr_t>(g_dEl[el]));
+                if (off < (g_dHuman[el] ? kHumanExact : kElExact)) {
+                    exact = el;
+                    cls = 'e';
+                    clsOff = off;
+                    cut(kElMask, std::size(kElMask), off);
+                    if (g_dHuman[el]) cut(kHumanMask, std::size(kHumanMask), off);
+                    if (off <= 0x8E && 0x8E < off + n) ++d.cover8E;
+                }
+            }
+            if (exact < 0) {
+                const int s = FindIn(g_dSpr, g_dSprN, p);
+                if (s >= 0) {
+                    const uint32_t off = static_cast<uint32_t>(up - reinterpret_cast<uintptr_t>(g_dSpr[s]));
+                    if (off < kSpriteExact) {
+                        cls = 's';
+                        clsOff = off;
+                        exactSpr = s;
+                        ccut(kSpriteContested, std::size(kSpriteContested), off);
+                    }
+                }
+            }
+        }
+    }
+    if (!masked) {
+        for (const SiteCut& sc : kSiteCuts) {
+            if (sc.ret == static_cast<uint32_t>(ret0) && n >= sc.b && nc < 8) cuts[nc++] = { sc.a, sc.b };
+        }
+    }
+    // sorted, overlaps merged
+    for (int i = 1; i < nc; ++i) {
+        for (int j = i; j > 0 && cuts[j].a < cuts[j - 1].a; --j) { const Cut t = cuts[j]; cuts[j] = cuts[j - 1]; cuts[j - 1] = t; }
+    }
+    if (nc > 1) {
+        int m = 0;
+        for (int i = 1; i < nc; ++i) {
+            if (cuts[i].a <= cuts[m].b) { if (cuts[i].b > cuts[m].b) cuts[m].b = cuts[i].b; }
+            else cuts[++m] = cuts[i];
+        }
+        nc = m + 1;
+    }
+    uint32_t cutBytes = 0;
+    for (int i = 0; i < nc; ++i) cutBytes += cuts[i].b - cuts[i].a;
+    if (d.census) {
+        char what[48];
+        if (cls == 'E') std::snprintf(what, sizeof(what), "E+%X", clsOff);
+        else if (cls == 'G') std::snprintf(what, sizeof(what), "G+%X", clsOff);
+        else if (cls == 'e') std::snprintf(what, sizeof(what), "el%u+%X", g_dId[exact], clsOff);
+        else if (cls == 's') std::snprintf(what, sizeof(what), "spr%u+%X", g_dSprId[exactSpr], clsOff);
+        else std::snprintf(what, sizeof(what), "?");
+        char fld[24] = "-";
+        if (seg2) std::snprintf(fld, sizeof(fld), "2arg%s", IsMaskedRef(seg2) ? "-masked" : "");
+        (void)field2;
+        const char* sn = SegName(seg1 ? seg1 : seg2);
+        std::fprintf(d.census, "%06X seg=%06X%s%s f=%s %s n=%u %s", static_cast<unsigned>(ret0 & 0xFFFFFF), (seg1 ? seg1 : seg2) & 0xFFFFFF,
+                     sn ? ":" : "", sn ? sn : "", fld, what, n, masked || cutBytes >= n ? "MASKED" : (cutBytes ? "cut" : "hashed"));
+        if (cutBytes && cutBytes < n) std::fprintf(d.census, "(%u)", cutBytes);
+        std::fputc(' ', d.census);
+        for (uint32_t i = 0; i < n && i < 64; ++i) std::fprintf(d.census, "%02X", p[i]);
+        if (n > 64) {
+            // the whole block's FNV (the census shows 64 bytes)
+            uint64_t bh = 1469598103934665603ULL;
+            Feed(bh, p, n);
+            std::fprintf(d.census, " ..%016llX", static_cast<unsigned long long>(bh));
+        }
+        std::fputc('\n', d.census);
+    }
+    if (masked || cutBytes >= n) {
+        ++d.mWrites;
+        d.mBytes += n;
+        if (endRec && d.inRec) { d.titSum += Mix(d.recH); d.inRec = false; }
+        return;
+    }
+    d.mBytes += cutBytes;
+    // the part (diagnosis)
+    uint32_t key;
+    if (exact >= 0) { key = 0x80000000u | (g_dId[exact] & 0x7FFFFFFFu); d.curEl = exact; }
+    else if (exactSpr >= 0) key = 0x40000000u | (g_dSprId[exactSpr] & 0x3FFFFFFFu);   // a sprite object's field
+    else if (inBody) { key = static_cast<uint32_t>(ret0); d.curEl = -1; }
+    else if (seg1 == kRetElements) key = d.curEl >= 0 ? (0x80000000u | (g_dId[d.curEl] & 0x7FFFFFFFu)) : seg1;
+    else if (seg1) { key = seg1; d.curEl = -1; }
+    else if (seg2) { key = seg2; d.curEl = -1; }
+    else key = d.curKey;
+    if (d.slot >= 0 && (key != d.curKey || !d.cur)) {
+        if (g_nParts[d.slot] < kMaxParts) {
+            d.cur = &g_parts[d.slot][g_nParts[d.slot]++];
+            d.cur->key = key;
+            d.cur->bytes = 0;
+            d.cur->h = 1469598103934665603ULL;
+        } else {
+            g_partsOver[d.slot] = true;
+            d.cur = nullptr;
+        }
+    }
+    d.curKey = key;
+    // the bytes outside the cuts, in order (the cut lists are sorted and disjoint)
+    for (int i = 1; i < nc; ++i) {
+        for (int j = i; j > 0 && cuts[j].a < cuts[j - 1].a; --j) { const Cut t = cuts[j]; cuts[j] = cuts[j - 1]; cuts[j - 1] = t; }
+    }
+    uint64_t& target = d.inRec ? d.recH : d.h;   // a titbit record's bytes go into its own hash
+    uint32_t pos = 0;
+    for (int i = 0; i <= nc; ++i) {
+        const uint32_t end = i < nc ? cuts[i].a : n;
+        if (end > pos) {
+            Feed(target, p + pos, end - pos);
+            if (d.cur) { Feed(d.cur->h, p + pos, end - pos); d.cur->bytes += end - pos; }
+        }
+        if (i < nc && cuts[i].b > pos) pos = cuts[i].b;
+    }
+    const uint32_t len = n - cutBytes;
+    Feed(target, reinterpret_cast<const uint8_t*>(&len), 4);
+    // the core: without RHTitbits and without the contested bytes (cuts and contested cuts together, in order)
+    if (!tit) {
+        Cut all[16];
+        int na = 0;
+        for (int i = 0; i < nc; ++i) all[na++] = cuts[i];
+        for (int i = 0; i < ncc; ++i) all[na++] = ccuts[i];
+        for (int i = 1; i < na; ++i) {
+            for (int j = i; j > 0 && all[j].a < all[j - 1].a; --j) { const Cut t = all[j]; all[j] = all[j - 1]; all[j - 1] = t; }
+        }
+        uint32_t q = 0, kept = 0;
+        for (int i = 0; i <= na; ++i) {
+            const uint32_t end = i < na ? all[i].a : n;
+            if (end > q) { Feed(d.core, p + q, end - q); kept += end - q; }
+            if (i < na && all[i].b > q) q = all[i].b;
+        }
+        Feed(d.core, reinterpret_cast<const uint8_t*>(&kept), 4);
+    }
+    if (endRec && d.inRec) { d.titSum += Mix(d.recH); d.inRec = false; }
+}
+
+int __fastcall Hook_Raw(uint8_t* ar, void* edx, const uint8_t* p, uint32_t n) {
+    if (ar != g_ar || !g_running) return o_Raw(ar, edx, p, n);
+    OnRawWrite(p, n, reinterpret_cast<uintptr_t>(_ReturnAddress()));
+    *reinterpret_cast<uint32_t*>(ar + 0x0C) += n;      // the position, as the original keeps it
+    *reinterpret_cast<int32_t*>(ar + 0x14) = 0;
+    return 0;
+}
+
+uint8_t CallEngineSerialize(uint8_t* e, uint8_t* ar) {
+    uint8_t r = 0;
+    __asm {
+        mov ecx, e
+        mov eax, ar
+        push eax
+        lea edx, [esp - 4]
+        mov g_serEntry, edx
+        call dword ptr [g_serFn]
+        mov r, al
+    }
+    g_serEntry = 0;
+    return r;
+}
+
+bool GuardedSerialize(uint8_t* e, uint8_t* ar, uint8_t* result) {
+    __try {
+        *result = CallEngineSerialize(e, ar);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        g_serEntry = 0;
+        return false;
+    }
+    return true;
+}
+
+int CollectDeep(uint8_t* E) {
+    const int n = CollectElements(E);
+    if (n < 0) return -1;
+    int k = 0;
+    for (int i = 0; i < n; ++i) {
+        uint32_t type = 0, id = 0;
+        if (!ReadMem(reinterpret_cast<uintptr_t>(g_el[i] + 4), &type, 4) || !ReadMem(reinterpret_cast<uintptr_t>(g_el[i] + 0xC), &id, 4)) continue;
+        g_dEl[k] = g_el[i];
+        g_dId[k] = id;
+        g_dHuman[k] = (type & 7) == 4 ? 1 : 0;
+        ++k;
+    }
+    g_dN = k;
+    // the sprite objects [el+0x50], sorted by address (each with its element's id)
+    int s = 0;
+    for (int i = 0; i < k; ++i) {
+        uint8_t* spr = nullptr;
+        if (!ReadMem(reinterpret_cast<uintptr_t>(g_dEl[i] + 0x50), &spr, 4) || !spr) continue;
+        int j = s++;
+        while (j > 0 && g_dSpr[j - 1] > spr) { g_dSpr[j] = g_dSpr[j - 1]; g_dSprId[j] = g_dSprId[j - 1]; --j; }
+        g_dSpr[j] = spr;
+        g_dSprId[j] = g_dId[i];
+    }
+    g_dSprN = s;
+    return k;
+}
+
+bool PrepareTranslator(const uint8_t* src) {
+    __try {
+        std::memcpy(g_trCopy, src, kTrSize);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+    // its Reset (0x00547560, the end of its Serialize) empties two lists - the copy gets empty ones of its own:
+    // +0x2C (head +0x30, size +0x34) and +0x5C (0x00610AC0: head +0x60, size +0x64)
+    MakeEmpty(g_fakeNode[0]);
+    MakeEmpty(g_fakeNode[1]);
+    *reinterpret_cast<uint32_t*>(g_trCopy + 0x30) = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(g_fakeNode[0]));
+    *reinterpret_cast<uint32_t*>(g_trCopy + 0x34) = 0;
+    *reinterpret_cast<uint32_t*>(g_trCopy + 0x60) = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(g_fakeNode[1]));
+    *reinterpret_cast<uint32_t*>(g_trCopy + 0x64) = 0;
+    return true;
+}
+
+bool SaveAndSwap(uint8_t* E, uint8_t* game, uint32_t* seqBefore) {
+    __try {
+        std::memcpy(g_eBefore, E, kESize);
+        g_gameSaved = false;
+        if (game) { std::memcpy(g_gBefore, game, kGameSize); g_gameSaved = true; }
+        std::memcpy(g_dataBefore, reinterpret_cast<const void*>(kDataBegin), kDataEnd - kDataBegin);
+        g_saved.ctrGrid = *reinterpret_cast<const uint32_t*>(kAddrCtrGrid);
+        g_saved.flag = *reinterpret_cast<const uint8_t*>(kAddrSaveFlag);
+        g_saved.aiSeed = *reinterpret_cast<const uint32_t*>(kAddrAiSeed);
+        g_saved.loadHead = *reinterpret_cast<const uint32_t*>(kAddrLoadList + 4);
+        g_saved.loadSize = *reinterpret_cast<const uint32_t*>(kAddrLoadList + 8);
+        g_saved.loadFlag = *reinterpret_cast<const uint8_t*>(kAddrLoadList + 0x10);
+        *seqBefore = *reinterpret_cast<const uint16_t*>(E + kSeqMgr + 0xC);
+        // the world translator's copy in E+0x68; the zoom flags at 0 (no cut of a zoom animation, 0x004C46C7); the
+        // lists E+0x4AB0 (drawing's, 0x004C5D2D..0x004C5DC7) and 0x006C0FE8 (0x004C56F2) as empty sentinels: the save
+        // branch frees their nodes
+        *reinterpret_cast<uint32_t*>(E + 0x68) = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(g_trCopy));
+        E[0x4790] = 0;
+        E[0x4791] = 0;
+        MakeEmpty(g_fakeNode[2]);
+        *reinterpret_cast<uint32_t*>(E + 0x4AB0) = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(g_fakeNode[2]));
+        *reinterpret_cast<uint32_t*>(E + 0x4AB4) = 0;
+        MakeEmpty(g_fakeNode[3]);
+        *reinterpret_cast<uint32_t*>(kAddrLoadList + 4) = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(g_fakeNode[3]));
+        *reinterpret_cast<uint32_t*>(kAddrLoadList + 8) = 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+    return true;
+}
+
+void RestoreAfter(uint8_t* E, uint8_t* game, uint32_t* seqAfter, uint32_t* sideBytes) {
+    *sideBytes = 0;
+    __try {
+        *seqAfter = *reinterpret_cast<const uint16_t*>(E + kSeqMgr + 0xC);
+        // what the save branch writes (and what we swapped), as it was
+        // (E+0x4694..0x469F: the cursor cache of RHTitbits' list, which its Serialize walks with 0x005C8E40)
+        static const Range kPut[] = { {0x0068, 0x006C}, {0x00C4, 0x00D0}, {0x45AC, 0x45B0}, {0x4694, 0x46A0}, {0x4740, 0x4748},
+                                      {0x4760, 0x4764}, {0x4768, 0x4769}, {0x4790, 0x4794}, {0x48C0, 0x48C1}, {0x48D0, 0x48D1},
+                                      {0x4AB0, 0x4AC0} };
+        for (const Range& r : kPut) std::memcpy(E + r.a, g_eBefore + r.a, r.b - r.a);
+        *reinterpret_cast<uint8_t*>(kAddrSaveFlag) = g_saved.flag;
+        *reinterpret_cast<uint32_t*>(kAddrAiSeed) = g_saved.aiSeed;
+        *reinterpret_cast<uint32_t*>(kAddrCtrGrid) = g_saved.ctrGrid;
+        *reinterpret_cast<uint32_t*>(kAddrLoadList + 4) = g_saved.loadHead;
+        *reinterpret_cast<uint32_t*>(kAddrLoadList + 8) = g_saved.loadSize;
+        *reinterpret_cast<uint8_t*>(kAddrLoadList + 0x10) = g_saved.loadFlag;
+        // anything else? (the sequence manager excluded: 0x0058A430 removed the finished sequences)
+        for (int i = 0; i < kESize; ++i) {
+            if (E[i] == g_eBefore[i] || (i >= kSeqMgr && i < kSeqMgr + kSeqMgrSize)) continue;
+            if (*sideBytes < 4) g_sideOff[*sideBytes] = static_cast<uint32_t>(i);
+            ++*sideBytes;
+        }
+        if (game && g_gameSaved) {
+            for (int i = 0; i < kGameSize; ++i) {
+                if (game[i] == g_gBefore[i]) continue;
+                if (*sideBytes < 4) g_sideOff[*sideBytes] = 0x10000u + static_cast<uint32_t>(i);
+                ++*sideBytes;
+            }
+        }
+        // Game.exe's .data: what else the call changed (the CRT's heap and FILE bookkeeping live there too)
+        g_dataChangedN = 0;
+        const uint32_t* now = reinterpret_cast<const uint32_t*>(kDataBegin);
+        const uint32_t* was = reinterpret_cast<const uint32_t*>(g_dataBefore);
+        for (size_t i = 0; i < (kDataEnd - kDataBegin) / 4; ++i) {
+            if (now[i] == was[i]) continue;
+            if (g_dataChangedN < 16) g_dataChanged[g_dataChangedN] = static_cast<uint32_t>(kDataBegin + i * 4);
+            ++g_dataChangedN;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+
+// the session camera's values (WP-11c): what the simulation saw in the phases - E holds the local view now
+uint64_t CameraPart() {
+    Cam::SessionView sv{};
+    if (!Cam::Session(sv) || !sv.valid) return 0;
+    uint8_t b[40];
+    size_t k = 0;
+    uint32_t id = 0;
+    if (sv.tracked) ReadMem(static_cast<uintptr_t>(sv.tracked) + 0xC, &id, 4);
+    const uint8_t order = sv.order ? 1 : 0;
+    std::memcpy(b + k, &id, 4); k += 4;
+    b[k++] = sv.follow;
+    b[k++] = order;
+    std::memcpy(b + k, sv.camera, 8); k += 8;
+    std::memcpy(b + k, sv.target, 8); k += 8;
+    std::memcpy(b + k, sv.raw, 8); k += 8;
+    std::memcpy(b + k, &sv.zoomTarget, 4); k += 4;
+    uint64_t h = 1469598103934665603ULL;
+    Feed(h, b, static_cast<uint32_t>(k));
+    return h;
+}
+
+FILE* g_censusFile = nullptr;   // the next Deep() writes every raw block here (co deephash census)
+char  g_censusNext[64] = {};    // CensusNext(): the next Deep() writes its census into this file of g_dir
+
+bool DeepImpl(uint8_t* E, uint8_t* game, int slot, DeepInfo& o, const char* why) {
+    std::memset(&o, 0, sizeof(o));
+    if (!g_deepOk || !E || g_running || !OnMainThread()) return false;
+    bool ownCensus = false;
+    if (g_censusNext[0] && !g_censusFile) {
+        char path[MAX_PATH];
+        std::snprintf(path, sizeof(path), "%s%s", g_dir, g_censusNext);
+        g_censusFile = _fsopen(path, "w", _SH_DENYNO);
+        g_censusNext[0] = 0;
+        ownCensus = g_censusFile != nullptr;
+        if (g_censusFile) std::fprintf(g_censusFile, "# census (%s) level tick %u\n", why ? why : "-", Cmd::LevelTick());
+    }
+    struct CensusClose {
+        bool own;
+        ~CensusClose() { if (own && g_censusFile) { std::fclose(g_censusFile); g_censusFile = nullptr; } }
+    } censusClose{ ownCensus };
+    if (!g_nul) {
+        // the archive's FILE (the game's CRT): nothing is written into it - our hook takes every raw block - but a
+        // sub-serializer may seek over reserved bytes. A file of the instance's own folder (the laboratory refuses
+        // paths outside it, NUL included); it stays empty.
+        char path[MAX_PATH];
+        std::snprintf(path, sizeof(path), "%scoop_deep_archive.bin", g_dir);
+        g_nul = reinterpret_cast<PFN_Fopen>(kAddrCrtFopen)(path, "wb");
+        if (!g_nul) {
+            Logger::Warn("Coop: hash - the full hash: the game's fopen(\"%s\") failed - no full hash.", path);
+            g_deepOk = false;
+            return false;
+        }
+    }
+    LARGE_INTEGER q0, q1, fq;
+    QueryPerformanceCounter(&q0);
+    if (CollectDeep(E) < 0) return false;
+    uint8_t* world = Cmd::WorldObject();
+    uint8_t* tr68 = nullptr;
+    ReadMem(reinterpret_cast<uintptr_t>(E + 0x68), &tr68, 4);
+    if (!PrepareTranslator(world ? world : tr68)) return false;
+    ContextScope live(Ctx::Live);        // a rand() inside goes to the local generator
+    const uint64_t shared0 = Det::SharedTotal();
+    if (!SaveAndSwap(E, game, &o.seqBefore)) return false;
+    std::memset(g_ar, 0, sizeof(g_ar));
+    *reinterpret_cast<void**>(g_ar) = g_nul;
+    *reinterpret_cast<uint32_t*>(g_ar + 0x10) = 0x30;   // the version the game writes (0x0056EA84)
+    std::memset(&g_run, 0, sizeof(g_run));
+    g_run.E = E;
+    g_run.game = game;
+    g_run.h = 1469598103934665603ULL;
+    g_run.core = 1469598103934665603ULL;
+    g_run.slot = (slot == 0 || slot == 1) ? slot : -1;
+    g_run.curEl = -1;
+    g_run.census = g_censusFile;
+    if (g_run.slot >= 0) { g_nParts[g_run.slot] = 0; g_partsOver[g_run.slot] = false; }
+    g_running = true;
+    uint8_t res = 0;
+    const bool ran = GuardedSerialize(E, g_ar, &res);
+    g_running = false;
+    if (g_run.inTit) FinishTitbits(g_run);
+    RestoreAfter(E, game, &o.seqAfter, &o.sideBytes);
+    o.stream = g_run.h;
+    o.camera = CameraPart();
+    uint64_t h = g_run.h;
+    Feed(h, reinterpret_cast<const uint8_t*>(&o.camera), 8);
+    o.total = h;
+    uint64_t c = g_run.core;
+    Feed(c, reinterpret_cast<const uint8_t*>(&o.camera), 8);
+    o.core = c;
+    o.writes = g_run.writes;
+    o.bytes = g_run.bytes;
+    o.maskedWrites = g_run.mWrites;
+    o.maskedBytes = g_run.mBytes;
+    o.parts = g_run.slot >= 0 ? static_cast<uint32_t>(g_nParts[g_run.slot]) : 0;
+    o.elements = static_cast<uint32_t>(g_dN);
+    o.cover8E = g_run.cover8E;
+    for (int i = 0; i < 3; ++i) o.seg[i] = g_run.seg[i];
+    o.unsegmented = g_run.unseg;
+    o.randShared = static_cast<uint32_t>(Det::SharedTotal() - shared0);
+    const long stray = reinterpret_cast<PFN_Ftell>(kAddrCrtFtell)(g_nul);
+    if (stray > 0) {
+        o.stray = static_cast<uint32_t>(stray);
+        reinterpret_cast<PFN_Fseek>(kAddrCrtFseek)(g_nul, 0, SEEK_SET);
+    }
+    QueryPerformanceCounter(&q1);
+    QueryPerformanceFrequency(&fq);
+    o.ms = static_cast<float>(static_cast<double>(q1.QuadPart - q0.QuadPart) * 1000.0 / static_cast<double>(fq.QuadPart));
+    o.ok = ran && res != 0;
+    ++g_deepCount;
+    g_deepMsSum += o.ms;
+    if (o.ms > g_deepMsMax) g_deepMsMax = o.ms;
+    if (!o.ok) ++g_deepFails;
+    static int s_notes = 0;
+    // a line in the log: the first hash, and any with something unexpected (side bytes without removed sequences,
+    // rand() of the shared generator, writes outside a known call of the body, a failure)
+    const bool odd = !o.ok || (o.sideBytes && o.seqBefore == o.seqAfter) || o.randShared || o.unsegmented || !o.seg[0];
+    if ((odd || g_deepCount == 1 || o.seqBefore != o.seqAfter) && s_notes < 24) {
+        ++s_notes;
+        Logger::Warn("Coop: hash - full hash (%s): %s total=%016llX %u writes / %u B, masked %u / %u B, segments sound %u minimap %u ground %u, "
+                     "unsegmented %u, 8E %u, sequences %u -> %u, side bytes %u (%X %X %X %X), shared rand %u, seek skips %u B, %.2f ms.", why ? why : "-",
+                     !ran ? "SERIALIZE FAULTED" : (o.ok ? "ok" : "Serialize returned 0"), static_cast<unsigned long long>(o.total), o.writes,
+                     o.bytes, o.maskedWrites, o.maskedBytes, o.seg[0], o.seg[1], o.seg[2], o.unsegmented, o.cover8E, o.seqBefore, o.seqAfter,
+                     o.sideBytes, g_sideOff[0], g_sideOff[1], g_sideOff[2], g_sideOff[3], o.randShared, o.stray, o.ms);
+    }
+    static uint32_t s_lastData[16];
+    static int s_lastDataN = -1, s_dataNotes = 0;
+    const int nd = g_dataChangedN < 16 ? g_dataChangedN : 16;
+    if (g_dataChangedN && s_dataNotes < 12 &&
+        (g_dataChangedN != s_lastDataN || std::memcmp(s_lastData, g_dataChanged, sizeof(uint32_t) * static_cast<size_t>(nd)) != 0)) {
+        ++s_dataNotes;
+        char list[200] = {};
+        size_t pos = 0;
+        for (int i = 0; i < nd && i < 12; ++i) Append(list, sizeof(list), pos, " %06X", g_dataChanged[i] & 0xFFFFFF);
+        Logger::Warn("Coop: hash - full hash (%s): %d dword(s) of Game.exe .data differ after it:%s%s", why ? why : "-", g_dataChangedN, list,
+                     g_dataChangedN > 12 ? " ..." : "");
+        std::memcpy(s_lastData, g_dataChanged, sizeof(uint32_t) * static_cast<size_t>(nd));
+        s_lastDataN = g_dataChangedN;
+    }
+    return o.ok;
+}
+
+void Append(char* out, size_t size, size_t& pos, const char* fmt, ...) {
+    if (pos + 1 >= size) return;
+    va_list ap;
+    va_start(ap, fmt);
+    const int w = std::vsnprintf(out + pos, size - pos, fmt, ap);
+    va_end(ap);
+    if (w > 0) pos += static_cast<size_t>(w) < size - pos ? static_cast<size_t>(w) : size - pos - 1;
+}
+
+void PartName(uint32_t key, char* buf, size_t n) {
+    if (key & 0x80000000u) std::snprintf(buf, n, "el%u", key & 0x7FFFFFFFu);
+    else if (key & 0x40000000u) std::snprintf(buf, n, "spr%u", key & 0x3FFFFFFFu);
+    else if (const char* s = SegName(key)) std::snprintf(buf, n, "%s", s);
+    else std::snprintf(buf, n, "@%06X", key & 0xFFFFFFu);
+}
+
+int DiffPartsImpl(int a, int b, char* out, size_t size) {
+    out[0] = 0;
+    if (a < 0 || a > 1 || b < 0 || b > 1) return -1;
+    size_t pos = 0;
+    if (g_partsOver[a] || g_partsOver[b]) Append(out, size, pos, "parts overflow; ");
+    const int na = g_nParts[a], nb = g_nParts[b];
+    const int n = na < nb ? na : nb;
+    int diffs = 0, shown = 0;
+    // two rounds: first the parts that are not sprites or RHTitbits (they hold the contested state), then those
+    for (int round = 0; round < 2; ++round) {
+        for (int i = 0; i < n; ++i) {
+            const Part& x = g_parts[a][i];
+            const Part& y = g_parts[b][i];
+            char kx[24], ky[24];
+            if (x.key != y.key) {
+                if (round == 0) {
+                    PartName(x.key, kx, sizeof(kx));
+                    PartName(y.key, ky, sizeof(ky));
+                    Append(out, size, pos, "structure differs at part %d (%s / %s); ", i, kx, ky);
+                    ++diffs;
+                }
+                break;
+            }
+            const bool contested = (x.key & 0xC0000000u) == 0x40000000u || x.key == kRetTitbits;
+            if ((round == 0) == contested) continue;
+            if (x.h != y.h || x.bytes != y.bytes) {
+                if (shown < 12) {
+                    PartName(x.key, kx, sizeof(kx));
+                    Append(out, size, pos, "%s(#%d %uB) ", kx, i, x.bytes);
+                    ++shown;
+                }
+                ++diffs;
+            }
+        }
+        if (round == 0) Append(out, size, pos, "| ");
+    }
+    if (na != nb) Append(out, size, pos, "; parts %d / %d", na, nb);
+    if (diffs > shown) Append(out, size, pos, "; %d parts differ", diffs);
+    return diffs;
+}
+
+// ---- requests of the verbs, done on the game's thread at the end of a loop pass ---------------------------------
+volatile int  g_deepReq = 0;              // 1 hash, 2 census, 3 flip51
+volatile bool g_deepDone = false;
+char g_deepResult[1400];
+
+uint8_t* EnginePtr() {
+    uint8_t* e = nullptr;
+    ReadMem(0x006C0FA8, &e, 4);
+    return e;
+}
+uint8_t* GamePtr() {
+    uint8_t* g = nullptr;
+    ReadMem(0x006C0B3C, &g, 4);
+    return g;
+}
+
+int Count8E(uint8_t* E, uint8_t value, int* total) {
+    int same = 0, n = 0;
+    uint8_t** it = nullptr;
+    uint8_t** end = nullptr;
+    ReadMem(reinterpret_cast<uintptr_t>(E + 0x48DC), &it, 4);
+    ReadMem(reinterpret_cast<uintptr_t>(E + 0x48E0), &end, 4);
+    for (; it && it < end && n < 8192; ++it, ++n) {
+        uint8_t* el = nullptr;
+        uint8_t v = 0;
+        if (!ReadMem(reinterpret_cast<uintptr_t>(it), &el, 4) || !el || !ReadMem(reinterpret_cast<uintptr_t>(el + 0x8E), &v, 1)) continue;
+        if (v == value) ++same;
+    }
+    *total = n;
+    return same;
+}
+
+bool CallApply51(uint8_t* E) {
+    __try {
+        reinterpret_cast<PFN_Apply51>(kAddrApply51)(E);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+    return true;
+}
+
+void DoDeepRequest(int req) {
+    uint8_t* E = EnginePtr();
+    uint8_t* game = GamePtr();
+    if (!E || !Cmd::LevelActive()) { std::snprintf(g_deepResult, sizeof(g_deepResult), "err no level"); return; }
+    if (!g_deepOk) { std::snprintf(g_deepResult, sizeof(g_deepResult), "err the full hash is not available (hook / prologue - see the log)"); return; }
+    if (req == 1 || req == 2) {
+        if (req == 2) {
+            char path[MAX_PATH];
+            std::snprintf(path, sizeof(path), "%scoop_deep_census.txt", g_dir);
+            g_censusFile = _fsopen(path, "w", _SH_DENYNO);
+            if (g_censusFile) std::fprintf(g_censusFile, "# co deephash census: <return> seg=<call of the body> f=<field of a 2-arg call> <what> n= hashed|cut|MASKED <bytes>\n");
+        }
+        DeepInfo d{};
+        const bool ok = DeepImpl(E, game, -1, d, req == 2 ? "census" : "co deephash");
+        if (g_censusFile) { std::fclose(g_censusFile); g_censusFile = nullptr; }
+        int n = 0;
+        const uint64_t light = LightNowImpl(E, &n);
+        std::snprintf(g_deepResult, sizeof(g_deepResult),
+                      "%s deephash levelTick=%u total=%016llX core=%016llX stream=%016llX cam=%016llX writes=%u bytes=%u masked=%u/%uB elements=%u 8E=%u "
+                      "seg=%u/%u/%u unseg=%u seq=%u/%u side=%u rand=%u skips=%u ms=%.2f light=%016llX n=%d%s",
+                      ok ? "ok" : "err", Cmd::LevelTick(), static_cast<unsigned long long>(d.total), static_cast<unsigned long long>(d.core),
+                      static_cast<unsigned long long>(d.stream),
+                      static_cast<unsigned long long>(d.camera), d.writes, d.bytes, d.maskedWrites, d.maskedBytes, d.elements, d.cover8E, d.seg[0],
+                      d.seg[1], d.seg[2], d.unsegmented, d.seqBefore, d.seqAfter, d.sideBytes, d.randShared, d.stray, d.ms,
+                      static_cast<unsigned long long>(light), n,
+                      req == 2 ? " census=coop_deep_census.txt" : "");
+        return;
+    }
+    // 3: flip51 - [profile+0x51] -> [el+0x8E] (0x004C02D0, what the game does after the pause menu) and back
+    uint8_t* prof = nullptr;
+    ReadMem(kAddrProfileSlot, &prof, 4);
+    if (!prof || !g_apply51Ok) { std::snprintf(g_deepResult, sizeof(g_deepResult), "err no profile / 0x004C02D0 not as expected"); return; }
+    DeepInfo a{}, b{}, c{};
+    int n = 0, total = 0;
+    DeepImpl(E, game, -1, a, "flip51 before");
+    const uint64_t la = LightNowImpl(E, &n);
+    const uint8_t old = prof[0x51];
+    const int before = Count8E(E, old, &total);
+    prof[0x51] = old ? 0 : 1;
+    const bool ap1 = CallApply51(E);
+    const int flipped = Count8E(E, prof[0x51], &total);
+    DeepImpl(E, game, -1, b, "flip51 flipped");
+    const uint64_t lb = LightNowImpl(E, &n);
+    prof[0x51] = old;
+    const bool ap2 = CallApply51(E);
+    const int back = Count8E(E, old, &total);
+    DeepImpl(E, game, -1, c, "flip51 back");
+    const uint64_t lc = LightNowImpl(E, &n);
+    const bool eq = a.ok && b.ok && c.ok && a.total == b.total && b.total == c.total && la == lb && lb == lc;
+    std::snprintf(g_deepResult, sizeof(g_deepResult),
+                  "ok flip51 +0x51 %u -> %u -> %u (apply %d/%d): [el+0x8E] = +0x51 in %d / %d / %d of %d elements; full %016llX / %016llX / %016llX, "
+                  "light %016llX / %016llX / %016llX, 8E-covering writes %u/%u/%u -> %s",
+                  old, old ? 0 : 1, old, ap1 ? 1 : 0, ap2 ? 1 : 0, before, flipped, back, total, static_cast<unsigned long long>(a.total),
+                  static_cast<unsigned long long>(b.total), static_cast<unsigned long long>(c.total), static_cast<unsigned long long>(la),
+                  static_cast<unsigned long long>(lb), static_cast<unsigned long long>(lc), a.cover8E, b.cover8E, c.cover8E,
+                  eq ? "EQUAL: [el+0x8E] is not in the full hash" : "DIFFERENT");
+    Logger::Warn("Coop: hash - %s", g_deepResult);
+}
+
+// loop pass 630: the verbs' requests
+void OnPassDeep(void*) {
+    const int req = g_deepReq;
+    if (!req) return;
+    DoDeepRequest(req);
+    g_deepReq = 0;
+    MemoryBarrier();
+    g_deepDone = true;
+}
+
+// stage 860 "after": the session's line of the full hash (co deepevery N)
+void StageDeep(Tick::Info& t) {
+    if (g_mode != S_ON || !g_attemptValid || !g_deepEvery || !t.engine || !g_deepFile) return;
+    if ((g_curTick % g_deepEvery) != 0) return;
+    if (g_deepCensusTick == g_curTick) {
+        // test: this tick's full hash writes its census (two runs compared block by block); computed again if the
+        // barrier has it already
+        char leaf[64];
+        std::snprintf(leaf, sizeof(leaf), "coop_%s_%s_deepcensus.txt", g_name, g_tag);
+        CensusNext(leaf);
+        g_cacheAttempt = 0xFFFFFFFFu;
+    }
+    const DeepInfo* d = DeepOfAttempt(t.engine, t.game, t.attempt);
+    Lock lock;
+    if (!g_deepFile) return;
+    if (!d) {
+        std::fprintf(g_deepFile, "%u FAILED\n", g_curTick);
+    } else {
+        std::fprintf(g_deepFile, "%u %016llX core=%016llX stream=%016llX cam=%016llX w=%u b=%u mw=%u mb=%u seq=%u/%u side=%u rand=%u skips=%u 8e=%u seg=%u/%u/%u unseg=%u ms=%.2f\n",
+                     g_curTick, static_cast<unsigned long long>(d->total), static_cast<unsigned long long>(d->core), static_cast<unsigned long long>(d->stream),
+                     static_cast<unsigned long long>(d->camera), d->writes, d->bytes, d->maskedWrites, d->maskedBytes, d->seqBefore, d->seqAfter,
+                     d->sideBytes, d->randShared, d->stray, d->cover8E, d->seg[0], d->seg[1], d->seg[2], d->unsegmented, d->ms);
+    }
+    if ((++g_deepLines % 25) == 0) std::fflush(g_deepFile);
+}
+
 // ---- "co" verbs (the harness's thread) ------------------------------------------------------------------------------
 // coop_test's "co rec NAME" / "co play NAME [TAG] [cam=rec|local]": the same reading of the arguments
 void ObserveArm(bool play, const char* args) {
@@ -551,8 +1507,31 @@ bool Verbs(const char* verb, const char* args, char* out, size_t size) {
         return false;
     }
     if (!std::strcmp(verb, "hashhelp")) {
-        std::snprintf(out, size, "ok co hash | co dump [NAME] | co dumpevery N | co randlog shared|all - and with co rec / co play the "
-                                 "files coop_<s>_<tag>_hash.txt, _rand.txt, _dump.txt");
+        std::snprintf(out, size, "ok co hash | co dump [NAME] | co dumpevery N | co randlog shared|all | co deephash [census|flip51] | "
+                                 "co deepevery N - and with co rec / co play the files coop_<s>_<tag>_hash.txt, _rand.txt, _dump.txt, _deep.txt");
+        return true;
+    }
+    if (!std::strcmp(verb, "deephash")) {
+        int req = 1;
+        if (!std::strcmp(args, "census")) req = 2;
+        else if (!std::strcmp(args, "flip51")) req = 3;
+        else if (*args) { std::snprintf(out, size, "err usage: co deephash [census|flip51]"); return true; }
+        if (g_deepReq) { std::snprintf(out, size, "err a request is pending"); return true; }
+        g_deepDone = false;
+        MemoryBarrier();
+        g_deepReq = req;
+        for (int i = 0; i < 1000 && !g_deepDone; ++i) Sleep(10);   // the next loop pass of the game's thread
+        if (!g_deepDone) { g_deepReq = 0; std::snprintf(out, size, "err no loop pass within 10 s"); return true; }
+        MemoryBarrier();
+        std::snprintf(out, size, "%s", g_deepResult);
+        return true;
+    }
+    if (!std::strcmp(verb, "deepevery")) {
+        char* end = nullptr;
+        const long v = std::strtol(args, &end, 10);
+        if (end == args || v < 0 || v > 100000) { std::snprintf(out, size, "err usage: co deepevery N (0 = off)"); return true; }
+        g_deepEvery = static_cast<uint32_t>(v);
+        std::snprintf(out, size, "ok the full hash after every %ld-th tick of the next test session%s", v, v ? "" : " (off)");
         return true;
     }
     if (!std::strcmp(verb, "hash")) {
@@ -620,6 +1599,43 @@ uint64_t Light() { return g_light; }
 uint32_t LightTick() { return g_lightTick; }
 bool Valid() { return g_valid; }
 
+uint64_t LightNow(uint8_t* engine, int* elements) { return LightNowImpl(engine, elements); }
+
+bool Deep(uint8_t* engine, uint8_t* game, int slot, DeepInfo& out, const char* why) { return DeepImpl(engine, game, slot, out, why); }
+
+const DeepInfo* DeepOfAttempt(uint8_t* engine, uint8_t* game, uint32_t attempt) {
+    if (g_cacheAttempt != attempt) {
+        g_cacheOk = DeepImpl(engine, game, 0, g_cacheInfo, "tick");
+        g_cacheAttempt = attempt;
+    }
+    return g_cacheOk ? &g_cacheInfo : nullptr;
+}
+
+int DiffParts(int a, int b, char* out, size_t size) { return DiffPartsImpl(a, b, out, size); }
+
+bool DeepAvailable() { return g_deepOk; }
+
+void CensusNext(const char* leaf) {
+    if (leaf && ValidName(leaf) == false) {
+        // a plain file name of letters, digits, '-', '_' and '.' only
+        for (const char* p = leaf; *p; ++p) {
+            if (!((*p >= 'A' && *p <= 'Z') || (*p >= 'a' && *p <= 'z') || (*p >= '0' && *p <= '9') || *p == '-' || *p == '_' || *p == '.')) return;
+        }
+    }
+    std::snprintf(g_censusNext, sizeof(g_censusNext), "%s", leaf ? leaf : "");
+}
+
+bool Session(char* name, size_t nameSize, char* tag, size_t tagSize, uint32_t* sessionTick) {
+    if (g_mode != S_ON) return false;
+    Lock lock;
+    if (name) std::snprintf(name, nameSize, "%s", g_name);
+    if (tag) std::snprintf(tag, tagSize, "%s", g_tag);
+    if (sessionTick) *sessionTick = g_curTick;
+    return true;
+}
+
+const char* OutDir() { return g_dir; }
+
 void DumpNext(const char* why) {
     Lock lock;
     std::snprintf(g_dumpName, sizeof(g_dumpName), "%s", (why && ValidName(why)) ? why : "now");
@@ -663,13 +1679,34 @@ bool Install() {
             g_rawCount = k;
         }
         if (g_dumpEvery != 50 || g_rawCount) Logger::Warn("Coop: hash - TEST MODE: element dumps every %u ticks, raw dumps of %d element(s) (environment).", g_dumpEvery, g_rawCount);
+        n = GetEnvironmentVariableA("SHERWOODFIX_COOP_DEEPEVERY", v, sizeof(v));
+        if (n > 0 && n < sizeof(v)) {
+            g_deepEvery = static_cast<uint32_t>(std::strtoul(v, nullptr, 10));
+            Logger::Warn("Coop: hash - TEST MODE: the full hash after every %u-th tick of a test session (environment).", g_deepEvery);
+        }
+        n = GetEnvironmentVariableA("SHERWOODFIX_COOP_DEEPCENSUS", v, sizeof(v));
+        if (n > 0 && n < sizeof(v)) {
+            g_deepCensusTick = static_cast<uint32_t>(std::strtoul(v, nullptr, 10));
+            Logger::Warn("Coop: hash - TEST MODE: the census of the full hash of session tick %u (environment).", g_deepCensusTick);
+        }
     }
+    // WP-12: the full hash - RHEngine::Serialize must be the one whose stack layout the mask reads; the raw block
+    // writer hooked (any other archive than ours: the original)
+    if (std::memcmp(reinterpret_cast<const void*>(kAddrEngSer), kPrologEngSer, sizeof(kPrologEngSer)) != 0) {
+        Logger::Warn("Coop: hash - RHEngine::Serialize 0x%08X is not the expected code - no full hash.", static_cast<unsigned>(kAddrEngSer));
+    } else {
+        g_deepOk = HookGame(kAddrRawBlock, kPrologRaw, sizeof(kPrologRaw), reinterpret_cast<void*>(&Hook_Raw), reinterpret_cast<void**>(&o_Raw),
+                            "archive raw block (the full hash)", "coop_hash");
+    }
+    g_apply51Ok = std::memcmp(reinterpret_cast<const void*>(kAddrApply51), kPrologApply51, sizeof(kPrologApply51)) == 0;
     Tick::AddStage(Tick::kCommands, "hash: the attempt's level tick", &StageAttempt, nullptr);
     Tick::AddStage(kStageSession, "hash: a test session starts (co rec / co play seen)", &StageSession, nullptr);
     Tick::AddStage(Tick::kHash, "hash: the light hash of tick T", nullptr, &StageHash);
+    Tick::AddStage(kStageDeep, "hash: the full hash of tick T (test session, co deepevery)", nullptr, &StageDeep);
+    Tick::AddPass(kPassDeep, "hash: co deephash", &OnPassDeep);
     AddCommands("coop_hash", &Verbs);
     Logger::Info("Coop: hash - installed: the light hash after every engine tick (without the fade, the hover and the move flags); "
-                 "test sessions' files in %s.", g_dir);
+                 "the full hash %s; test sessions' files in %s.", g_deepOk ? "ready (co deephash)" : "NOT available", g_dir);
     return true;
 }
 

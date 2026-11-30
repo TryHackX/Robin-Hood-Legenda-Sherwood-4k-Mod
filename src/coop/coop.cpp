@@ -3,6 +3,8 @@
 #if SHERWOODFIX_COOP
 #include "coop_tick.h"
 #include "coop_cmd.h"
+#include "coop_det.h"
+#include "coop_hash.h"
 #include "../config.h"
 #include "../logger.h"
 #include "../test_harness.h"
@@ -201,6 +203,8 @@ void Install() {
         Logger::Error("Coop: the tick pipeline could not be installed - co-op OFF for this run (the game as without it).");
         return;
     }
+    Det::Install();                  // WP-10b (WP-INT): the determinism layer (coop_det) - before cmd: its stage 400 and verbs first
+    Hash::Install();                 // WP-10b (WP-INT): the light hash, dumps, the test sessions' hash files (coop_hash) - before cmd
     Cmd::Install();                  // WP-10a (WP-INT): the command core and its test verbs (coop_cmd, coop_test)
     Logger::Info("Coop: installed - %d hooks.", g_hooks.load());
 }

@@ -1,0 +1,723 @@
+#include "coop_det.h"
+
+#if SHERWOODFIX_COOP
+#include "coop_cmd.h"
+#include "coop_tick.h"
+#include "../logger.h"
+#include "../timing.h"
+
+#include <windows.h>
+#include <intrin.h>
+#include <atomic>
+#include <cstdarg>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+
+#pragma intrinsic(_ReturnAddress)
+
+// See coop_det.h. WP-10b (docs\COOP_PLAN.md §8.2). Nothing here is made before DllMain: plain arrays and plain values
+// only (docs\COOP_PLAN.md §9 item 10). Every hook works on the game's thread only; other threads get the game's code.
+namespace Coop::Det {
+namespace {
+// ---- Game.exe (GOG). Prologues read from the file with tools\fninfo.py, 2026-11-30 ---------------------------------
+constexpr uintptr_t kAddrRand      = 0x00642A7D;   // rand, cdecl() -> int (holdrand at [_getptd()+0x14])
+constexpr uintptr_t kAddrSrand     = 0x00642A70;   // srand, cdecl(unsigned)
+constexpr uintptr_t kAddrTime      = 0x00642A9F;   // time, cdecl(time_t*) -> time_t
+constexpr uintptr_t kRetSaveSeed   = 0x00414ABD;   // after `call time` at 0x00414AB8 (0x004148B0, its save branch)
+constexpr uintptr_t kRetAiSrand    = 0x00414B51;   // after `call srand` at 0x00414B4C (0x004148B0: save and load)
+constexpr uintptr_t kAddrPathStep  = 0x005532A0;   // path manager [E+0x45B8]: thiscall(mgr, a, b, rect), ret 0xC -> al
+constexpr uintptr_t kAddrPathStart = 0x005546E0;   // the path thread's start: thiscall(this), ret -> al
+constexpr uintptr_t kAddrNoise     = 0x0048A830;   // NPC ambient noise: thiscall(npc), ret -> ax
+constexpr uintptr_t kAddrSay       = 0x005A8B70;   // a voice line with an owner: thiscall(snd, a1..a5, owner), ret 0x18
+constexpr int kVoiceEndSlot = 0x9C;                // owner->vtbl[0x9C](id): "your line is over" (soldier: 0x0048ED90)
+constexpr uintptr_t kAddrPathState = 0x006C0D40;   // byte: 0 end, 1 idle, 2 ordered, 4 computing, 3 done
+constexpr uintptr_t kAddrSound     = 0x006C1070;   // the sound manager; [+0x200] = its sources (begin +8, end +0xC)
+constexpr uintptr_t kCrtTlsSlot    = 0x006BFAA0;   // TLS index of the CRT's per-thread data (_getptd 0x00645933)
+constexpr uintptr_t kSoundBegin    = 0x005A6000;   // RHSound*.cpp (strings RHSound .. RHSoundSourceManager)
+constexpr uintptr_t kSoundEnd      = 0x005B5800;
+constexpr int E_ZoomA = 0x4790, E_ZoomB = 0x4791;  // the zoom animation runs: Tick skips its logic (0x004C7248..)
+constexpr uint16_t kCw = 0x027F;                   // the game's x87 word: 53 bits, nearest, all exceptions masked
+constexpr int kStageCwBack = 995;                  // after every other "after" part (coop_cmd's live translator: 990)
+
+const uint8_t kPrologRand[]  = { 0xE8, 0xB1, 0x2E, 0x00, 0x00, 0x8B, 0x48, 0x14, 0x69, 0xC9, 0xFD, 0x43, 0x03, 0x00 };
+const uint8_t kPrologSrand[] = { 0xE8, 0xBE, 0x2E, 0x00, 0x00, 0x8B, 0x4C, 0x24, 0x04, 0x89, 0x48, 0x14, 0xC3 };
+const uint8_t kPrologTime[]  = { 0x55, 0x8B, 0xEC, 0x81, 0xEC, 0xCC, 0x00, 0x00, 0x00 };
+const uint8_t kPrologStep[]  = { 0x83, 0xEC, 0x18, 0xA1, 0x40, 0x0D, 0x6C, 0x00, 0x53, 0x25, 0xFF, 0x00, 0x00, 0x00 };
+const uint8_t kPrologStart[] = { 0x56, 0x8B, 0xF1, 0x8B, 0x46, 0x18, 0x85, 0xC0, 0x75, 0x09, 0xC6, 0x05, 0x40, 0x0D, 0x6C, 0x00 };
+const uint8_t kPrologNoise[] = { 0x83, 0xEC, 0x10, 0x56, 0x8B, 0xF1, 0x8D, 0x4C, 0x24, 0x08, 0xE8, 0x51, 0x96, 0x18, 0x00 };
+const uint8_t kPrologSay[]   = { 0x64, 0xA1, 0x00, 0x00, 0x00, 0x00, 0x6A, 0xFF, 0x68, 0xD8, 0xE1, 0x66, 0x00, 0x50, 0x64, 0x89 };
+
+using PFN_Rand  = int(__cdecl*)();
+using PFN_Srand = void(__cdecl*)(unsigned seed);
+using PFN_Time  = uint32_t(__cdecl*)(uint32_t* out);
+using PFN_Step  = uint32_t(__fastcall*)(void* mgr, void* edx, void* a, void* b, void* rect);
+using PFN_Start = uint32_t(__fastcall*)(void* self, void* edx);
+using PFN_Noise = uint32_t(__fastcall*)(uint8_t* npc, void* edx);
+using PFN_Say   = uint32_t(__fastcall*)(void* snd, void* edx, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4, uint32_t a5, uint8_t* owner);
+using PFN_VoiceEnd = void(__fastcall*)(uint8_t* owner, void* edx, uint32_t id);
+
+PFN_Say   o_say = nullptr;
+PFN_Rand  o_rand = nullptr;
+PFN_Srand o_srand = nullptr;
+PFN_Time  o_time = nullptr;
+PFN_Step  o_step = nullptr;
+PFN_Start o_start = nullptr;
+PFN_Noise o_noise = nullptr;
+
+// ---- state (game thread unless noted) ---------------------------------------------------------------------------
+bool     g_installed = false;
+bool     g_hRand = false, g_hSrand = false, g_hTime = false, g_hStep = false, g_hStart = false, g_hNoise = false, g_hSay = false;
+volatile bool g_voiceGame = false;     // co voice game: voice lines end as the sound module says (real time)
+uint32_t g_local = 1;                  // the local generator (the CRT's formula; serves nothing that must repeat)
+uint32_t g_seed = 0x5EED1234u;         // the session seed (co seed); the same value coop_test writes at tick 0
+RandSink g_sink = nullptr;
+bool     g_sinkLocal = false;
+volatile bool g_noiseGame = false;     // co noise game: the original noise (for A1.4)
+Stats    g_st{};
+std::atomic<uint32_t> g_otherThread{ 0 };
+
+// the zoom flags of the tick in progress
+bool     g_zoomActive = false;
+uint8_t* g_zoomE = nullptr;
+uint8_t  g_zoomLocal[2] = {};          // the local (live) values, back after the tick
+uint8_t  g_zoomTick[2] = {};           // the tick's values while a dialog loop runs inside it
+
+// the x87 word: where it was measured, what it was
+enum Point : int { P_INSTALL = 0, P_CMD, P_TICK, P_DIALOG, P_API, P_LIVE_RAND, P_PHASE_RAND, P_COUNT };
+const char* const kPointName[P_COUNT] = { "DllMain", "command-stage entry", "tick entry", "after a dialog loop in a phase",
+                                          "PhaseEnter (load / PostInitialize)", "rand() in the live context",
+                                          "rand() in a phase" };
+struct CwSeen { uint16_t value[4]; uint32_t count[4]; int n; uint32_t other; };
+CwSeen   g_cw[P_COUNT] = {};
+bool     g_cwRestore = false;          // the attempt met another word: put it back at its end
+uint16_t g_cwLive = kCw;
+bool     g_cwApiRestore = false;
+uint16_t g_cwApiLive = kCw;
+
+// waiting for the path thread
+enum Where : int { W_CMD = 0, W_TICK, W_STEP_BEFORE, W_STEP_AFTER, W_START, W_API, W_COUNT };
+const char* const kWhereName[W_COUNT] = { "command entry", "tick entry", "before 0x005532A0", "after 0x005532A0",
+                                          "after the thread's start 0x005546E0", "PhaseEnter" };
+uint32_t g_waitBy[W_COUNT] = {};
+bool     g_pathStuck = false;          // a wait timed out: no more waiting until the thread is seen idle again
+uint32_t g_rectValid = 0;              // path steps whose rectangle from the game was valid (+0x10 != 0)
+uint32_t g_stepOutsideTick = 0;
+uint32_t g_noiseSourcesMax = 0;        // the most sound sources hidden from one noise call
+bool     g_afterLoad = false;          // between a load's srand and the next command stage
+
+// rand() by (kind, caller): 0..3 shared per phase, 4 sound code in a phase, 5 live in RenderFrame, 6 live elsewhere
+enum Kind : int { K_CMD = 0, K_TICK, K_LOAD, K_POST, K_SOUND, K_RENDER, K_LIVE, K_COUNT };
+const char kKindLetter[K_COUNT] = { 'c', 't', 'l', 'p', 'S', 'R', 'L' };
+const char* const kKindName[K_COUNT] = { "shared/command", "shared/tick", "shared/load", "shared/postinit",
+                                         "local/sound-in-phase", "local/live-render", "local/live-other" };
+struct Slot { uint32_t key, count; };
+constexpr uint32_t kCensus = 4096;
+Slot     g_census[kCensus] = {};
+uint32_t g_notes[8] = {};              // log lines of kinds that can repeat
+
+const char* CtxName(Ctx c) {
+    switch (c) {
+        case Ctx::Live:     return "Live";
+        case Ctx::Command:  return "Command";
+        case Ctx::Tick:     return "Tick";
+        case Ctx::Load:     return "Load";
+        case Ctx::PostInit: return "PostInit";
+    }
+    return "?";
+}
+
+void NoteLimited(uint32_t& counter, uint32_t first, const char* fmt, ...) {
+    ++counter;
+    if (counter > first) return;
+    char text[512];
+    va_list args;
+    va_start(args, fmt);
+    std::vsnprintf(text, sizeof(text), fmt, args);
+    va_end(args);
+    Logger::Info("Coop: det - %s%s", text, counter == first ? " (no more lines of this kind)" : "");
+}
+
+uint16_t ReadCw() {
+    uint16_t cw = 0;
+    __asm { fnstcw cw }
+    return cw;
+}
+void WriteCw(uint16_t cw) {
+    __asm { fldcw cw }
+}
+
+void NoteCw(int point, uint16_t cw) {
+    CwSeen& s = g_cw[point];
+    for (int i = 0; i < s.n; ++i) {
+        if (s.value[i] == cw) { ++s.count[i]; return; }
+    }
+    if (s.n < 4) {
+        s.value[s.n] = cw;
+        s.count[s.n] = 1;
+        ++s.n;
+        Logger::Info("Coop: det - the x87 control word at the %s: 0x%04X%s.", kPointName[point], cw,
+                     cw == kCw ? " (the game's own)" : (point == P_PHASE_RAND ? " - NOT 0x027F inside a phase" : ", forced to 0x027F for the phase"));
+        return;
+    }
+    ++s.other;
+}
+
+// at the entry of a phase: the word measured and set to 0x027F; returns what it was
+uint16_t ForceCw(int point) {
+    const uint16_t cw = ReadCw();
+    NoteCw(point, cw);
+    ++g_st.cwEntries;
+    g_st.cwLast = cw;
+    if (cw != kCw) {
+        ++g_st.cwForced;
+        WriteCw(kCw);
+    }
+    return cw;
+}
+
+// the CRT's rand() state of the GAME'S thread: read through the TLS on that thread (the CRT's per-thread data stays
+// where it is for the thread's life), remembered for the other threads ("co det" runs on the harness's thread)
+uint32_t* volatile g_hrMain = nullptr;
+uint32_t* Holdrand() {
+    if (!OnMainThread()) return g_hrMain;
+    if (g_hrMain) return g_hrMain;
+    const DWORD err = GetLastError();
+    auto* ptd = static_cast<uint8_t*>(TlsGetValue(*reinterpret_cast<const DWORD*>(kCrtTlsSlot)));
+    SetLastError(err);
+    if (ptd) g_hrMain = reinterpret_cast<uint32_t*>(ptd + 0x14);
+    return g_hrMain;
+}
+
+uint64_t NowUs() {
+    static LARGE_INTEGER freq{};
+    if (!freq.QuadPart) QueryPerformanceFrequency(&freq);
+    LARGE_INTEGER c;
+    QueryPerformanceCounter(&c);
+    return static_cast<uint64_t>(c.QuadPart) * 1000000ull / static_cast<uint64_t>(freq.QuadPart);
+}
+
+// ---- the path thread (docs\COOP_PLAN.md §2.11) -----------------------------------------------------------------------
+bool PathBusy() {
+    const uint8_t s = *reinterpret_cast<const volatile uint8_t*>(kAddrPathState);
+    return s == 2 || s == 4;
+}
+
+// The result of every order is in before the game's thread goes on: then it reaches the logic at the same tick on
+// every machine and in every replay, whatever the speed of the processor (§4.1 item 8). The path thread computes
+// from its order and its own statics only (no engine, no rand() - WP-30a Q11), so waiting cannot dead-lock it.
+void WaitPathIdle(int where) {
+    if (!PathBusy()) {
+        g_pathStuck = false;
+        return;
+    }
+    if (g_pathStuck) return;
+    const uint64_t t0 = NowUs();
+    uint32_t spins = 0;
+    for (;;) {
+        if (!PathBusy()) break;
+        const uint64_t waited = NowUs() - t0;
+        if (waited > 5000000ull) {
+            ++g_st.pathTimeouts;
+            g_pathStuck = true;
+            Logger::Error("Coop: det - the path thread did not finish its order within 5 s (state %u, %s) - going on without waiting "
+                          "until it is seen idle again (its result may reach the logic at another tick).",
+                          static_cast<unsigned>(*reinterpret_cast<const volatile uint8_t*>(kAddrPathState)), kWhereName[where]);
+            break;
+        }
+        if (++spins < 64) YieldProcessor();
+        else if (waited < 20000ull) SwitchToThread();
+        else Sleep(1);
+    }
+    const uint64_t us = NowUs() - t0;
+    ++g_st.pathWaits;
+    ++g_waitBy[where];
+    g_st.pathWaitUs += us;
+    if (us > g_st.pathWaitMaxUs) g_st.pathWaitMaxUs = us;
+}
+
+// ---- the census of rand() ----------------------------------------------------------------------------------------
+bool Census(int kind, uint32_t ret) {
+    const uint32_t key = (static_cast<uint32_t>(kind + 1) << 24) | (ret & 0x00FFFFFFu);
+    const uint32_t h = (key * 2654435761u) >> 20;
+    for (uint32_t i = 0; i < kCensus; ++i) {
+        Slot& s = g_census[(h + i) & (kCensus - 1)];
+        if (s.key == key) { ++s.count; return false; }
+        if (s.key == 0) { s.key = key; s.count = 1; return true; }
+    }
+    return false;
+}
+
+int PhaseKind(Ctx c) {
+    switch (c) {
+        case Ctx::Command:  return K_CMD;
+        case Ctx::Tick:     return K_TICK;
+        case Ctx::Load:     return K_LOAD;
+        case Ctx::PostInit: return K_POST;
+        default:            return K_TICK;
+    }
+}
+
+// ---- the hooks ---------------------------------------------------------------------------------------------------------
+// rand: the shared generator (the CRT's, holdrand of the game's thread) in the four phases, not to the sound code;
+// the local generator everywhere else on the game's thread (§4.1 item 1)
+int __cdecl Hook_Rand() {
+    const uint32_t ret = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(_ReturnAddress()));
+    if (!OnMainThread()) {
+        g_otherThread.fetch_add(1, std::memory_order_relaxed);
+        return o_rand();
+    }
+    const Ctx c = Context();
+    const bool sound = ret >= kSoundBegin && ret < kSoundEnd;
+    if (c != Ctx::Live && !sound) {
+        const int v = o_rand();
+        const int k = PhaseKind(c);
+        ++g_st.shared[k];
+        Census(k, ret);
+        if ((g_st.shared[k] & 0x3F) == 1) NoteCw(P_PHASE_RAND, ReadCw());
+        if (g_sink) g_sink(kKindLetter[k], ret, v);
+        return v;
+    }
+    int kind;
+    if (c != Ctx::Live) { kind = K_SOUND; ++g_st.soundInPhase; }
+    else if (Timing::InRenderFrame()) { kind = K_RENDER; ++g_st.liveRender; }
+    else { kind = K_LIVE; ++g_st.liveOther; }
+    g_local = g_local * 214013u + 2531011u;
+    const int v = static_cast<int>((g_local >> 16) & 0x7FFF);
+    if (Census(kind, ret)) {
+        if (kind == K_SOUND) NoteLimited(g_notes[0], 24, "rand() of the sound code from %06X inside the %s phase -> the local generator.", ret, CtxName(c));
+        else if (kind == K_LIVE) NoteLimited(g_notes[1], 40, "rand() from %06X in the live context outside RenderFrame -> the local generator.", ret);
+    }
+    if (c == Ctx::Live && !sound && g_afterLoad) {
+        // a draw after a load's seed, before the next tick: the load's own (0x0047EF70 ... - WP-13 makes it a phase)
+        if (++g_st.liveAfterLoad <= 16) {
+            NoteLimited(g_notes[7], 16, "rand() from %06X in the live context %u after the last load's srand (%s) -> the local generator.", ret,
+                        g_st.liveAfterLoad, kind == K_RENDER ? "inside RenderFrame" : "outside RenderFrame");
+        }
+    }
+    if (c == Ctx::Live && ((g_st.liveRender + g_st.liveOther) & 0xFF) == 1) NoteCw(P_LIVE_RAND, ReadCw());
+    if (g_sink && g_sinkLocal) g_sink(kKindLetter[kind], ret, v);
+    return v;
+}
+
+// srand: only the game's start (0x0040A2A1) and the AI's static Serialize (0x00414B4C: save - with the hook of time
+// below the seed is the state itself - and load: the file's seed) call it. Always the shared state.
+void __cdecl Hook_Srand(unsigned seed) {
+    if (OnMainThread()) {
+        const uint32_t ret = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(_ReturnAddress()));
+        const uint32_t* hr = Holdrand();
+        const uint32_t before = hr ? *hr : 0;
+        ++g_st.srandCalls;
+        if (ret == kRetAiSrand && seed != before) {
+            // the AI's static Serialize while loading (the save branch passes the state itself): the file's seed
+            ++g_st.loads;
+            g_st.liveAfterLoad = 0;
+            g_notes[7] = 0;
+            g_afterLoad = true;
+        }
+        NoteLimited(g_notes[2], 200, "srand(%08X) from %06X (%s context): the shared state %s (was %08X).", seed, ret, CtxName(Context()),
+                    seed == before ? "unchanged" : "set", before);
+    }
+    o_srand(seed);
+}
+
+// time: the save's seed (the call 0x00414AB8 only) = the shared state - the file then holds the state the
+// generator had at the save, the srand after it is a no-op (§4.1 item 3)
+uint32_t __cdecl Hook_Time(uint32_t* out) {
+    if (reinterpret_cast<uintptr_t>(_ReturnAddress()) == kRetSaveSeed && OnMainThread()) {
+        const uint32_t v = SharedState();
+        if (out) *out = v;
+        ++g_st.saveSeeds;
+        NoteLimited(g_notes[3], 64, "the save's seed (time() at 0x00414AB8) = the shared state %08X instead of the clock (%s context).", v,
+                    CtxName(Context()));
+        return v;
+    }
+    return o_time(out);
+}
+
+// the per-tick path step (Tick -> 0x004C755D -> 0x004D23D0): the thread idle before and after; a view rectangle that
+// is not valid - the order of the requests does not depend on the camera (§4.1 item 7)
+alignas(4) uint8_t g_noRect[0x14] = {};
+uint32_t __fastcall Hook_PathStep(void* mgr, void* edx, void* a, void* b, void* rect) {
+    if (!OnMainThread()) return o_step(mgr, edx, a, b, rect);
+    ++g_st.pathSteps;
+    if (rect && reinterpret_cast<const uint8_t*>(rect)[0x10]) ++g_rectValid;
+    if (Context() != Ctx::Tick) {
+        ++g_stepOutsideTick;
+        NoteLimited(g_notes[4], 5, "the path step 0x005532A0 in the %s context (expected: the tick).", CtxName(Context()));
+    }
+    WaitPathIdle(W_STEP_BEFORE);
+    const uint32_t r = o_step(mgr, edx, a, b, g_noRect);
+    WaitPathIdle(W_STEP_AFTER);
+    return r;
+}
+
+// the path thread's start (level, load 0x0055AED5, map change in the tick 0x004D2962): with a non-empty queue it
+// orders the head at once - wait for it (§2.11)
+uint32_t __fastcall Hook_PathStart(void* self, void* edx) {
+    const uint32_t r = o_start(self, edx);
+    if (OnMainThread()) {
+        ++g_st.pathStarts;
+        WaitPathIdle(W_START);
+    }
+    return r;
+}
+
+// the NPC's ambient noise (§2.9): the sources' list hidden for the call - no source counts, the noise only decays (the
+// game's own code: the same value whoever asks first at a tick - the tick's NPC step or the drawing 0x004D4C81)
+uint32_t __fastcall Hook_Noise(uint8_t* npc, void* edx) {
+    if (g_noiseGame || !OnMainThread()) return o_noise(npc, edx);
+    if (Context() == Ctx::Live) ++g_st.noiseLive; else ++g_st.noisePhase;
+    uint8_t* snd = *reinterpret_cast<uint8_t* const volatile*>(kAddrSound);
+    uint8_t* src = snd ? *reinterpret_cast<uint8_t* const*>(snd + 0x200) : nullptr;
+    if (!src) return o_noise(npc, edx);
+    auto* begin = reinterpret_cast<uint32_t*>(src + 8);
+    auto* end = reinterpret_cast<uint32_t*>(src + 0xC);
+    const uint32_t keep = *end;
+    if (*begin && keep > *begin) {
+        const uint32_t n = (keep - *begin) / 4;
+        if (n > g_noiseSourcesMax) g_noiseSourcesMax = n;
+    }
+    *end = *begin;
+    const uint32_t r = o_noise(npc, edx);
+    *end = keep;
+    return r;
+}
+
+// A voice line with an owner (0x005A8B70; the AI 0x00419374 - "Hm?" of a guard -, the heroes 0x0049C137). The sound
+// module calls owner->vtbl[0x9C](id) when the line is over - from its update in the loop pass (0x005A97A5), when
+// timeGetTime minus the start reaches the line's length: a moment of REAL time, in the live context; the handler
+// changes the AI (the soldier's 0x0048ED90: its state back to 0x79). With its sound off the game calls the handler at
+// once, inside 0x005A8B70 (0x005A8CE9). In the co-op process the logic always runs that way: the line is played for
+// the ear without an owner (nothing calls back later) and the owner hears at once that it is over - as the game
+// does with its sound off, the same on every machine, whatever the tick's length or the sound options.
+uint32_t __fastcall Hook_Say(void* snd, void* edx, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4, uint32_t a5, uint8_t* owner) {
+    if (g_voiceGame || !owner || !OnMainThread()) return o_say(snd, edx, a1, a2, a3, a4, a5, owner);
+    const uint32_t r = o_say(snd, edx, a1, a2, a3, a4, a5, nullptr);
+    if (Context() == Ctx::Live) ++g_st.voicesLive; else ++g_st.voicesPhase;
+    auto* vt = *reinterpret_cast<uint8_t* const*>(owner);
+    const auto fn = *reinterpret_cast<const PFN_VoiceEnd*>(vt + kVoiceEndSlot);
+    fn(owner, nullptr, a3);
+    return r;
+}
+
+// ---- tick stages -------------------------------------------------------------------------------------------------------
+// 400, before coop_cmd's stage: the command phase comes next
+bool StageCmdEntry(Tick::Info&) {
+    const uint16_t cw = ForceCw(P_CMD);
+    if (cw != kCw) {
+        g_cwRestore = true;
+        g_cwLive = cw;
+    }
+    WaitPathIdle(W_CMD);
+    if (g_afterLoad) {
+        g_afterLoad = false;
+        Logger::Info("Coop: det - the first tick after a load: %u rand() of the live context (not the sound code) came between the load's "
+                     "srand and it (the local generator; WP-13's phase \"loading\" makes them shared).", g_st.liveAfterLoad);
+    }
+    return true;
+}
+
+// 500 kTickEnter (context Tick): the TICK VIEW's part of det
+bool StageTickEnter(Tick::Info& t) {
+    ForceCw(P_TICK);
+    WaitPathIdle(W_TICK);
+    g_zoomActive = false;
+    g_zoomE = t.engine;
+    if (!t.engine) return true;
+    uint8_t* E = t.engine;
+    g_zoomLocal[0] = E[E_ZoomA];
+    g_zoomLocal[1] = E[E_ZoomB];
+    g_zoomActive = true;
+    if (g_zoomLocal[0] || g_zoomLocal[1]) {
+        E[E_ZoomA] = 0;
+        E[E_ZoomB] = 0;
+        ++g_st.zoomTicks;
+        NoteLimited(g_notes[5], 10, "the zoom animation runs (flags %u/%u) - 0 for the tick, the world goes on.", g_zoomLocal[0], g_zoomLocal[1]);
+    }
+    return true;
+}
+
+// 700 kTickLeave: the local zoom flags back, unless the tick set them itself
+void StageTickLeave(Tick::Info&) {
+    if (!g_zoomActive || !g_zoomE) { g_zoomActive = false; return; }
+    uint8_t* E = g_zoomE;
+    g_zoomActive = false;
+    if (E[E_ZoomA] == 0 && E[E_ZoomB] == 0) {
+        E[E_ZoomA] = g_zoomLocal[0];
+        E[E_ZoomB] = g_zoomLocal[1];
+    } else {
+        ++g_st.zoomByTick;
+        NoteLimited(g_notes[6], 10, "the tick set the zoom flags itself (%u/%u) - they stay.", E[E_ZoomA], E[E_ZoomB]);
+    }
+}
+
+// 995: the live x87 word back (only when the attempt met another one)
+void StageCwBack(Tick::Info&) {
+    if (g_cwRestore) {
+        WriteCw(g_cwLive);
+        g_cwRestore = false;
+    }
+}
+
+// a dialog loop opened inside a phase (coop_cmd's OnDialog; the context is Live for it): its drawing steps the local
+// zoom - the local flags in for its time; after it the x87 word of the phase again
+void OnDialogInPhase(bool entering, Ctx phase) {
+    uint8_t* E = g_zoomE;
+    const bool zoom = phase == Ctx::Tick && g_zoomActive && E;
+    if (entering) {
+        if (zoom) {
+            g_zoomTick[0] = E[E_ZoomA];
+            g_zoomTick[1] = E[E_ZoomB];
+            E[E_ZoomA] = g_zoomLocal[0];
+            E[E_ZoomB] = g_zoomLocal[1];
+        }
+        return;
+    }
+    if (zoom) {
+        g_zoomLocal[0] = E[E_ZoomA];
+        g_zoomLocal[1] = E[E_ZoomB];
+        E[E_ZoomA] = g_zoomTick[0];
+        E[E_ZoomB] = g_zoomTick[1];
+    }
+    ForceCw(P_DIALOG);
+}
+
+// ---- "co" verbs (the harness's thread) -------------------------------------------------------------------------------
+void HarnessDir(char* out, size_t size) {
+    char exe[MAX_PATH] = {};
+    GetModuleFileNameA(nullptr, exe, MAX_PATH);
+    if (char* slash = std::strrchr(exe, '\\')) slash[1] = 0;
+    std::snprintf(out, size, "%stools\\out\\harness\\", exe);
+}
+
+bool ValidLabel(const char* s) {
+    if (!s[0] || std::strlen(s) > 24) return false;
+    for (const char* p = s; *p; ++p) {
+        if (!((*p >= 'A' && *p <= 'Z') || (*p >= 'a' && *p <= 'z') || (*p >= '0' && *p <= '9') || *p == '-')) return false;
+    }
+    return true;
+}
+
+// the census into `path`: rows written, -1 = the file could not be written
+int WriteCensusTo(const char* path) {
+    FILE* f = std::fopen(path, "w");
+    if (!f) return -1;
+    std::fprintf(f, "# rand() on the game's thread since the start, by kind and return address (coop_det, WP-10b)\n");
+    for (int k = 0; k < K_COUNT; ++k) {
+        uint64_t sum = 0;
+        uint32_t callers = 0;
+        for (const Slot& s : g_census) if (s.key && static_cast<int>(s.key >> 24) == k + 1) { sum += s.count; ++callers; }
+        std::fprintf(f, "# %-22s calls=%llu callers=%u\n", kKindName[k], static_cast<unsigned long long>(sum), callers);
+    }
+    std::fprintf(f, "# other threads=%u (their own CRT state)\n", g_otherThread.load());
+    int rows = 0;
+    for (int k = 0; k < K_COUNT; ++k) {
+        // by count, largest first (a plain selection: the table is small)
+        static bool used[kCensus];
+        std::memset(used, 0, sizeof(used));
+        for (;;) {
+            int best = -1;
+            for (uint32_t i = 0; i < kCensus; ++i) {
+                const Slot& s = g_census[i];
+                if (!s.key || used[i] || static_cast<int>(s.key >> 24) != k + 1) continue;
+                if (best < 0 || s.count > g_census[best].count) best = static_cast<int>(i);
+            }
+            if (best < 0) break;
+            used[best] = true;
+            std::fprintf(f, "%-22s %06X %u\n", kKindName[k], g_census[best].key & 0x00FFFFFFu, g_census[best].count);
+            ++rows;
+        }
+    }
+    std::fclose(f);
+    return rows;
+}
+
+void WriteCensus(const char* name, char* out, size_t size) {
+    char path[MAX_PATH];
+    HarnessDir(path, sizeof(path));
+    const size_t len = std::strlen(path);
+    std::snprintf(path + len, sizeof(path) - len, "coop_rand_%s.txt", name);
+    const int rows = WriteCensusTo(path);
+    if (rows < 0) std::snprintf(out, size, "err cannot write %s", path);
+    else std::snprintf(out, size, "ok %d rows -> %s", rows, path);
+}
+
+bool Verbs(const char* verb, const char* args, char* out, size_t size) {
+    if (!std::strcmp(verb, "dethelp")) {
+        std::snprintf(out, size, "ok co det | co seed [X] | co noise det|game | co voice det|game | co randdump [NAME] | co hash | "
+                                 "co dump [NAME] | co dumpevery N | co randlog shared|all | co rawdump off|IDS | co hashhelp");
+        return true;
+    }
+    if (!std::strcmp(verb, "det")) {
+        Describe(out, size);
+        return true;
+    }
+    if (!std::strcmp(verb, "seed")) {
+        if (*args) {
+            char* end = nullptr;
+            const unsigned long v = std::strtoul(args, &end, 0);
+            if (end == args) { std::snprintf(out, size, "err usage: co seed [X] (0x... or decimal)"); return true; }
+            g_seed = static_cast<uint32_t>(v);
+        }
+        std::snprintf(out, size, "ok seed=%08X (the shared state at a test session's tick 0); the shared state now %08X", g_seed, SharedState());
+        return true;
+    }
+    if (!std::strcmp(verb, "noise")) {
+        if (!std::strcmp(args, "det")) g_noiseGame = false;
+        else if (!std::strcmp(args, "game")) g_noiseGame = true;
+        else if (*args) { std::snprintf(out, size, "err usage: co noise det|game"); return true; }
+        std::snprintf(out, size, "ok noise=%s (%s)", g_noiseGame ? "game" : "det",
+                      g_noiseGame ? "the original: the sound sources registered by drawing count" : "no sound source counts - the NPC's noise only decays");
+        return true;
+    }
+    if (!std::strcmp(verb, "voice")) {
+        if (!std::strcmp(args, "det")) g_voiceGame = false;
+        else if (!std::strcmp(args, "game")) g_voiceGame = true;
+        else if (*args) { std::snprintf(out, size, "err usage: co voice det|game"); return true; }
+        std::snprintf(out, size, "ok voice=%s (%s)", g_voiceGame ? "game" : "det",
+                      g_voiceGame ? "the original: a line's owner hears its end from the sound update, in real time"
+                                  : "a line is over at once for the logic, as with the game's sound off; the ear hears it all");
+        return true;
+    }
+    if (!std::strcmp(verb, "randdump")) {
+        char name[32] = "det";
+        if (*args && std::sscanf(args, "%31s", name) == 1 && !ValidLabel(name)) { std::snprintf(out, size, "err usage: co randdump [NAME]"); return true; }
+        WriteCensus(name, out, size);
+        return true;
+    }
+    return false;
+}
+} // namespace
+
+// ---- public ------------------------------------------------------------------------------------------------------------
+uint32_t SharedState() {
+    const uint32_t* hr = Holdrand();
+    return hr ? *hr : 0;
+}
+
+void SetSessionSeed(uint32_t seed) {
+    if (!OnMainThread()) return;
+    const uint32_t before = SharedState();
+    if (o_srand) o_srand(seed);
+    else if (uint32_t* hr = Holdrand()) *hr = seed;
+    Logger::Info("Coop: det - the session seed %08X is the shared generator's state now (was %08X).", seed, before);
+}
+
+uint32_t SessionSeed() { return g_seed; }
+
+void SetRandSink(RandSink fn, bool local) {
+    g_sinkLocal = local;
+    g_sink = fn;
+}
+
+void PhaseEnter(Ctx phase) {
+    if (!g_installed || !OnMainThread()) return;
+    const uint16_t cw = ForceCw(P_API);
+    if (cw != kCw) {
+        g_cwApiRestore = true;
+        g_cwApiLive = cw;
+    }
+    WaitPathIdle(W_API);
+    (void)phase;
+}
+
+void PhaseLeave(Ctx phase) {
+    if (!g_installed || !OnMainThread()) return;
+    WaitPathIdle(W_API);
+    if (g_cwApiRestore) {
+        WriteCw(g_cwApiLive);
+        g_cwApiRestore = false;
+    }
+    (void)phase;
+}
+
+const Stats& Counters() {
+    g_st.otherThread = g_otherThread.load(std::memory_order_relaxed);
+    return g_st;
+}
+
+uint64_t SharedTotal() { return g_st.shared[0] + g_st.shared[1] + g_st.shared[2] + g_st.shared[3]; }
+bool NoiseHookOn() { return g_hNoise && !g_noiseGame; }
+
+bool WriteCensus(const char* session, const char* tag) {
+    char path[MAX_PATH];
+    HarnessDir(path, sizeof(path));
+    const size_t len = std::strlen(path);
+    std::snprintf(path + len, sizeof(path) - len, "coop_%s_%s_census.txt", session, tag);
+    return WriteCensusTo(path) >= 0;
+}
+
+void Describe(char* out, size_t size) {
+    const Stats& s = Counters();
+    int pos = std::snprintf(out, size,
+                            "ok det hooks=rand:%d srand:%d time:%d step:%d start:%d noise:%d voice:%d seed=%08X state=%08X "
+                            "shared=c%llu/t%llu/l%llu/p%llu local=sound%llu/render%llu/live%llu otherThreads=%llu srand=%u saveSeeds=%u "
+                            "path=steps%u/starts%u/waits%u(cmd%u tick%u before%u after%u start%u api%u)/timeouts%u/avg%.1fus/max%lluus "
+                            "rectValid=%u stepOutsideTick=%u zoomTicks=%u zoomByTick=%u noise=%s(phase%u/live%u, sources hidden up to %u) "
+                            "voice=%s(phase%u/live%u) loads=%u liveAfterLoad=%u x87 entries=%u forced=%u last=%04X",
+                            g_hRand ? 1 : 0, g_hSrand ? 1 : 0, g_hTime ? 1 : 0, g_hStep ? 1 : 0, g_hStart ? 1 : 0, g_hNoise ? 1 : 0,
+                            g_hSay ? 1 : 0, g_seed,
+                            SharedState(), static_cast<unsigned long long>(s.shared[0]), static_cast<unsigned long long>(s.shared[1]),
+                            static_cast<unsigned long long>(s.shared[2]), static_cast<unsigned long long>(s.shared[3]),
+                            static_cast<unsigned long long>(s.soundInPhase), static_cast<unsigned long long>(s.liveRender),
+                            static_cast<unsigned long long>(s.liveOther), static_cast<unsigned long long>(s.otherThread), s.srandCalls,
+                            s.saveSeeds, s.pathSteps, s.pathStarts, s.pathWaits, g_waitBy[W_CMD], g_waitBy[W_TICK], g_waitBy[W_STEP_BEFORE],
+                            g_waitBy[W_STEP_AFTER], g_waitBy[W_START], g_waitBy[W_API], s.pathTimeouts,
+                            s.pathWaits ? static_cast<double>(s.pathWaitUs) / s.pathWaits : 0.0, static_cast<unsigned long long>(s.pathWaitMaxUs),
+                            g_rectValid, g_stepOutsideTick, s.zoomTicks, s.zoomByTick, g_noiseGame ? "game" : "det", s.noisePhase, s.noiseLive,
+                            g_noiseSourcesMax, g_voiceGame ? "game" : "det", s.voicesPhase, s.voicesLive, s.loads, s.liveAfterLoad,
+                            s.cwEntries, s.cwForced, s.cwLast);
+    for (int p = 0; p < P_COUNT && pos > 0 && static_cast<size_t>(pos) < size; ++p) {
+        const CwSeen& c = g_cw[p];
+        pos += std::snprintf(out + pos, size - static_cast<size_t>(pos), " cw[%d]=", p);
+        for (int i = 0; i < c.n && static_cast<size_t>(pos) < size; ++i) {
+            pos += std::snprintf(out + pos, size - static_cast<size_t>(pos), "%s%04Xx%u", i ? "," : "", c.value[i], c.count[i]);
+        }
+        if (c.n == 0 && static_cast<size_t>(pos) < size) pos += std::snprintf(out + pos, size - static_cast<size_t>(pos), "-");
+        if (c.other && static_cast<size_t>(pos) < size) pos += std::snprintf(out + pos, size - static_cast<size_t>(pos), "+%u", c.other);
+    }
+}
+
+bool Install() {
+    if (g_installed) return true;
+    LARGE_INTEGER q{};
+    QueryPerformanceCounter(&q);
+    g_local = static_cast<uint32_t>(q.LowPart) ^ (GetCurrentProcessId() * 2654435761u);
+    NoteCw(P_INSTALL, ReadCw());
+    g_hRand  = HookGame(kAddrRand, kPrologRand, sizeof(kPrologRand), reinterpret_cast<void*>(&Hook_Rand),
+                        reinterpret_cast<void**>(&o_rand), "rand", "coop_det");
+    g_hSrand = HookGame(kAddrSrand, kPrologSrand, sizeof(kPrologSrand), reinterpret_cast<void*>(&Hook_Srand),
+                        reinterpret_cast<void**>(&o_srand), "srand", "coop_det");
+    g_hTime  = HookGame(kAddrTime, kPrologTime, sizeof(kPrologTime), reinterpret_cast<void*>(&Hook_Time),
+                        reinterpret_cast<void**>(&o_time), "time (the save's seed, the call 0x00414AB8)", "coop_det");
+    g_hStep  = HookGame(kAddrPathStep, kPrologStep, sizeof(kPrologStep), reinterpret_cast<void*>(&Hook_PathStep),
+                        reinterpret_cast<void**>(&o_step), "path step", "coop_det");
+    g_hStart = HookGame(kAddrPathStart, kPrologStart, sizeof(kPrologStart), reinterpret_cast<void*>(&Hook_PathStart),
+                        reinterpret_cast<void**>(&o_start), "path thread start", "coop_det");
+    g_hNoise = HookGame(kAddrNoise, kPrologNoise, sizeof(kPrologNoise), reinterpret_cast<void*>(&Hook_Noise),
+                        reinterpret_cast<void**>(&o_noise), "NPC ambient noise", "coop_det");
+    g_hSay   = HookGame(kAddrSay, kPrologSay, sizeof(kPrologSay), reinterpret_cast<void*>(&Hook_Say),
+                        reinterpret_cast<void**>(&o_say), "voice line with an owner", "coop_det");
+    Tick::AddStage(Tick::kCommands, "det: x87 word, path thread idle (before the command phase)", &StageCmdEntry, nullptr);
+    Tick::AddStage(Tick::kTickEnter, "det: x87 word, zoom flags 0, path thread idle", &StageTickEnter, nullptr);
+    Tick::AddStage(Tick::kTickLeave, "det: zoom flags back", nullptr, &StageTickLeave);
+    Tick::AddStage(kStageCwBack, "det: the live x87 word back (if another)", nullptr, &StageCwBack);
+    Cmd::AddDialogObserver(&OnDialogInPhase);
+    AddCommands("coop_det", &Verbs);
+    g_installed = true;
+    const bool all = g_hRand && g_hSrand && g_hTime && g_hStep && g_hStart && g_hNoise && g_hSay;
+    if (all) {
+        Logger::Info("Coop: det - installed: the RNG firewall (shared generator in the phases, local for the sound code and the live "
+                     "context), the save's seed = the shared state, x87 word 0x027F at every phase (now 0x%04X), the path thread waited "
+                     "for, the path step's view rectangle not valid, the zoom flags 0 during the tick, no sound source in the NPCs' "
+                     "ambient noise, voice lines over at once for the logic (as with the game's sound off).", ReadCw());
+    } else {
+        Logger::Warn("Coop: det - NOT every hook installed (rand %d, srand %d, time %d, path step %d, path start %d, noise %d, voice %d): "
+                     "the simulation is not deterministic in what is missing.", g_hRand, g_hSrand, g_hTime, g_hStep, g_hStart, g_hNoise, g_hSay);
+    }
+    return all;
+}
+
+} // namespace Coop::Det
+#endif

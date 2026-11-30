@@ -98,6 +98,8 @@ if(SHERWOODFIX_COOP)
         coop/coop_tick.cpp
         coop/coop_cmd.cpp
         coop/coop_test.cpp
+        coop/coop_det.cpp
+        coop/coop_hash.cpp
     )
     target_compile_definitions(winmm PRIVATE SHERWOODFIX_COOP=1)
 else()

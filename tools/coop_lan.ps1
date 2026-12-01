@@ -84,7 +84,7 @@ $cliDir  = Join-Path $mirrorRoot 'lanclient'
 $srcGame = Join-Path $mirrorRoot 'A'           # the game files of the host's clean copy
 $cliGame = Join-Path $mirrorRoot 'B'           # the client's game folder (only read: "kopia" mode)
 $fx      = Join-Path $mirrorRoot 'fixtures\F2'
-$wout    = Join-Path $project 'tools\out\coop\wplan1'
+$wout    = Join-Path $project 'tools\out\coop\wplan2'      # WP-LAN-2 (WP-LAN-1: wplan1)
 $pstamp  = Get-Date -Format 'yyyyMMdd_HHmmss'
 $rep     = New-Object System.Collections.Generic.List[string]
 function Add-Rep([string]$s) { $line = "[{0}] {1}" -f (Get-Date -Format 'HH:mm:ss'), $s; $rep.Add($line); Write-Output $line }
@@ -118,7 +118,7 @@ if (Test-Path -LiteralPath $sg) { Remove-Item -LiteralPath $sg -Recurse -Force }
 & robocopy.exe (Join-Path $fx 'Savegame') $sg /E /COPY:DAT /R:1 /W:1 /XJ /NP /NFL /NDL /NJH /NJS | Out-Null
 Copy-Item -LiteralPath (Join-Path $fx 'Campaign.bck') -Destination (Join-Path $hostDir 'Campaign.bck') -Force
 foreach ($n in @('SherwoodFix.ini', 'winmm.dll', 'SherwoodFix.log')) { Copy-Item -LiteralPath (Join-Path $project $n) -Destination (Join-Path $hostDir $n) -Force }
-foreach ($d in @('Data\Savegame_coop', 'Data\Savegame_coop_lan', 'tools')) { $x = Join-Path $hostDir $d; if (Test-Path -LiteralPath $x) { Remove-Item -LiteralPath (Assert-Under $x $mirrorRoot) -Recurse -Force } }
+foreach ($d in @('Data\Savegame_coop', 'Data\Savegame_coop_lan', 'tools', 'coop')) { $x = Join-Path $hostDir $d; if (Test-Path -LiteralPath $x) { Remove-Item -LiteralPath (Assert-Under $x $mirrorRoot) -Recurse -Force } }
 # both packages from the ZIP
 foreach ($d in @($hostDir, $cliDir)) {
     $pk = Assert-Under (Join-Path $d 'SherwoodCoopLAN') $mirrorRoot

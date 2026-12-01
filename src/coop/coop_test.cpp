@@ -754,7 +754,7 @@ bool Install() {
     char exe[MAX_PATH] = {};
     GetModuleFileNameA(nullptr, exe, MAX_PATH);
     if (char* slash = std::strrchr(exe, '\\')) slash[1] = 0;
-    std::snprintf(g_dir, sizeof(g_dir), "%stools\\out\\harness\\", exe);
+    std::snprintf(g_dir, sizeof(g_dir), "%s", Coop::TestDir());     // WP-LAN-2: test outputs (tools\ only in test mode)
     Cmd::SetObserver(&kObserver);
     Tick::AddPass(500, "test: co wclick / co hero / co wander", &OnPass);
     return AddCommands("coop_test", &Verbs);

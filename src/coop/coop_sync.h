@@ -99,6 +99,8 @@ namespace Coop::Sync {
         uint32_t size, crc;
         bool     inPlace, mine; // in place (the same RHGame) / requested by this module
         bool     h0Valid;
+        bool     h0Tried;       // WP-LAN-2: H0 was attempted (h0Valid false + h0Tried = it FAILED, not: still to come)
+        char     h0Why[40];     // WP-LAN-2: why it failed (Polish ASCII, upper case - the status line), "" = taken
         uint64_t h0Total, h0Core, h0Camera;
         uint32_t h0Tick;        // the level tick H0 was taken before
         float    sessionCam[2], localCam[2];

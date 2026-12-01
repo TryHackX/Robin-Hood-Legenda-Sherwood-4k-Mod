@@ -157,7 +157,7 @@ bool      g_hold = false;            // co load ... hold: the tick held until co
 bool      g_h0Pending = false;
 uint8_t*  g_h0Game = nullptr;
 uint8_t*  g_postInitNoted = nullptr; // the RHGame whose held PostInitialize was logged
-char      g_dir[MAX_PATH] = {};      // <game>\tools\out\harness\ (the sync file)
+char      g_dir[MAX_PATH] = {};      // WP-LAN-2: the co-op work folder <game>\coop\ (the sync file) - Coop::WorkDir()
 
 // requests from the harness's thread
 volatile LONG g_loadReq = 0, g_goReq = 0, g_saveReq = 0;
@@ -201,7 +201,7 @@ void Note(uint32_t& counter, uint32_t first, const char* fmt, ...) {
     Logger::Info("Coop: sync - %s%s", text, counter == first ? " (no more lines of this kind)" : "");
 }
 
-// one line into <game>\tools\out\harness\coop_sync.txt (game thread)
+// one line into <work folder>\coop_sync.txt (game thread; WP-LAN-2: <game>\coop\, never tools\)
 void FileLine(const char* fmt, ...) {
     if (!g_dir[0]) return;
     char path[MAX_PATH];
@@ -492,7 +492,20 @@ void TakeH0(uint8_t* E, uint8_t* game) {
     }
     // G0: without S+0x184 - in place and through a new RHGame the same H0 (core and camera; the total keeps the
     // contested state, which the drawing before H0 changes and coop_contest sets canonically before the phases)
-    const bool ok = Hash::DeepAvailable() && Hash::DeepLoad(E, game, d, "H0 (WP-13: after the load)") && d.ok;
+    const bool avail = Hash::DeepAvailable();
+    bool ok = avail && Hash::DeepLoad(E, game, d, "H0 (WP-13: after the load)") && d.ok;
+    // WP-LAN-2 (test): SHERWOODFIX_COOP_H0FAIL=1 - this machine's H0 fails on purpose (the host must abort at once)
+    bool forced = false;
+    if (ok && TestHarness::Enabled()) {
+        char v[8] = {};
+        const DWORD n = GetEnvironmentVariableA("SHERWOODFIX_COOP_H0FAIL", v, sizeof(v));
+        if (n > 0 && n < sizeof(v) && v[0] == '1') { ok = false; forced = true; }
+    }
+    g_last.h0Tried = true;
+    if (ok) g_last.h0Why[0] = 0;
+    else std::snprintf(g_last.h0Why, sizeof(g_last.h0Why), "%s", forced ? "TEST: H0FAIL" : (!Coop::WorkDir()[0] ? "BRAK FOLDERU ROBOCZEGO CO-OP" :
+                       (!avail ? "HASZ PELNY NIEDOSTEPNY" : "HASZ PELNY NIEUDANY")));
+    if (!ok) Logger::Warn("Coop: sync - H0 of load %u failed: %s (work folder '%s').", g_last.serial, g_last.h0Why, Coop::WorkDir());
     g_last.h0Valid = ok;
     g_last.h0Total = ok ? d.total : 0;
     g_last.h0Core = ok ? d.core : 0;
@@ -908,7 +921,7 @@ void ProfileSaveNow() {
     ++g_n.profSaves;
     char from[MAX_PATH], to[MAX_PATH];
     std::snprintf(from, sizeof(from), "%s\\Profiles", SaveRoot::Active() ? SaveRoot::Root() : "Data\\Savegame");
-    std::snprintf(to, sizeof(to), "%scoop_profiles_%s.bin", g_dir, g_profSaveTag);
+    std::snprintf(to, sizeof(to), "%scoop_profiles_%s.bin", Coop::TestDir(), g_profSaveTag);
     const bool copied = CopyFileA(from, to, FALSE) != 0;
     Logger::Info("Coop: sync - TEST: the profiles saved now (co profile save %s%s) -> %s copied %s.", g_profSaveTag, g_profSaveRaw ? " raw" : "", from,
                  copied ? "ok" : "FAILED");
@@ -1000,7 +1013,7 @@ bool ValidKey(const char* s) {
 bool Verbs(const char* verb, const char* args, char* out, size_t size) {
     if (!std::strcmp(verb, "synchelp")) {
         std::snprintf(out, size, "ok co save NAME [T | path [T]] | co load NAME [hold] | co go | co sync | co profile [insert 1C=N 53=N 51=N | "
-                                 "restore | own 1C=N 53=N 51=N] | co saveroot ; file <game>\\tools\\out\\harness\\coop_sync.txt");
+                                 "restore | own 1C=N 53=N 51=N] | co saveroot ; file <game>\\coop\\coop_sync.txt");
         return true;
     }
     if (!std::strcmp(verb, "saveroot")) { SaveRoot::Describe(out, size); return true; }
@@ -1060,7 +1073,7 @@ bool Verbs(const char* verb, const char* args, char* out, size_t size) {
             std::snprintf(g_profSaveTag, sizeof(g_profSaveTag), "%s", tag);
             g_profSaveRaw = !std::strcmp(raw, "raw");
             InterlockedExchange(&g_profSaveReq, 1);
-            std::snprintf(out, size, "ok the profiles' save at the next pulse%s -> tools\\out\\harness\\coop_profiles_%s.bin; in memory 1C=%u 51=%u 53=%u "
+            std::snprintf(out, size, "ok the profiles' save at the next pulse%s -> <test folder>\\coop_profiles_%s.bin; in memory 1C=%u 51=%u 53=%u "
                           "(session's values %s)", g_profSaveRaw ? " (raw: no swap)" : "", tag, At<uint32_t>(prof, P_Difficulty), prof[P_Look51],
                           prof[P_Marks53], g_own.valid ? "IN" : "not in");
             return true;
@@ -1288,7 +1301,8 @@ bool Install() {
     char exe[MAX_PATH] = {};
     GetModuleFileNameA(nullptr, exe, MAX_PATH);
     if (char* slash = std::strrchr(exe, '\\')) slash[1] = 0;
-    std::snprintf(g_dir, sizeof(g_dir), "%stools\\out\\harness\\", exe);
+    std::snprintf(g_dir, sizeof(g_dir), "%s", Coop::WorkDir());     // WP-LAN-2: the work folder, never tools\ (exe: unused now)
+    (void)exe;
     if (!g_fnOk) return false;
     int hooks = 0;
     hooks += HookGame(kAddrSaveLoad, kPrologSaveLoad, sizeof(kPrologSaveLoad), reinterpret_cast<void*>(&Hook_SaveLoad),

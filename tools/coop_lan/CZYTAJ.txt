@@ -8,12 +8,12 @@ docs\coop\TEST_LAN_PL.md w folderze gry na PC.
 PC (gospodarz)
   1. Dwuklik URUCHOM_HOST.cmd (bez „Uruchom jako administrator”).
   2. Okno pokaże ADRES (np. 192.168.1.10), HASŁO i port 28100 – przepisz je na laptopie.
-  3. Gra uruchomi się z Twoimi ustawieniami (także HD). Wczytaj zapis MISJI
-     (Graj → Kontynuuj albo Wczytaj; nie obóz Sherwood). Po wczytaniu kliknij „Kontynuuj” w menu pauzy.
+  3. Gra uruchomi się z Twoimi ustawieniami (także HD). Wczytaj zapis (Graj → Kontynuuj albo Wczytaj),
+     najlepiej z MISJI. Obóz Sherwood też przejdzie synchronizację, ale w obozie się nie gra – zacznij
+     z niego misję (V → „Tak”), laptop wczyta ją sam. Po wczytaniu kliknij „Kontynuuj” w menu pauzy.
   4. Na górze ekranu: „CO-OP: CZEKAM NA GRACZA”. Świat stoi, dopóki laptop nie dołączy.
-  5. Windows może zapytać o Zaporę dla Game.exe: zaznacz „Sieci prywatne” i kliknij „Zezwól na dostęp”.
-     Jeśli sieć na PC jest ustawiona jako „Publiczna”, laptop się nie połączy – przełącz ją na
-     „Prywatna” (Ustawienia → Sieć i Internet → Ethernet/Wi-Fi → Typ profilu sieci).
+  5. Windows może zapytać o Zaporę dla Game.exe: zaznacz „Sieci publiczne” (sieć na PC jest publiczna;
+     można zaznaczyć oba pola) i kliknij „Zezwól na dostęp”. Sieci NIE trzeba przełączać na „Prywatna”.
 
 Laptop (klient)
   1. Dwuklik URUCHOM_KLIENT.cmd, wpisz adres i hasło z okna na PC.
@@ -26,7 +26,9 @@ W grze
   – każdy zaznacza SWOICH bohaterów; bohatera trzymanego przez drugiego nie da się zaznaczyć,
     dopóki ten go nie odznaczy;
   – na razie unikajcie: menu Esc i okien (zatrzymują obu), Alt+Tab (zatrzymuje drugiego),
-    klawiszy „cała drużyna”, przycisku panelu bohatera, obozu Sherwood.
+    klawiszy „cała drużyna”, przycisku panelu bohatera, gry w obozie Sherwood.
+  – napis „CO-OP: SYNC NIEUDANY – powód” (na obu ekranach): synchronizacja się nie udała, PC gra sam.
+    Na PC wczytaj zapis jeszcze raz (Esc → Wczytaj) – laptop spróbuje sam. Zróbcie zdjęcie napisu.
 
 Koniec
   Wyjdźcie z gry normalnie (Esc → Wyjdź). Okno skryptu samo przywróci pliki gry i zrobi plik

@@ -122,6 +122,7 @@ namespace Coop::Session {
                                 // identity), 4 other
         unsigned endReason;     // its NetReason (1, 2) / the REJECT's code (3)
         char     endText[160];  // its text (REJECT: the host's reason, Polish ASCII)
+        char     syncFail[112]; // WP-LAN-2: the last SYNC that failed and why (Polish ASCII, upper case), "" = none
     };
     void GetLanState(LanState& out);
     // As "co host" / "co join" now ([Coop] and the test variables; a client joins [Coop] Address). false = the network

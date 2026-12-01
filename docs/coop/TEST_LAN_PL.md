@@ -1,7 +1,14 @@
 # Test co-op w sieci domowej: PC + laptop, krok po kroku
 
 Pierwsza próba wspólnej gry dwóch osób. PC jest **gospodarzem** (otwiera sesję), laptop jest **klientem** (dołącza).
-Paczka: `release\coop\SherwoodCoopLAN.zip` w folderze gry na PC. Szczegóły techniczne: `docs\coop\WP-LAN-1.md`.
+Paczka: `release\coop\SherwoodCoopLAN.zip` w folderze gry na PC. Szczegóły techniczne: `docs\coop\WP-LAN-1.md`,
+poprawki po pierwszej próbie: `docs\coop\WP-LAN-2.md`.
+
+**Druga próba (po 1.12): co jest inaczej.** Laptop w pierwszej próbie nie mógł policzyć „odcisku” stanu (H0), bo mod
+szukał folderu, który istnieje tylko na PC — PC czekał 90 s i grał sam. Teraz każdy komputer ma własny folder roboczy
+`coop\` obok gry, a gdy synchronizacja się nie uda, oba ekrany od razu pokażą „CO-OP: SYNC NIEUDANY - powód”, bez
+90 s czekania. Wciśnięcie kółka myszy (środkowy przycisk) nie gubi już kliknięć. Paczka jest nowa: **wypakuj ją na obu
+komputerach od nowa** (stary folder paczki usuń albo nadpisz).
 
 Napisy moda na ekranie są bez polskich liter (czcionka panelu ich nie ma), np. „CO-OP: LACZENIE”.
 
@@ -12,9 +19,9 @@ Napisy moda na ekranie są bez polskich liter (czcionka panelu ich nie ma), np. 
 3. Skopiuj `SherwoodCoopLAN.zip` na laptopa (pendrive, udział sieciowy albo poczta). Na obu komputerach:
    prawy klik na ZIP → „Wyodrębnij wszystkie”. Na PC możesz go wypakować na miejscu, w `release\coop\`.
 4. Na laptopie potrzebujesz ok. 2 GB wolnego miejsca na dysku z paczką (kopia gry na czas próby).
-5. **Sieć na PC jest ustawiona jako „Publiczna”** (sprawdziłem 1.12 w nocy: `Ethernet: Public`). Przy takim
-   ustawieniu Zapora Windows nie wpuści laptopa. Przełącz ją: Ustawienia → Sieć i Internet → Ethernet → „Typ
-   profilu sieci” → **Sieć prywatna**. Po teście możesz wrócić do „Publiczna”.
+5. **Sieć na PC jest ustawiona jako „Publiczna”** (`Ethernet: Public`) i **tak może zostać**. Nie trzeba jej
+   przełączać na „Prywatna”: wystarczy, że w oknie Zapory (krok 1.7) zaznaczysz **„Sieci publiczne”**. W pierwszej
+   próbie laptop połączył się właśnie tak.
 
 ## 1. PC (gospodarz)
 
@@ -25,14 +32,16 @@ Napisy moda na ekranie są bez polskich liter (czcionka panelu ich nie ma), np. 
    **hasło** (np. `lis-4821-dab`) i **port** 28100. Zrób zdjęcie telefonem, bo te dane wpiszesz na laptopie.
 4. Gra uruchomi się normalnie, z Twoimi ustawieniami i z HD. Na górze ekranu zobaczysz napis „CO-OP GOSPODARZ:
    WCZYTAJ ZAPIS MISJI - SESJA OTWORZY SIE SAMA”.
-5. **Wczytaj zapis misji**: Graj → Kontynuuj albo Wczytaj → zapis z misji. Nie wybieraj obozu Sherwood. Po wczytaniu
-   otworzy się menu pauzy, więc kliknij „Kontynuuj”.
+5. **Wczytaj zapis**: Graj → Kontynuuj albo Wczytaj. Najlepiej zapis z misji. Obóz Sherwood (Twoje „Kontynuuj”) też
+   przejdzie synchronizację, ale w obozie na razie się nie gra: zacznij z niego misję (mapa kampanii → V → „Tak”),
+   a laptop po kilku sekundach sam wczyta tę misję. Po wczytaniu otworzy się menu pauzy, więc kliknij „Kontynuuj”.
 6. Napis zmieni się na „CO-OP: CZEKAM NA GRACZA - PORT 28100”. Świat stoi i tak ma być: ruszy razem z laptopem.
-7. Windows pokaże okno Zapory („Zapora Windows Defender zablokowała niektóre funkcje tej aplikacji”, Game.exe).
-   Zaznacz **„Sieci prywatne”** i kliknij **„Zezwól na dostęp”**. Może jeszcze zapytać o zgodę administratora, wtedy
-   kliknij „Tak”. Gra może się przy tym zminimalizować, więc wróć do niej z paska zadań.
+7. Windows może pokazać okno Zapory („Zapora Windows Defender zablokowała niektóre funkcje tej aplikacji”, Game.exe).
+   Zaznacz **„Sieci publiczne”** (Twoja sieć jest publiczna; możesz zaznaczyć też „Sieci prywatne”) i kliknij
+   **„Zezwól na dostęp”**. Może jeszcze zapytać o zgodę administratora, wtedy kliknij „Tak”. Gra może się przy tym
+   zminimalizować, więc wróć do niej z paska zadań. Jeśli okno się nie pojawi, reguła z pierwszej próby już jest.
    - Jeśli przez pomyłkę klikniesz „Anuluj”, wejdź w Panel sterowania → Zapora Windows Defender → „Zezwalaj aplikacji lub
-     funkcji przez Zaporę” → „Zmień ustawienia” → przy Game.exe (Robin Hood) zaznacz „Prywatne” → OK.
+     funkcji przez Zaporę” → „Zmień ustawienia” → przy Game.exe (Robin Hood) zaznacz „Publiczne” → OK.
 
 ## 2. Laptop (klient)
 
@@ -72,7 +81,8 @@ Zapisuj, co działało, a co nie, z godziną. Logi i tak zbiorą się same.
 - **Alt+Tab** albo kliknięcie poza grą na jednym komputerze zatrzymuje grę **u drugiego**, bo gra bez fokusu staje.
 - **Klawisze „cała drużyna”** (zaznacz wszystkich, rozkaz dla całej drużyny) ruszają także bohaterów drugiego gracza.
 - **Przycisk panelu bohatera** (rozwijany panel przy portrecie) zmienia stan tylko u klikającego, co daje rozjazd.
-- **Obóz Sherwood i start misji z mapy kampanii** jeszcze nie działają w co-op.
+- **Obóz Sherwood**: synchronizacja przez obóz i start misji z mapy kampanii (V) działają (laptop dostaje misję sam),
+  ale samej gry w obozie co-op jeszcze nie obsługuje. Misję zaczyna PC.
 - **Okno „cele wykonane / opuścić poziom?”** obsługuje tylko PC.
 - Przy **rozjeździe** (różny stan gry na obu komputerach) PC sam robi resync: krótka synchronizacja i stan wczytany
   od nowa. Jeśli zdarza się często, zanotuj kiedy.
@@ -91,14 +101,15 @@ Zapisuj, co działało, a co nie, z godziną. Logi i tak zbiorą się same.
    trafia do `_robocze\zapisy_coop_…` w paczce, a folder gry wraca do stanu sprzed próby.
 6. Na PC przywracane są: `winmm.dll`, `SherwoodFix.ini` (ustawienia zmienione w trakcie próby, np. w panelu F10, nie
    zostaną), `SherwoodFix.log`, `dxcfg.ini`, `Campaign.bck` i `DATA\Configuration`.
-7. Reguła Zapory dla Game.exe zostaje. Nasłuch jest tylko w sesji co-op, więc w zwykłej grze nic się nie zmienia. Sieć
-   możesz przełączyć z powrotem na „Publiczna”.
+7. Reguła Zapory dla Game.exe zostaje. Nasłuch jest tylko w sesji co-op, więc w zwykłej grze nic się nie zmienia.
+8. Folder roboczy `coop\` (obok `Game.exe`) skrypt na PC usuwa po próbie; jego plik `coop_sync.txt` trafia do WYNIK.
 
 ## 6. Gdy coś nie działa
 
 | Napis | Co zrobić |
 |---|---|
-| Laptop: „GOSPODARZ JESZCZE NIE CZEKA” przez dłuższy czas | PC nie wczytał jeszcze zapisu albo laptop nie może się połączyć. Sprawdź adres (pierwszy w zielonej ramce), profil sieci na PC („Prywatna”) i okno Zapory. |
+| Laptop: „GOSPODARZ JESZCZE NIE CZEKA” przez dłuższy czas | PC nie wczytał jeszcze zapisu albo laptop nie może się połączyć. Sprawdź adres (pierwszy w zielonej ramce) i regułę Zapory dla Game.exe na PC (zaznaczone „Publiczne”). |
+| „CO-OP: SYNC NIEUDANY - …” (na obu) | Synchronizacja się nie udała, powód jest w napisie (np. „BRAK HASZU H0”). PC gra wtedy sam. Na PC wczytaj zapis jeszcze raz (Esc → Wczytaj): laptop spróbuje od nowa sam. Zrób zdjęcie napisu. |
 | Laptop: „ZLE HASLO ALBO GOSPODARZ ODRZUCA POLACZENIA” | Laptop przestaje próbować. Wyjdź z gry i uruchom `URUCHOM_KLIENT.cmd` jeszcze raz z poprawnym hasłem. Uwaga: 3 złe hasła sprawiają, że PC ignoruje laptopa przez 10 minut. |
 | Laptop: „ODRZUCONO - …” | Inna wersja gry, danych albo moda; tekst mówi, co się różni. Zrób zdjęcie. |
 | PC: „GRASZ SAM”, a laptop: „POLACZONO - CZEKAM NA GOSPODARZA” | Laptop nie zdążył w 90 s (menu pauzy). Na PC wczytaj zapis jeszcze raz (Esc → Wczytaj). Laptop dostanie go sam. |

@@ -241,7 +241,11 @@ void Install() {
         Logger::Error("Coop: the tick pipeline could not be installed - co-op OFF for this run (the game as without it).");
         return;
     }
-    Det::Install();                  // WP-10b (WP-INT): the determinism layer (coop_det) - before cmd: its stage 400 and verbs first
+    // WP-LAN-2: the work folder first - the modules below build their paths from it
+    if (WorkDir()[0]) Logger::Info("Coop: the work folder (the full hash's archive, coop_sync.txt) is %s; test outputs into %s.", WorkDir(), TestDir());
+    else Logger::Error("Coop: NO work folder - neither <game>\\coop\\ nor %%TEMP%%\\SherwoodCoop\\ can be written: no full hash, no SYNC (the session "
+                       "says so to the others).");
+    Det::Install();                 // WP-10b (WP-INT): the determinism layer (coop_det) - before cmd: its stage 400 and verbs first
     Hash::Install();                 // WP-10b (WP-INT): the light hash, dumps, the test sessions' hash files (coop_hash) - before cmd
     Trap::Install();                 // WP-11a (WP-INT): hardware read traps, test mode only (coop_trap) - before cmd: it sees co rec / play / stop
     View::Install();                 // WP-11b (WP-INT): the command phase's view of the world (coop_view) - before cmd: it sees co rec / play / stop
@@ -328,6 +332,58 @@ void Command(const char* args, char* out, size_t outSize) {
 // ---- part 2 ----------------------------------------------------------------------------------------------------
 const Settings& Config() { return g_cfg; }
 bool OnMainThread() { return g_mainThread != 0 && GetCurrentThreadId() == g_mainThread; }
+
+// ---- WP-LAN-2: the co-op work folder ----------------------------------------------------------------------------
+namespace {
+char      g_workDir[MAX_PATH] = {};
+char      g_testDir[MAX_PATH] = {};
+INIT_ONCE g_dirsOnce = INIT_ONCE_STATIC_INIT;
+
+// the folder exists (made now if not) and a file can be made in it
+bool UsableDir(const char* dir) {
+    if (!dir[0]) return false;
+    if (!CreateDirectoryA(dir, nullptr) && GetLastError() != ERROR_ALREADY_EXISTS) return false;
+    const DWORD a = GetFileAttributesA(dir);
+    if (a == INVALID_FILE_ATTRIBUTES || !(a & FILE_ATTRIBUTE_DIRECTORY)) return false;
+    char probe[MAX_PATH];
+    if (std::snprintf(probe, sizeof(probe), "%s_coop_probe.tmp", dir) >= static_cast<int>(sizeof(probe))) return false;
+    HANDLE h = CreateFileA(probe, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    CloseHandle(h);
+    return true;
+}
+
+BOOL CALLBACK MakeDirs(PINIT_ONCE, PVOID, PVOID*) {
+    char exe[MAX_PATH] = {};
+    GetModuleFileNameA(nullptr, exe, MAX_PATH);
+    if (char* slash = std::strrchr(exe, '\\')) slash[1] = 0;
+    char dir[MAX_PATH] = {};
+    std::snprintf(dir, sizeof(dir), "%scoop\\", exe);
+    bool ok = UsableDir(dir);
+    if (!ok) {
+        char tmp[MAX_PATH] = {};
+        const DWORD n = GetTempPathA(MAX_PATH, tmp);
+        if (n > 0 && n < MAX_PATH - 16) {
+            std::snprintf(dir, sizeof(dir), "%sSherwoodCoop\\", tmp);
+            ok = UsableDir(dir);
+        }
+    }
+    std::snprintf(g_workDir, sizeof(g_workDir), "%s", ok ? dir : "");
+    if (TestHarness::Enabled()) std::snprintf(g_testDir, sizeof(g_testDir), "%stools\\out\\harness\\", exe);
+    else std::snprintf(g_testDir, sizeof(g_testDir), "%s", g_workDir);
+    return TRUE;
+}
+}
+
+const char* WorkDir() {
+    InitOnceExecuteOnce(&g_dirsOnce, &MakeDirs, nullptr, nullptr);
+    return g_workDir;
+}
+
+const char* TestDir() {
+    InitOnceExecuteOnce(&g_dirsOnce, &MakeDirs, nullptr, nullptr);
+    return g_testDir;
+}
 
 ContextScope::ContextScope(Ctx c, int player)
     : prevCtx_(g_ctx.load(std::memory_order_relaxed)), prevPlayer_(g_ctxPlayer.load(std::memory_order_relaxed)) {

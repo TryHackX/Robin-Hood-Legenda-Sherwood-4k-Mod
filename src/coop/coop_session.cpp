@@ -293,6 +293,35 @@ struct ClientSync {
     bool     h0Bad;                     // test (co sync h0bad): the next SYNC_READY carries a wrong H0
 };
 ClientSync g_cs = {};
+// WP-LAN-2: no silent SYNC stall - the last SYNC that failed and why, for the status line on both screens (coop_lan via
+// GetLanState; Polish ASCII, upper case - the panel's font). "" = none; cleared by an epoch with the others and by the
+// next SYNC (host: a new load's offer; client: SYNC_BEGIN). Game thread.
+char      g_syncFail[112] = {};
+void NoteSyncFail(const char* fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    std::vsnprintf(g_syncFail, sizeof(g_syncFail), fmt, ap);
+    va_end(ap);
+    Logger::Warn("Coop: session - the status line: the SYNC failed - %s.", g_syncFail);
+}
+// SYNC_READY's status (host: what the client said) / SYNC_ABORT's reason (client: what the host said)
+const char* ReadyStatusText(uint8_t st) {
+    switch (st) {
+        case RS_FILE:  return "PLIK STANU DOTARL USZKODZONY";
+        case RS_STORE: return "NIE MOZNA ZAPISAC PLIKU STANU";
+        case RS_LOAD:  return "GRA NIE WCZYTALA STANU";
+        case RS_H0:    return "BRAK HASZU H0 PO WCZYTANIU";
+        default:       return "INNY STAN PO WCZYTANIU (H0)";
+    }
+}
+const char* AbortReasonText(uint8_t r) {
+    switch (r) {
+        case SA_H0:      return "INNY STAN NIZ U GOSPODARZA (H0)";
+        case SA_CLIENT:  return "TEN KOMPUTER NIE WCZYTAL STANU";
+        case SA_TIMEOUT: return "BRAK ODPOWIEDZI W 90 S";
+        default:         return "GOSPODARZ NIE MA HASZU H0";
+    }
+}
 volatile LONG g_syncNowReq = 0;         // host: "co sync now"
 volatile LONG g_corruptSeedReq = 0;     // test: "co corrupt seed" - the shared generator flipped before the next tick
 volatile LONG g_h0BadReq = 0;           // test: "co sync h0bad"
@@ -1294,6 +1323,11 @@ void HostReady(int slot, const uint8_t* m) {
         DropForProtocol(slot, static_cast<uint8_t>(kDropDetail + V_ORDER), "SYNC_READY before WELCOME", "the order of the session's messages");
         return;
     }
+    if (m[42] > RS_LAST) {
+        // WP-LAN-2 (protocol 6): the status byte is RS_OK .. RS_H0
+        DropForProtocol(slot, static_cast<uint8_t>(kDropDetail + V_CTL), "SYNC_READY with an unknown status", "the SYNC's fields");
+        return;
+    }
     const uint32_t id = Get32(m + 0);
     PeerSync& ps = g_ps[slot];
     CopyName(p.file, sizeof(p.file), m + 44, 28);
@@ -1437,11 +1471,59 @@ void HostWelcomed(int s, bool returned) {
     AskResync(reason, returned ? "a player returned" : "a player joined");
 }
 
+// WP-LAN-2: H0 of the host's own load could not be taken - no SYNC can come from it. Never a frozen tick 0: every
+// welcomed client hears why at once (SYNC_ABORT reason 4, sync id 0), the host's epoch begins alone (the welcomed are
+// parked), the status line says why; the host's next load (or a resync) tries again.
+bool HostAloneNoH0(Tick::Info& t, const Sync::LoadInfo& li) {
+    int told = 0;
+    for (int s = 1; s < kMaxPlayers; ++s) {
+        if (g_ps[s].offered && !g_ps[s].decided) g_ps[s].decided = true;     // an earlier load's offer ends here too
+        if (g_peer[s].st != PS_WELCOMED) continue;
+        uint8_t a[kSyncAbortLen] = {};
+        a[0] = SA_HOST_H0;
+        Put32(a + 4, li.crc);
+        if (SendMsg(s, T_SYNC_ABORT, a, sizeof(a), "SYNC_ABORT")) { ++told; ++g_nc.aborts; ++g_hs.aborts; }
+    }
+    Logger::Warn("Coop: session - H0 of the host's load %u ('%s') was NOT taken (%s) - no SYNC from it: %d client(s) told at once (SYNC_ABORT 4), "
+                 "the host's epoch begins alone; its next load tries again.", li.serial, li.file, li.h0Why[0] ? li.h0Why : "?", told);
+    NoteSyncFail("GOSPODARZ: BRAK HASZU H0 (%s) - GRASZ SAM; WCZYTAJ ZAPIS PONOWNIE", li.h0Why[0] ? li.h0Why : "?");
+    EpochPlan plan{};
+    plan.epoch = NextEpochNumber(1);
+    plan.members = 1;
+    plan.local = 0;
+    plan.d0 = g_lastD ? g_lastD : g_d0;
+    plan.deep = static_cast<uint16_t>(g_deepEvery < 0 ? 0 : (g_deepEvery > 0xFFFF ? 0xFFFF : g_deepEvery));
+    Coop::Lock::RestoreSaved(t.engine, li.serial);
+    if (!BeginEpochNow(t.game, &plan)) return false;
+    for (int s = 1; s < kMaxPlayers; ++s) {
+        if (g_peer[s].st != PS_WELCOMED) continue;
+        uint8_t park[kParkLen] = {};
+        Put16(park, plan.epoch);
+        if (SendMsg(s, T_PARK, park, sizeof(park), "PARK")) { ++g_nc.parks; ++g_hs.parks; }
+    }
+    g_hs.serial = g_hs.usedSerial = li.serial;
+    g_hs.reason = 0;
+    g_hs.askedMs = 0.0;
+    g_hs.resyncAsked = false;
+    ++g_hs.alone;
+    LsLine("E sync-noh0-alone epoch=%u load=%u told=%d\n", plan.epoch, li.serial, told);
+    Sync::Go();
+    return true;
+}
+
 // host, stage 260 with the network: the SYNC of the last load - see above. true = the epoch has begun.
 bool HostTryStart(Tick::Info& t) {
     Sync::LoadInfo li{};
     const bool have = Sync::LastLoad(li);
     const double now = NowMs();
+    if (have && li.h0Tried && !li.h0Valid) {
+        // WP-LAN-2: the load is there, its H0 failed (not: still to come) - never a silent hold of tick 0
+        if (li.serial != g_hs.usedSerial) return HostAloneNoH0(t, li);
+        // the alone epoch of that load ended without a new load: a new save and its load in place (H0 again)
+        if (g_hs.resyncAsked && !Sync::ResyncPending() && now - g_hs.askedMs > 15000.0) g_hs.resyncAsked = false;
+        if (!g_hs.resyncAsked) AskResync(SR_RESYNC, "the epoch ended without a new load");
+        return false;
+    }
     if (!have || !li.h0Valid) {
         const uint32_t sig = 0x80000000u | li.serial;
         if (sig != g_waitSig) {
@@ -1507,6 +1589,7 @@ bool HostTryStart(Tick::Info& t) {
         }
         g_hs.serial = li.serial;
         g_hs.offeredMs = now;
+        g_syncFail[0] = 0;                      // WP-LAN-2: a new SYNC - the last failure is no longer the state
         for (int s = 1; s < kMaxPlayers; ++s) {
             if (g_peer[s].st == PS_WELCOMED) OfferTo(s, reason);
         }
@@ -1540,6 +1623,7 @@ bool HostTryStart(Tick::Info& t) {
                 SendMsg(s, T_SYNC_ABORT, a, sizeof(a), "SYNC_ABORT");
                 Logger::Warn("Coop: session - player %d gave no SYNC_READY for SYNC %u within %.0f s - the epoch begins without him (PARK).", s, ps.id,
                              kSyncTimeoutMs / 1000.0);
+                NoteSyncFail("GRACZ %d NIE ODPOWIEDZIAL W 90 S - GRASZ SAM; WCZYTAJ ZAPIS, BY SPROBOWAC PONOWNIE", s);
             } else {
                 waiting = true;
             }
@@ -1548,10 +1632,14 @@ bool HostTryStart(Tick::Info& t) {
         p.ready = false;
         const bool equal = ps.status == RS_OK && p.core == li.h0Core && p.camera == li.h0Camera;
         if (!equal) {
-            // a load error (§3.5 step 6): SYNC_ABORT; one retry with the same file, then the epoch goes without him
-            const bool retry = ps.retries < 1;
+            // a load error (§3.5 step 6): SYNC_ABORT; one retry with the same file, then the epoch goes without him.
+            // WP-LAN-2: a failure of the client's own machine (it could not store / load the file or take H0) is
+            // aborted at once - the same file would fail the same way; a different H0 or a damaged file get the retry
+            const bool retry = ps.retries < 1 && (ps.status == RS_OK || ps.status == RS_FILE);
             uint8_t a[kSyncAbortLen] = {};
-            a[0] = ps.status != RS_OK ? 2 : 1;
+            a[0] = ps.status != RS_OK ? SA_CLIENT : SA_H0;
+            if (retry) NoteSyncFail("GRACZ %d: %s - PONOWNA PROBA", s, ReadyStatusText(ps.status));
+            else NoteSyncFail("GRACZ %d: %s - GRASZ SAM; WCZYTAJ ZAPIS, BY SPROBOWAC PONOWNIE", s, ReadyStatusText(ps.status));
             a[1] = retry ? 1 : 0;
             Put32(a + 4, li.crc);
             Put64(a + 8, li.h0Core);
@@ -1597,6 +1685,7 @@ bool HostTryStart(Tick::Info& t) {
     plan.deep = static_cast<uint16_t>(g_deepEvery < 0 ? 0 : (g_deepEvery > 0xFFFF ? 0xFFFF : g_deepEvery));
     Coop::Lock::RestoreSaved(t.engine, li.serial);            // WP-32: the SYNC save's lock table, when this load read that file
     if (!BeginEpochNow(t.game, &plan)) return false;    // the window is set inside, before SYNC_GO goes out
+    if (members != 1) g_syncFail[0] = 0;                    // WP-LAN-2: an epoch with the others - no failure to show
     if (members != 1 && g_holdForPlayer) {
         g_holdForPlayer = false;                            // WP-LAN-1: the first epoch with a client began
         Logger::Info("Coop: session - the first epoch with a client began - the host no longer waits for a player at its loads.");
@@ -1678,22 +1767,37 @@ void SendReady(uint8_t status, const Sync::LoadInfo* li) {
     g_cs.status = status;
     ++g_cs.readies;
     ++g_nc.readies;
-    if (li) {
+    if (li && status == RS_OK) {
         g_readySerial = li->serial;
         g_cs.loadMs = NowMs();
         Logger::Info("Coop: session - SYNC_READY to the host (SYNC %u): load %u '%s' (%u bytes, CRC %08X), H0 core %016llX camera %016llX before level tick %u - "
                      "%.0f ms after SYNC_BEGIN; tick 0 held until SYNC_GO.", g_cs.id, li->serial, li->file, li->size, li->crc,
                      static_cast<unsigned long long>(li->h0Core), static_cast<unsigned long long>(li->h0Camera), li->h0Tick, NowMs() - g_cs.beginMs);
     } else {
-        Logger::Warn("Coop: session - SYNC_READY to the host (SYNC %u) with status %u - this machine cannot load the file.", g_cs.id, status);
+        Logger::Warn("Coop: session - SYNC_READY to the host (SYNC %u) with status %u (%s) - this machine has no H0 of the file; the host aborts "
+                     "this SYNC for it at once.", g_cs.id, status, ReadyStatusText(status));
     }
 }
 
-// client, stage 260 with the network: the SYNC's load is done (H0 taken) - SYNC_READY once per SYNC
-void ClientReady() {
+// client, stage 260 with the network: the SYNC's load is done (H0 taken) - SYNC_READY once per SYNC. WP-LAN-2: never a
+// silent stall - a load the game refused (RS_LOAD) or an H0 that could not be taken (RS_H0) is said at once, also from
+// the pulse (failuresOnly: a refused load leaves no level, so stage 260 never comes)
+void ClientReady(bool failuresOnly = false) {
     if (!g_welcomed || !g_cs.pending || !g_cs.fileOk || g_cs.readySent) return;
     Sync::LoadInfo li{};
-    if (!Sync::LastLoad(li) || !li.h0Valid || li.serial <= g_cs.loadSerialBefore || _stricmp(li.file, Sync::kSyncSlot) != 0 || li.crc != g_cs.crc) return;
+    if (!Sync::LastLoad(li) || li.serial <= g_cs.loadSerialBefore || _stricmp(li.file, Sync::kSyncSlot) != 0 || li.crc != g_cs.crc) return;
+    if (!li.ok) {
+        NoteSyncFail("GRA NIE WCZYTALA STANU GOSPODARZA - CZEKAM NA PONOWNA PROBE GOSPODARZA");
+        SendReady(RS_LOAD, &li);
+        return;
+    }
+    if (!li.h0Valid) {
+        if (!li.h0Tried) return;                // H0 still to come (the load gate)
+        NoteSyncFail("BRAK HASZU H0 PO WCZYTANIU (%s)", li.h0Why[0] ? li.h0Why : "?");
+        SendReady(RS_H0, &li);
+        return;
+    }
+    if (failuresOnly) return;
     SendReady(RS_OK, &li);
 }
 
@@ -1707,6 +1811,7 @@ void ClientBegin(const uint8_t* m) {
     }
     if (g_ls->InEpoch()) EndEpochNow("SYNC_BEGIN from the host");
     g_goHeldValid = false;
+    g_syncFail[0] = 0;                          // WP-LAN-2: a new SYNC (also the retry) - the last failure is no longer the state
     const uint32_t begins = g_cs.begins, files = g_cs.files, refused = g_cs.fileRefused, readies = g_cs.readies, epochs = g_cs.epochs;
     const double lastMs = g_cs.lastMs, maxMs = g_cs.maxMs;
     const bool h0Bad = g_cs.h0Bad;
@@ -1835,6 +1940,7 @@ bool ClientApplyGo() {
     if (g_ls->InEpoch()) EndEpochNow("the host began a new epoch");
     if (!BeginEpochNow(game, &plan)) return true;
     g_cs.pending = false;
+    g_syncFail[0] = 0;                          // WP-LAN-2: an epoch with the host - no failure to show
     ++g_cs.epochs;
     g_cs.lastMs = NowMs() - g_cs.beginMs;
     if (g_cs.lastMs > g_cs.maxMs) g_cs.maxMs = g_cs.lastMs;
@@ -2070,6 +2176,8 @@ void ClientEvent(const NetEvent& ev) {
                 std::memcpy(g_goHeld, ev.data.data(), kSyncGoLen);
                 g_goHeldValid = true;
                 if (ClientApplyGo()) g_goHeldValid = false;
+            } else if (ev.type == T_SYNC_ABORT && ev.data.size() == kSyncAbortLen && (ev.data[0] < SA_H0 || ev.data[0] > SA_LAST || ev.data[1] > 1)) {
+                LeaveForProtocol("a SYNC_ABORT out of its bounds", "the SYNC's fields");     // WP-LAN-2 (protocol 6): reason 1..4, retry 0 / 1
             } else if (ev.type == T_SYNC_ABORT && ev.data.size() == kSyncAbortLen) {
                 ++g_nc.aborts;
                 const uint8_t* a = ev.data.data();
@@ -2077,6 +2185,11 @@ void ClientEvent(const NetEvent& ev) {
                              "epoch with this load%s.", Get32(a + 24), a[0], static_cast<unsigned long long>(Get64(a + 8)),
                              static_cast<unsigned long long>(Get64(a + 16)), Get32(a + 4), a[1] ? "; the retry follows" : "; no retry");
                 if (Get32(a + 24) == g_cs.id) g_cs.pending = false;
+                // WP-LAN-2: the reason on this screen too (this machine's own words when it was its failure)
+                char why[sizeof(g_syncFail)];
+                std::snprintf(why, sizeof(why), "%s", (a[0] == SA_CLIENT && g_syncFail[0]) ? g_syncFail : AbortReasonText(a[0]));
+                if (a[1]) NoteSyncFail("%.70s - PONOWNA PROBA", why);
+                else NoteSyncFail("%.60s - GOSPODARZ GRA SAM; PONOWI PRZY SWOIM WCZYTANIU", why);
             } else if (ev.type == T_PARK && ev.data.size() == kParkLen) {
                 g_cs.pending = false;
                 ++g_nc.parks;
@@ -2681,6 +2794,7 @@ void PulseNet() {
         }
         NetPump(256);
         AutoDelay(now);
+        if (g_role == NR_CLIENT) ClientReady(true);     // WP-LAN-2: a refused load / no H0 is said at once (also outside a level)
         if (g_role == NR_HOST) {
             for (int s = 1; s < kMaxPlayers; ++s) {
                 if (g_peer[s].st == PS_REJECTED && now >= g_peer[s].dropAt) {
@@ -3061,6 +3175,7 @@ void GetLanState(LanState& o) {
     o.endKind = g_netEnds ? g_endKind : 0;
     o.endReason = g_endReason;
     std::snprintf(o.endText, sizeof(o.endText), "%s", g_netEnd);
+    if (g_role != NR_OFF) std::snprintf(o.syncFail, sizeof(o.syncFail), "%s", g_syncFail);
 }
 
 bool StartNet(bool host) {

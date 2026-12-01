@@ -795,6 +795,8 @@ function Invoke-Smoke {
 # ================================================================ second part (docs\coop\WP-01b.md)
 function Get-ListOf([string]$text) { return @($text -split '[,; ]+' | Where-Object { $_ }) }
 function Get-HarnessDir([string]$name) { return (Join-Path (Get-MirrorDir $name) 'tools\out\harness') }
+# WP-LAN-2: the co-op work folder of an instance (the full hash's archive, coop_sync.txt) - <mirror>\coop, never tools\
+function Get-CoopWorkDir([string]$name) { return (Join-Path (Get-MirrorDir $name) 'coop') }
 function Format-Num([double]$v, [int]$digits = 1) { return $v.ToString("F$digits", [Globalization.CultureInfo]::InvariantCulture) }
 
 # ---------------------------------------------------------------- tempo
@@ -1654,7 +1656,8 @@ function Invoke-Pair {
         New-Item -ItemType Directory -Force $hdH, $hdC | Out-Null
         # an earlier run's files under these names would be compared if this run never started
         Remove-Listed @('hash', 'dump', 'rand', 'run', 'exec', 'deep', 'ls', 'census', 'view', 'trap', 'cam' | ForEach-Object { Join-Path $hdH "coop_${Session}_${hostTag}_$_.txt" })
-        Remove-Listed @('coop_sync.txt' | ForEach-Object { Join-Path $hdH $_; Join-Path $hdC $_ })
+        # WP-LAN-2: coop_sync.txt lives in the co-op work folder <mirror>\coop\ (never tools\); an old one in the harness folder goes too
+        Remove-Listed @('coop_sync.txt' | ForEach-Object { Join-Path $hdH $_; Join-Path $hdC $_; Join-Path (Get-CoopWorkDir $hn) $_; Join-Path (Get-CoopWorkDir $cn) $_ })
         if ($ClientPlay) {
             # WP-31a: the client's recording stays (it is replayed); only this replay's files go
             Remove-Listed @('hash', 'dump', 'rand', 'run', 'exec', 'deep', 'ls', 'census', 'view', 'trap', 'cam' | ForEach-Object { Join-Path $hdC "coop_${sessC}_${clientTag}_$_.txt" })
@@ -1772,6 +1775,16 @@ function Invoke-Pair {
             $report.Add("$cn co lan: $(Send-Lab $cn 'co lan')")
             if (-not $w.Ok) { throw 'AutoSession: the client did not join by itself' }
             $checks['autoJoin'] = $true
+            # WP-LAN-2: the host's pause menu may open only AFTER the click above (the camp F3: the network's start computes
+            # the data manifest on the game's thread, ~2 s) - its status line says so; "Kontynuuj" again until it does not
+            if ($pauseClick) {
+                for ($k = 0; $k -lt 6; $k++) {
+                    $l = Send-Lab $hn 'co lan'
+                    if ($l -notmatch 'ZAMKNIJ MENU PAUZY') { break }
+                    $report.Add("$hn the status line asks to close the pause menu - 'Kontynuuj': $(& $clickPause $hn)")
+                    Start-Sleep -Milliseconds 2000
+                }
+            }
         }
         # WP-INT-1: the F1 Continue point opens the pause menu at the CLIENT too (it loads the host's file by the SYNC):
         # "Kontynuuj" clicked there until its H0 is taken (its SYNC_READY needs it) - A2.1 with N1 replayed by the host
@@ -1972,7 +1985,7 @@ function Invoke-Pair {
     foreach ($act in $actionList) { if ($act.Ms -gt 0) { $events += [pscustomobject]@{ At = $act.At; Ms = $act.Ms; Name = "$($act.Cmd) in $($act.Who)" } } }
     $wsH = Get-WaitStats (Join-Path (Get-HarnessDir $hn) "coop_${Session}_${hostTag}_ls.txt") $events $hn
     $wsC = Get-WaitStats (Join-Path (Get-HarnessDir $cn) "coop_${clientNow}_${clientTag}_ls.txt") $events $cn
-    foreach ($n in @($hn, $cn)) { $sf = Join-Path (Get-HarnessDir $n) 'coop_sync.txt'; if (Test-Path -LiteralPath $sf) { Copy-Item -LiteralPath $sf -Destination (Join-Path $labOut "pair_${stamp}_${n}_sync.txt") -Force } }
+    foreach ($n in @($hn, $cn)) { $sf = Join-Path (Get-CoopWorkDir $n) 'coop_sync.txt'; if (Test-Path -LiteralPath $sf) { Copy-Item -LiteralPath $sf -Destination (Join-Path $labOut "pair_${stamp}_${n}_sync.txt") -Force } }
     foreach ($l in @($wsH) + @($wsC)) { $report.Add("WAITS $l") }
     foreach ($k in $checks.Keys) { $report.Add("CHECK ${k}: $(if ($checks[$k]) { 'PASS' } else { 'FAIL' })") }
     foreach ($n in @($hn, $cn)) {

@@ -92,6 +92,13 @@ namespace Coop {
     };
     const Settings& Config();
     bool OnMainThread();                // the game's thread (the one DllMain ran on)
+    // WP-LAN-2: the co-op work folder - every file a REAL session needs (the full hash's archive, coop_sync.txt):
+    // <game>\coop\, made on demand; when it cannot be made or written, %TEMP%\SherwoodCoop\. With the backslash, "" only
+    // when neither works. Never the developer's tools\ folder (a player's machine has none). Any thread.
+    const char* WorkDir();
+    // Test outputs (dumps, censuses, recordings, the test sessions' files): <game>\tools\out\harness\ in test mode (the
+    // harness makes that folder), otherwise WorkDir().
+    const char* TestDir();
 
     // The context of a phase, put back when the scope ends (phases nest: a command can open a dialog).
     class ContextScope {

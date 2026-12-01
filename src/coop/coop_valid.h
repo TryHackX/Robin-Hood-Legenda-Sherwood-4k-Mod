@@ -78,6 +78,11 @@ inline const char* ReasonText(uint8_t r) {
 }
 
 // ---- the allow-list (docs\COOP_PLAN.md §3.3 classes, §3.7 table; docs\coop\WP-30a.md §5; WP-21c §2) ---------------
+// category 1 subtype 3: every flag the real mouse makes (Pointer::Update 0x00628210 - left 0x01 click / 0x08 double /
+// 0x40 held, right 0x02 / 0x10 / 0x80, middle 0x04 / 0x20 / 0x100 pressed). The translator (0x00546894, 0x005469E0)
+// and the engine's listener (0x004DC9B4, 0x004DC9E0) dispatch on & 0x49 and & 0x92 only; for any value both first map
+// the pointer to the world (0x004DEE70, 0x004DEBF0) as a move (subtype 1) does - the middle bits add nothing else.
+inline constexpr uint32_t kButtonFlags = 0x1FF;
 enum ParamRule : uint8_t {
     PR_ZERO,          // 0
     PR_SLOT,          // a hero's action slot 0..2 (indexes [pc+slot*4+0x514] ... without a check in the game)
@@ -85,7 +90,7 @@ enum ParamRule : uint8_t {
                       // three panels and calls through them - WP-21c narrows the plan's "u16" to what 0x00514470 gives)
     PR_BIN,           // 0 / 1
     PR_WHEEL,         // category 1 subtype 2: 0..2
-    PR_BUTTONS,       // category 1 subtype 3: flags, not 0, a subset of 0xDB
+    PR_BUTTONS,       // category 1 subtype 3: flags, not 0, a subset of kButtonFlags (0x1FF since protocol 6)
     PR_ACTION,        // 0, or (with a hero) one of the hero's three actions (code 22)
     PR_ACTION_REQ,    // one of the hero's three actions (codes 35 / 36: the panel's buttons, 0x0048FB50 ...)
 };
@@ -200,7 +205,7 @@ inline uint8_t CheckEvent(const CmdEvent& e, bool fromHost, char* why, size_t wh
         case PR_HUD:        pOk = e.param <= 2; break;
         case PR_BIN:        pOk = e.param <= 1; break;
         case PR_WHEEL:      pOk = e.param <= 2; break;
-        case PR_BUTTONS:    pOk = e.param != 0 && (e.param & ~0xDBu) == 0; break;
+        case PR_BUTTONS:    pOk = e.param != 0 && (e.param & ~kButtonFlags) == 0; break;      // WP-LAN-2: 0xDB + middle
         case PR_ACTION:     pOk = e.param <= 0xFFFF && (e.param == 0 || e.arg != 0); break;  // an action needs its hero
         case PR_ACTION_REQ: pOk = e.param <= 0xFFFF; break;
         default:            pOk = false; break;
@@ -315,7 +320,12 @@ enum : uint8_t {
 // WP-32: protocol 5 - SYNC_GO carries the lock table (+48, 16 bytes): the owners of the selection by party index (a nibble
 // each, index 0 in the low nibble of byte 0: 0..3 a player, 0xF none) in bytes 0..7, the owners a cutscene noted (its code 28)
 // in bytes 8..15 the same way; HELLO / WELCOME as in 4
-inline constexpr uint16_t kSessionProto = 5;
+// WP-LAN-2: protocol 6 - no silent SYNC stall: SYNC_READY status RS_H0 (the client loaded the file but could not take
+// H0; RS_LOAD also when the game's load said no), SYNC_ABORT reason 4 (the host could not take H0 of its own load: no
+// SYNC from it, sync id 0), both bytes checked (an unknown value = V_CTL); category 1 subtype 3 flags may hold the
+// MIDDLE button (0x04 click, 0x20 double click, 0x100 pressed - Pointer::Update 0x00628210), subset of 0x1FF.
+// HELLO / WELCOME / SYNC_GO as in 5
+inline constexpr uint16_t kSessionProto = 6;
 // the file of a SYNC: FILE_* kind 1, host -> client, a save of the game ("GSHR", version 0x30), at most 8 MB; tag0 = the
 // SYNC's id, tag1 = the level id of the header (+8)
 inline constexpr uint8_t  kFileSave = 0x01;
@@ -331,12 +341,14 @@ inline constexpr uint8_t  kSaveMagic[8] = { 'G', 'S', 'H', 'R', 0x30, 0, 0, 0 };
 //   (the shared generator at the epoch's start; 0 = none) | +12 u64 the host's H0 core | +20 u64 its camera | +28 u32 its file
 //   CRC | +32 u32 its size | +36 u32 sync id | +40 u32 profile +0x1C | +44 u8 +0x53 | +45 u8 0 | +46 u16 0 | +48 u8 the lock
 //   table [16] (WP-32, protocol 5: see kSessionProto)
-// SYNC_ABORT (28 B): +0 u8 reason (1 = H0 differs, 2 = the client failed, 3 = timeout) | +1 u8 1 = a new SYNC follows
+// SYNC_ABORT (28 B): +0 u8 reason (1 = H0 differs, 2 = the client failed, 3 = timeout, 4 = the host has no H0 of its
+//   load - protocol 6) | +1 u8 1 = a new SYNC follows
 //   | +2 u16 0 | +4 u32 the host's file CRC | +8 u64 its core | +16 u64 its camera | +24 u32 sync id
 // PARK (4 B): +0 u16 the epoch begun without you | +2 u16 0
 inline constexpr size_t kSyncBeginLen = 32, kSyncReadyLen = 72, kSyncGoLen = 64, kSyncAbortLen = 28, kParkLen = 4;
 enum : uint8_t { SR_START = 1, SR_JOIN = 2, SR_RESYNC = 3, SR_RETURN = 4, SR_RETRY = 5, SR_DIVERGENCE = 6 };
-enum : uint8_t { RS_OK = 0, RS_FILE = 1, RS_STORE = 2, RS_LOAD = 3 };
+enum : uint8_t { RS_OK = 0, RS_FILE = 1, RS_STORE = 2, RS_LOAD = 3, RS_H0 = 4, RS_LAST = RS_H0 };       // RS_H0: protocol 6
+enum : uint8_t { SA_H0 = 1, SA_CLIENT = 2, SA_TIMEOUT = 3, SA_HOST_H0 = 4, SA_LAST = SA_HOST_H0 };      // SYNC_ABORT +0
 inline const char* SyncReasonText(uint8_t r) {
     switch (r) {
         case SR_START: return "the host's load";

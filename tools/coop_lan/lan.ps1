@@ -556,12 +556,11 @@ if ($Rola -eq 'host') {
     Say ("Adresy IPv4: {0}; port {1}" -f (($ips | ForEach-Object { $_.Ip }) -join ', '), $Port)
     $profiles = @(Get-NetProfiles)
     if (@($profiles | Where-Object { $_ -match '=Public$' }).Count -and -not $ProbaNaSucho) {
-        Say "Siec w Windows jest ustawiona jako PUBLICZNA ($($profiles -join ', ')). Zapora moze zablokowac laptopa." 'Yellow'
-        Say '  Najprosciej: Ustawienia > Siec i Internet > (Ethernet / Wi-Fi) > Typ profilu sieci: Siec prywatna.' 'Yellow'
-        Say '  Albo w oknie Zapory, ktore pojawi sie przy pierwszym otwarciu sesji, zaznacz tez "Sieci publiczne".' 'Yellow'
+        Say "Siec w Windows jest ustawiona jako PUBLICZNA ($($profiles -join ', ')) - to nie przeszkadza, nie trzeba jej zmieniac." 'Yellow'
+        Say '  W oknie Zapory (pojawi sie przy pierwszym otwarciu sesji) zaznacz "Sieci publiczne" i kliknij "Zezwol na dostep".' 'Yellow'
     }
     if (-not $ProbaNaSucho) {
-        Say 'Po wczytaniu zapisu Windows moze zapytac o Zapore dla Game.exe: kliknij "Zezwol na dostep" (sieci prywatne).' 'Yellow'
+        Say 'Po wczytaniu zapisu Windows moze zapytac o Zapore dla Game.exe: zaznacz typ tej sieci (publiczne / prywatne) i kliknij "Zezwol na dostep".' 'Yellow'
     }
 } else {
     if ($ProbaNaSucho -and -not $address) { $address = '127.0.0.1' }
@@ -630,9 +629,9 @@ for ($attempt = 1; $attempt -le 2; $attempt++) {
                 elseif (-not (Test-Path -LiteralPath (Join-Path $game 'tools\out\harness'))) { $made += 'tools\out\harness' }
                 else { $j.madeFiles = @('tools\out\harness\cmd.txt', 'tools\out\harness\ack.txt', "tools\out\harness\proba_$Rola.bmp") }
             }
-            if (Test-Path -LiteralPath (Join-Path $game 'tools\out\harness')) {
-                if (-not (Test-Path -LiteralPath (Join-Path $game 'tools\out\harness\coop_sync.txt'))) { $j.madeFiles = @($j.madeFiles) + @('tools\out\harness\coop_sync.txt') }
-            }
+            # WP-LAN-2: the DLL's co-op work folder <game>\coop\ (the full hash's archive, coop_sync.txt) - this run's own
+            # when it was not there before: its coop_sync.txt goes into the result, then the folder goes
+            if (-not (Test-Path -LiteralPath (Join-Path $game 'coop'))) { $made += 'coop' }
             $j.madeDirs = $made
         }
         Save-Journal $j
@@ -684,7 +683,7 @@ for ($attempt = 1; $attempt -le 2; $attempt++) {
         Say "Gra zakonczona (kod $($p.ExitCode))."
         # the run's files into the result BEFORE the player's are put back
         foreach ($n in @('SherwoodFix.log')) { $f = Join-Path $root $n; if (Test-Path -LiteralPath $f) { Copy-Item -LiteralPath $f -Destination (Join-Path $resDir $n) -Force } }
-        $sf = Join-Path $root 'tools\out\harness\coop_sync.txt'
+        $sf = Join-Path $root 'coop\coop_sync.txt'           # WP-LAN-2: the co-op work folder (never tools\)
         if (Test-Path -LiteralPath $sf) { Copy-Item -LiteralPath $sf -Destination (Join-Path $resDir 'coop_sync.txt') -Force }
         $shot = Join-Path $root "tools\out\harness\proba_$Rola.bmp"
         if (Test-Path -LiteralPath $shot) { Copy-Item -LiteralPath $shot -Destination (Join-Path $resDir "proba_$Rola.bmp") -Force }

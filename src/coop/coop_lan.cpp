@@ -117,6 +117,7 @@ void BuildText(const Session::LanState& s) {
         if (s.role == 1) {
             if (s.lost > 0) SetText(10, kYellow, "CO-OP: GRACZ ROZLACZONY - CZEKAM NA JEGO POWROT");
             else if (s.syncing) SetText(11, kYellow, "CO-OP: SYNCHRONIZACJA...");
+            else if (s.syncFail[0]) SetText(19, kRed, "CO-OP: SYNC NIEUDANY - %s", s.syncFail);      // WP-LAN-2: why, never a silent stall
             else if (s.authed > 0) SetText(12, kYellow, "CO-OP: GRACZ SIE LACZY...");
             else if (s.welcomed > 0 && Cmd::LevelActive()) SetText(18, kYellow, "CO-OP: GRACZ POLACZONY - ZAMKNIJ MENU PAUZY (KONTYNUUJ)");
             else if (s.welcomed > 0) SetText(13, kYellow, "CO-OP: GRACZ POLACZONY - WCZYTAJ ZAPIS MISJI");
@@ -142,6 +143,7 @@ void BuildText(const Session::LanState& s) {
         if (s.lost) SetText(21, kYellow, "CO-OP: POLACZENIE UTRACONE - PROBUJE WROCIC");
         else if (s.syncing && Cmd::LevelActive()) SetText(29, kYellow, "CO-OP: SYNCHRONIZACJA - W MENU PAUZY KLIKNIJ KONTYNUUJ");
         else if (s.syncing) SetText(22, kYellow, "CO-OP: SYNCHRONIZACJA - WCZYTUJE STAN GOSPODARZA");
+        else if (s.syncFail[0]) SetText(30, kRed, "CO-OP: SYNC NIEUDANY - %s", s.syncFail);      // WP-LAN-2: why, never a silent stall
         else if (s.inEpoch) SetText(23, kWhite, "CO-OP: GRA - GOSPODARZ SAM");
         else if (s.welcomed) SetText(24, kYellow, "CO-OP: POLACZONO - CZEKAM NA GOSPODARZA");
         else SetText(25, kYellow, "CO-OP: LACZENIE Z %s:%d (PROBA %u)", c.address[0] ? c.address : "127.0.0.1", c.port, g_tries);

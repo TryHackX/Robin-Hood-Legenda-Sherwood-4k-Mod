@@ -1342,9 +1342,10 @@ bool DeepImpl(uint8_t* E, uint8_t* game, int slot, DeepInfo& o, const char* why)
         // the archive's FILE (the game's CRT): nothing is written into it - our hook takes every raw block - but a
         // sub-serializer may seek over reserved bytes. A file of the instance's own folder (the laboratory refuses
         // paths outside it, NUL included); it stays empty.
+        // WP-LAN-2: in the co-op work folder (<game>\coop\), which every machine has - not in tools\ (a player has none)
         char path[MAX_PATH];
-        std::snprintf(path, sizeof(path), "%scoop_deep_archive.bin", g_dir);
-        g_nul = reinterpret_cast<PFN_Fopen>(kAddrCrtFopen)(path, "wb");
+        std::snprintf(path, sizeof(path), "%scoop_deep_archive.bin", Coop::WorkDir());
+        g_nul = Coop::WorkDir()[0] ? reinterpret_cast<PFN_Fopen>(kAddrCrtFopen)(path, "wb") : nullptr;
         if (!g_nul) {
             Logger::Warn("Coop: hash - the full hash: the game's fopen(\"%s\") failed - no full hash.", path);
             g_deepOk = false;
@@ -1822,7 +1823,7 @@ bool Install() {
     char exe[MAX_PATH] = {};
     GetModuleFileNameA(nullptr, exe, MAX_PATH);
     if (char* slash = std::strrchr(exe, '\\')) slash[1] = 0;
-    std::snprintf(g_dir, sizeof(g_dir), "%stools\\out\\harness\\", exe);
+    std::snprintf(g_dir, sizeof(g_dir), "%s", Coop::TestDir());     // WP-LAN-2: test outputs only (the archive: WorkDir)
     if (TestHarness::Enabled()) {
         // test mode: what "co dumpevery N" / "co rawdump IDS" would set, already for the session's tick 0 (the
         // laboratory sends its first "co" command only after the start of the mission)

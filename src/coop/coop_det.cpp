@@ -754,10 +754,7 @@ void OnDialogInPhase(bool entering, Ctx phase) {
 
 // ---- "co" verbs (the harness's thread) -------------------------------------------------------------------------------
 void HarnessDir(char* out, size_t size) {
-    char exe[MAX_PATH] = {};
-    GetModuleFileNameA(nullptr, exe, MAX_PATH);
-    if (char* slash = std::strrchr(exe, '\\')) slash[1] = 0;
-    std::snprintf(out, size, "%stools\\out\\harness\\", exe);
+    std::snprintf(out, size, "%s", Coop::TestDir());                // WP-LAN-2: test outputs (tools\ only in test mode)
 }
 
 bool ValidLabel(const char* s) {

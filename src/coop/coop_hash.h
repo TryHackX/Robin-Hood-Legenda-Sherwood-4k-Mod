@@ -110,6 +110,6 @@ namespace Coop::Hash {
 
     // The test session (co rec / co play) as this module runs it, for the barrier's file: false = none.
     bool Session(char* name, size_t nameSize, char* tag, size_t tagSize, uint32_t* sessionTick);
-    const char* OutDir();                // <game>\tools\out\harness\ (with the backslash)
+    const char* OutDir();                // test outputs: Coop::TestDir() (WP-LAN-2: tools\out\harness\ in test mode only)
 }
 #endif

@@ -110,7 +110,7 @@ namespace {
         c.backgroundRun = GetPrivateProfileIntA("Coop", "BackgroundRun", 1, ini) != 0;
         c.allowElevated = GetPrivateProfileIntA("Coop", "AllowElevated", 0, ini) != 0;
         c.markers = GetPrivateProfileIntA("Coop", "Markers", 1, ini) != 0;            // WP-50a: local display only
-        c.markerName = GetPrivateProfileIntA("Coop", "MarkerName", 1, ini) != 0;
+        c.markerName = GetPrivateProfileIntA("Coop", "MarkerName", 0, ini) != 0;   // WP-LAN-3: 1 = the names always; default 0
         c.tickMs = 0;
 
         // test mode (SHERWOODFIX_TEST=1): the laboratory switches an instance without editing its INI

@@ -25,14 +25,15 @@ Laptop (klient)
 Imię i znaczniki
   – na początku skrypt pyta o imię w grze (bez polskich liter, do 15 znaków); Enter = „Gracz 1” na PC,
     „Gracz 2” na laptopie. Imię widzi drugi gracz – nigdy nie jest brane z Windows;
-  – nad postacią trzymaną przez gracza wisi romb w jego kolorze (PC – bursztynowy, laptop – niebieski),
-    przy postaciach drugiego gracza z jego imieniem; Twoje mają mniejszy romb z białą obwódką;
-  – na pasku postaci na dole: ramka w kolorze trzymającego; panele drugiego gracza są przyciemnione
-    i podpisane jego imieniem – jasne zostają tylko Twoje. Klik w portret wolnej postaci ją zaznacza,
-    w portret postaci drugiego gracza – odmowa: panel mignie jego kolorem i napis „TRZYMA: imię”;
+  – nad postacią trzymaną przez gracza wisi sam romb w jego kolorze (PC – bursztynowy, laptop –
+    niebieski), bez imienia; Twoje postacie mają mniejszy romb z białą obwódką;
+  – na pasku postaci na dole: bez ramek – romb w kolorze trzymającego na portrecie; panele drugiego
+    gracza są przyciemnione (gra pokazuje je jako „zaznaczone”, choć nie możesz nimi kierować).
+    Klik w wolną postać ją zaznacza, w postać drugiego gracza – odmowa: przez 2 s nad jej rombem
+    (w świecie i na portrecie) stoi samo imię gracza, który ją trzyma, a romb na portrecie mruga;
   – w SherwoodFix.ini w sekcji [Coop] (tylko na tym komputerze): Markers=0 wyłącza znaczniki,
-    MarkerName=0 zostawia sam romb bez imienia. Można też uruchomić skrypt z -Znaczniki 0
-    albo -ImieZnacznika 0, a imię podać jako -Imie.
+    MarkerName=1 pokazuje imię drugiego gracza nad jego rombami cały czas (domyślnie 0). Można też
+    uruchomić skrypt z -Znaczniki 0 albo -ImieZnacznika 1, a imię podać jako -Imie.
 
 W grze
   – każdy zaznacza SWOICH bohaterów; bohatera trzymanego przez drugiego nie da się zaznaczyć,
@@ -49,12 +50,19 @@ W grze
     bohatera, gry w obozie Sherwood.
   – napis „CO-OP: SYNC NIEUDANY – powód” (na obu ekranach): synchronizacja się nie udała, PC gra sam.
     Na PC wczytaj zapis jeszcze raz (Esc → Wczytaj) – laptop spróbuje sam. Zróbcie zdjęcie napisu.
+  – napis „CO-OP: ROZJAZD STANU…” (poprawka 2026-12-01): gry na obu komputerach się rozjechały.
+    Każdy zapisuje wtedy dane do diagnozy, a po 2–3 s PC sam synchronizuje grę (krótka pauza,
+    „SYNCHRONIZACJA”), potem gracie dalej. Nic nie klikajcie. Dane trafią do plików WYNIK_LAN_….zip.
 
 Koniec
   Wyjdźcie z gry normalnie (Esc → Wyjdź). Okno skryptu samo przywróci pliki gry i zrobi plik
   WYNIK_LAN_HOST_….zip / WYNIK_LAN_KLIENT_….zip (logi bez nazwy użytkownika i ścieżek).
   Oba pliki skopiuj na PC do folderu gry, do release\coop\wyniki\.
-  Gdy okno skryptu zamknęło się za wcześnie: PRZYWROC.cmd przywróci wszystko.
+  Gdy okno skryptu zamknęło się za wcześnie: PRZYWROC.cmd przywróci wszystko. Kopia Twoich plików
+  leży w folderze gry (coop\kopia_…), nie w paczce – PRZYWROC.cmd z każdej (także nowszej) paczki
+  ją znajdzie, a następne uruchomienie paczki samo przywróci pliki. Jeśli w folderze gry został
+  winmm.dll w wersji co-op albo SherwoodFix.ini z sekcją [Coop], a kopii nie ma, skrypt odmówi
+  startu i powie, co zrobić (wgrać swój winmm.dll i SherwoodFix.ini z wydania moda).
 
 Twoje zapisy (DATA\Savegame) są tylko czytane – gra w co-op zapisuje do osobnego folderu
 Data\Savegame_coop, który po próbie trafia do _robocze\zapisy_coop_… w tej paczce.

@@ -234,6 +234,9 @@ public:
     uint32_t ReceivedFrames(int player) const noexcept;    // frames of that player here (implicit ones counted)
     uint32_t SilenceMs(int player) const noexcept;         // since its last frame (0 for self / non-member)
     bool     FirstDivergence(uint32_t& tick, uint8_t& player) const noexcept;
+    // WP-LAN-3: EVERY differing tick, in the order compared (the Divergence notice comes once per player and epoch) - the
+    // session tells a light tick from a core tick and heals a later divergence too. The last 64 kept; cleared by the epochs.
+    bool     PollMismatch(uint32_t& tick, uint8_t& player) noexcept;
     bool     LocalHash(uint32_t tick, uint64_t& hash) const noexcept;               // the last kHashRingLen ticks
     uint32_t ExportHashes(uint32_t fromTick, uint64_t* out, uint32_t max) const noexcept;   // consecutive, for HASH_RING
     // First tick in [firstTick, firstTick + count) whose hash differs from the local one (ticks known on

@@ -129,8 +129,12 @@ struct Lockstep::Impl {
     uint32_t divTick = 0;
     uint8_t  divPlayer = 0;
     uint8_t  divReported = 0;       // players with a Divergence notice in this epoch
+    static constexpr size_t kMisRing = 64;   // WP-LAN-3: every differing tick (PollMismatch), the newest kept
+    uint32_t misTick[kMisRing] = {};
+    uint8_t  misPlayer[kMisRing] = {};
+    size_t   misHead = 0, misCount = 0;
 
-    bool     failed = false;        // an allocation failed: the epoch cannot go on (session: resync)
+    bool     failed = false;       // an allocation failed: the epoch cannot go on (session: resync)
 
     LsStats  st;
 
@@ -178,6 +182,7 @@ struct Lockstep::Impl {
         waitSince = 0;
         stallLevel = 0;
         failed = false;
+        misHead = misCount = 0;
     }
 
     uint8_t MissingMask(bool countLocal) const
@@ -221,6 +226,10 @@ struct Lockstep::Impl {
         ++st.hashesCompared;
         if (localHash == remoteHash) return;
         ++st.hashMismatches;
+        if (misCount == kMisRing) { misHead = (misHead + 1) % kMisRing; --misCount; }
+        misTick[(misHead + misCount) % kMisRing] = tick;
+        misPlayer[(misHead + misCount) % kMisRing] = uint8_t(p);
+        ++misCount;
         if (!diverged || tick < divTick) { diverged = true; divTick = tick; divPlayer = uint8_t(p); }
         if (!(divReported & (1u << p))) {
             divReported = uint8_t(divReported | (1u << p));
@@ -876,6 +885,16 @@ bool Lockstep::FirstDivergence(uint32_t& tick, uint8_t& player) const noexcept
     if (!m_ || !m_->diverged) return false;
     tick = m_->divTick;
     player = m_->divPlayer;
+    return true;
+}
+
+bool Lockstep::PollMismatch(uint32_t& tick, uint8_t& player) noexcept
+{
+    if (!m_ || !m_->misCount) return false;
+    tick = m_->misTick[m_->misHead];
+    player = m_->misPlayer[m_->misHead];
+    m_->misHead = (m_->misHead + 1) % Impl::kMisRing;
+    --m_->misCount;
     return true;
 }
 

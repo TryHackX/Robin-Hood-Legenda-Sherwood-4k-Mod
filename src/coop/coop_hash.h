@@ -1,5 +1,6 @@
 #pragma once
 #include "coop.h"
+#include <cstdio>
 
 #if SHERWOODFIX_COOP
 // The light hash of every tick and the element dumps (docs\COOP_PLAN.md §4.3, §4.1 items 9 and 12; WP-10b; notes
@@ -101,6 +102,10 @@ namespace Coop::Hash {
     int  DiffParts(int a, int b, char* out, size_t size);
     bool DeepAvailable();                // the hook and the prologue check passed
     void CensusNext(const char* leaf);   // test: the next full hash writes every raw block into <OutDir()><leaf>
+    // WP-LAN-3 (the divergence capture, coop_session): the next full hash writes its census into this full path (the co-op
+    // work folder - every machine has it); and the parts slot 0 / 1 keeps (its level tick first) as lines into f.
+    void CensusNextPath(const char* path);
+    int  ExportParts(int slot, FILE* f);
 
     // WP-13 (WP-INT): every raw block the game's own archives move through 0x005F52B0 (not this module's hash), after
     // the original - a load fills the engine's fields from the file there, so coop_sync takes the session camera from

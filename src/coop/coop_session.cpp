@@ -6,6 +6,7 @@
 #include "coop_det.h"
 #include "coop_sync.h"
 #include "coop_lock.h"
+#include "coop_lan.h"
 #include "coop_lockstep.h"
 #include "coop_net.h"
 #include "coop_proto_lockstep.h"
@@ -472,6 +473,134 @@ struct Peer;
 const char* PeerStName(const Peer& p);
 uint8_t   g_lastD = 0;                  // D at the end of the last epoch: D0 of the next one (§3.5)
 
+// ---- WP-LAN-3: heal and capture a divergence (part of WP-42; docs\coop\WP-LAN-3.md §1) ---------------------------------
+// Every machine keeps the last kCapRing ticks: the commands as executed (player, S/E, code, length, bytes) and the hashes
+// (light, the lockstep's, the core where mixed in). At the first differing tick of an epoch (Lockstep::PollMismatch -
+// every one, the notice comes once) it writes <work>\coop_div_e<epoch>_t<first>_p<player>_ring.txt with the ring and the
+// parts of the last full hash (slot 0: per element / sub-serializer / field), and the full hash of epoch tick
+// censusTick (the same tick on every machine: ((first + 40) / N + 1) * N) writes its census of every raw block into
+// ..._census.txt. The host's SYNC waits for that tick + D + 2 (the client has run it then), then heals from its state.
+constexpr int      kCapRing = 256;
+constexpr int      kCapCmdBytes = 160;
+constexpr uint32_t kCapFilesMax = 6;          // captures per run of the game (a census is a few MB)
+constexpr uint32_t kCapNone = 0xFFFFFFFFu;
+struct CapTick {
+    uint16_t epoch;
+    uint32_t T, cmdT, level;
+    uint64_t light, h, core;
+    uint8_t  coreOk, items, cut, nb;
+    uint8_t  cmd[kCapCmdBytes];
+};
+CapTick   g_cap[kCapRing];
+struct CapState {
+    bool     seen;                          // the first differing tick of this epoch handled
+    bool     file;                          // ... and its ring file written
+    uint32_t first, censusTick;
+    uint32_t misLight, misCore;             // differing ticks of this epoch
+    char     stem[MAX_PATH];
+};
+CapState  g_capSt = {};
+uint32_t  g_capFiles = 0;
+struct DivPend { bool on; char why[96]; };
+DivPend   g_divPend = {};                   // host: the divergence's SYNC, due after the census tick
+uint32_t  g_coreSyncLevel = 0;              // host: the level whose core-only divergence had its one SYNC (0 = none)
+uint32_t  g_lastEpochLevel = 0;
+uint32_t  g_coreSyncs = 0, g_coreNoSync = 0;
+volatile LONG g_corruptCoreReq = 0;         // test: "co corrupt core"
+
+void CapCommands(uint32_t T, uint32_t level, const LsItem* items, size_t count) {
+    CapTick& c = g_cap[T % kCapRing];
+    c.cmdT = T;
+    c.level = level;
+    c.items = static_cast<uint8_t>(count > 255 ? 255 : count);
+    c.cut = 0;
+    size_t k = 0;
+    for (size_t i = 0; i < count; ++i) {
+        const LsItem& it = items[i];
+        if (k + 4u + it.len > sizeof(c.cmd)) { c.cut = 1; break; }
+        c.cmd[k++] = it.player;
+        c.cmd[k++] = it.kind == LsItemKind::Session ? 'S' : 'E';
+        c.cmd[k++] = it.code;
+        c.cmd[k++] = it.len;
+        if (it.len && it.data) std::memcpy(c.cmd + k, it.data, it.len);
+        k += it.len;
+    }
+    c.nb = static_cast<uint8_t>(k);
+}
+
+void CapHashes(uint32_t T, uint32_t level, uint64_t light, uint64_t h, uint64_t core, bool coreOk) {
+    CapTick& c = g_cap[T % kCapRing];
+    if (c.cmdT != T || c.epoch != g_epochNo) { c.items = 0; c.nb = 0; c.cut = 0; if (c.cmdT != T) c.cmdT = kCapNone; }
+    c.epoch = g_epochNo;
+    c.T = T;
+    c.level = level;
+    c.light = light;
+    c.h = h;
+    c.core = core;
+    c.coreOk = coreOk ? 1 : 0;
+}
+
+// the ring file of this machine (both roles); nowT = the epoch tick just completed
+void CapWrite(uint32_t first, uint32_t nowT) {
+    g_capSt.file = false;
+    g_capSt.censusTick = kCapNone;
+    if (g_capFiles >= kCapFilesMax || !Coop::WorkDir()[0]) {
+        Logger::Warn("Coop: session - divergence capture: none (%s).", g_capFiles >= kCapFilesMax ? "6 in this run already" : "no work folder");
+        return;
+    }
+    ++g_capFiles;
+    std::snprintf(g_capSt.stem, sizeof(g_capSt.stem), "%scoop_div_e%u_t%u_p%u", Coop::WorkDir(), g_epochNo, first, g_ls->LocalPlayer());
+    char path[MAX_PATH];
+    std::snprintf(path, sizeof(path), "%s_ring.txt", g_capSt.stem);
+    FILE* f = _fsopen(path, "w", _SH_DENYNO);
+    if (!f) { Logger::Warn("Coop: session - divergence capture: %s cannot be written.", path); return; }
+    const uint32_t N = g_epochDeep;
+    if (N > 0 && g_capFiles <= 3) g_capSt.censusTick = ((first + 40u) / N + 1u) * N;    // a census (~6 MB) for the first 3 only
+    const char* leaf = std::strrchr(g_capSt.stem, '\\');
+    leaf = leaf ? leaf + 1 : g_capSt.stem;
+    char players[16];
+    MaskText(g_ls->Members(), players, sizeof(players));
+    std::fprintf(f, "# SherwoodFix co-op divergence capture (WP-LAN-3): %s, player %u, epoch %u (players %s), D=%u, N=%u (the core of the "
+                    "full hash in the lockstep hash every N ticks), epoch tick 0 = level tick %u\n", RoleName(g_role), g_ls->LocalPlayer(),
+                 g_epochNo, players, g_ls->Delay(), N, g_base);
+    std::fprintf(f, "# first differing epoch tick %u (level %u, %s), seen after epoch tick %u; the census of epoch tick %s%u goes to %s_census.txt\n",
+                 first, g_base + first, (N > 1 && (first % N) == 0) ? "a core tick" : "a light tick", nowT, g_capSt.censusTick == kCapNone ? "- " : "",
+                 g_capSt.censusTick == kCapNone ? 0u : g_capSt.censusTick, leaf);
+    std::fprintf(f, "# T <epoch tick> lt=<level tick> light=<light hash> h=<lockstep hash> core=<core|-> n=<commands> : <player> <S|E> <code> <len> <bytes> | ...\n");
+    const uint32_t from = nowT + 1 > static_cast<uint32_t>(kCapRing) ? nowT + 1 - kCapRing : 0;
+    uint32_t lines = 0;
+    for (uint32_t T = from; T <= nowT; ++T) {
+        const CapTick& c = g_cap[T % kCapRing];
+        if (c.epoch != g_epochNo || c.T != T) continue;
+        char core[20];
+        if (c.coreOk) std::snprintf(core, sizeof(core), "%016llX", static_cast<unsigned long long>(c.core));
+        else std::snprintf(core, sizeof(core), "-");
+        std::fprintf(f, "T %u lt=%u light=%016llX h=%016llX core=%s n=%s%u%s :", T, c.level, static_cast<unsigned long long>(c.light),
+                     static_cast<unsigned long long>(c.h), core, c.cmdT == kCapNone ? "?" : "", c.items, c.cut ? " cut" : "");
+        for (size_t k = 0; k + 4 <= c.nb;) {
+            const uint8_t len = c.cmd[k + 3];
+            std::fprintf(f, " %u %c %u %u ", c.cmd[k], c.cmd[k + 1], c.cmd[k + 2], len);
+            for (uint8_t i = 0; i < len && k + 4 + i < c.nb; ++i) std::fprintf(f, "%02X", c.cmd[k + 4 + i]);
+            std::fputs(" |", f);
+            k += 4u + len;
+        }
+        std::fputs(T == first ? "  <<< FIRST DIFF\n" : "\n", f);
+        ++lines;
+    }
+    const int parts = Hash::ExportParts(0, f);
+    std::fclose(f);
+    g_capSt.file = true;
+    Logger::Warn("Coop: session - divergence capture: %s (%u ticks, %d parts of the last full hash); the census of epoch tick %u -> %s_census.txt.",
+                 path, lines, parts, g_capSt.censusTick == kCapNone ? 0u : g_capSt.censusTick, g_capSt.stem);
+}
+
+// host: the divergence's SYNC - due once the census tick has run here and at the client (else at once)
+void ScheduleDivResync(const char* why) {
+    if (g_role != NR_HOST || g_divPend.on || g_hs.resyncAsked) return;
+    g_divPend.on = true;
+    std::snprintf(g_divPend.why, sizeof(g_divPend.why), "%s", why);
+}
+
 // ---- the transport window and the frames ----------------------------------------------------------------------------
 void SetOurWindow() {
     const LsWindow w = g_ls->Window();
@@ -665,7 +794,8 @@ void Notice(bool peer, const LsNotice& n) {
         LsLine("E core-div tick=%u\n", n.tick);
         return;
     }
-    if (!peer && n.kind == LsNoticeKind::Divergence && g_role == NR_HOST && g_ls->InEpoch()) DivergenceResync("a divergence");
+    // WP-LAN-3: the SYNC waits for the capture's census tick (StageAfter: CapAfterTick)
+    if (!peer && n.kind == LsNoticeKind::Divergence && g_role == NR_HOST && g_ls->InEpoch()) ScheduleDivResync("a divergence");
 }
 
 // host: a divergence the light hash confirms - a SYNC (at most kMaxDivResyncs within kDivWindowMs)
@@ -676,6 +806,7 @@ void DivergenceResync(const char* why) {
         ++g_hs.divInWindow;
         ++g_hs.divResyncs;
         AskResync(SR_DIVERGENCE, why);
+        if (g_hs.resyncAsked) Lan::Notice("ROZJAZD STANU - SYNCHRONIZUJE GRE", 3500);    // WP-LAN-3: the client's line comes with SYNC_BEGIN
     } else {
         NoteLimited(g_st.anomalies, 5, "a divergence again - %d SYNCs for divergences within %.0f s already: no more (the session waits).",
                     kMaxDivResyncs, kDivWindowMs / 1000.0);
@@ -693,13 +824,60 @@ void CoreDivCheck(uint32_t T) {
     if (light) {
         Logger::Warn("Coop: session - the divergence at epoch tick %u (a core tick) is confirmed by %u differing light hashes after it - SYNC.",
                      g_coreDiv.tick, light);
-        DivergenceResync("a divergence (the light hash after a core tick)");
+        ScheduleDivResync("a divergence (the light hash after a core tick)");
+    } else if (g_coreSyncLevel != g_lastEpochLevel || !g_lastEpochLevel) {
+        // WP-LAN-3 (LAN test 3, HB: the core alone from epoch tick 2625 on, never healed): ONE SYNC per level for the core
+        // alone - a real difference the light hash does not see yet (the AI) is healed; bytes the full hash should not
+        // see (HE's garbage, docs\coop\WP-22.md §5) come back after it and get no second one (no loop)
+        ++g_coreOnly;
+        ++g_coreSyncs;
+        g_coreSyncLevel = g_lastEpochLevel ? g_lastEpochLevel : 1;
+        Logger::Warn("Coop: session - the divergence at epoch tick %u is in the CORE of the full hash only (the light hashes of epoch ticks %u..%u "
+                     "are equal) - ONE SYNC on this level (a second core-only one on it gets none; the capture's census shows the bytes).",
+                     g_coreDiv.tick, g_coreDiv.tick + 1, T);
+        LsLine("E core-only tick=%u sync=1\n", g_coreDiv.tick);
+        ScheduleDivResync("a divergence of the core alone (one SYNC per level)");
     } else {
         ++g_coreOnly;
+        ++g_coreNoSync;
         Logger::Warn("Coop: session - the divergence at epoch tick %u is in the CORE of the full hash only: the light hashes of epoch ticks %u..%u "
-                     "are equal - no SYNC (bytes the full hash should not see; the census finds them: co census NAME).", g_coreDiv.tick,
-                     g_coreDiv.tick + 1, T);
-        LsLine("E core-only tick=%u\n", g_coreDiv.tick);
+                     "are equal - no SYNC (this level had its core-only SYNC already: bytes the full hash should not see; the light hash "
+                     "still heals any later divergence).", g_coreDiv.tick, g_coreDiv.tick + 1, T);
+        LsLine("E core-only tick=%u sync=0\n", g_coreDiv.tick);
+    }
+}
+
+// WP-LAN-3, after every tick (both roles): every differing tick - the capture at the first; the host heals a light one
+// at any time of the epoch (the notice came once); the census armed for its tick; the SYNC when it is due
+void CapAfterTick(uint32_t T) {
+    uint32_t mt = 0;
+    uint8_t mp = 0;
+    while (g_ls->PollMismatch(mt, mp)) {
+        const bool coreTick = g_epochDeep > 1 && (mt % g_epochDeep) == 0;
+        if (coreTick) ++g_capSt.misCore;
+        else ++g_capSt.misLight;
+        if (!g_capSt.seen) {
+            g_capSt.seen = true;
+            uint32_t first = mt;
+            uint8_t fp = 0;
+            if (!g_ls->FirstDivergence(first, fp)) first = mt;
+            g_capSt.first = first;
+            CapWrite(first, T);
+            if (g_role == NR_CLIENT) Lan::Notice("ROZJAZD STANU - ZAPISUJE DANE DIAGNOSTYCZNE", 3000);
+        }
+        if (g_role == NR_HOST && !coreTick && g_ls->InEpoch()) ScheduleDivResync("a divergence (the light hash)");
+    }
+    if (g_capSt.file && g_capSt.censusTick != kCapNone && T + 1 == g_capSt.censusTick) {
+        char path[MAX_PATH];
+        std::snprintf(path, sizeof(path), "%s_census.txt", g_capSt.stem);
+        Hash::CensusNextPath(path);             // the full hash of the next tick (a core tick) writes it
+    }
+    if (g_role == NR_HOST && g_divPend.on && g_ls->InEpoch()) {
+        const uint32_t due = (g_capSt.file && g_capSt.censusTick != kCapNone) ? g_capSt.censusTick + g_ls->Delay() + 2u : 0u;
+        if (T >= due) {
+            g_divPend.on = false;
+            DivergenceResync(g_divPend.why);
+        }
     }
 }
 
@@ -865,7 +1043,11 @@ void EndEpochNow(const char* why) {
                  s.waitedTicks, s.maxWaitMs, s.catchUpTicks, s.framesClosed, s.framesReceived, s.hashesCompared, s.hashMismatches,
                  div ? " - there was a divergence" : "");
     LsLine("E epoch-end why=%s ticks=%u\n", why, s.ticks);
+    if (g_capSt.seen)
+        Logger::Info("Coop: session - epoch %u's differing ticks: %u light, %u core (first %u)%s.", g_epochNo, g_capSt.misLight, g_capSt.misCore,
+                     g_capSt.first, g_capSt.file ? " - captured" : "");
     g_coreDiv = CoreDiv{};
+    g_divPend = DivPend{};
     g_lastD = g_ls->Delay();
     g_ls->EndEpoch();
     SetOurWindow();
@@ -951,6 +1133,13 @@ bool BeginEpochNow(uint8_t* game, const EpochPlan* plan) {
     g_loadSerial = Sync::LastLoad(li) ? li.serial : 0;
     g_hs.usedSerial = g_loadSerial;             // WP-22: no second epoch from this load (with the network: a SYNC first)
     g_coreDiv = CoreDiv{};
+    g_capSt = CapState{};                       // WP-LAN-3: a new epoch's capture; another level = its core-only SYNC again
+    g_capSt.censusTick = kCapNone;
+    g_divPend = DivPend{};
+    if (g_loadSerial && li.level != g_lastEpochLevel) {
+        g_lastEpochLevel = li.level;
+        g_coreSyncLevel = 0;
+    }
     std::memset(g_local, 0, sizeof(g_local));
     std::memset(g_remoteSeq, 0, sizeof(g_remoteSeq));
     g_firstDone = false;
@@ -1849,6 +2038,7 @@ void ClientBegin(const uint8_t* m) {
     char lv[3] = { static_cast<char>(level & 0xFF), static_cast<char>((level >> 8) & 0xFF), 0 };
     Logger::Info("Coop: session - SYNC_BEGIN %u from the host (%s): level %s, %u bytes, CRC %08X, its profile +0x1C=%u +0x53=%u - the epoch ended, the file "
                  "comes.", id, SyncReasonText(reason), lv, size, g_cs.crc, g_cs.v1C, g_cs.v53);
+    if (reason == SR_DIVERGENCE) Lan::Notice("ROZJAZD STANU - GOSPODARZ SYNCHRONIZUJE GRE", 3500);   // WP-LAN-3: both screens
     LsLine("E sync-begin id=%u reason=%u level=%s size=%u\n", id, reason, lv, size);
 }
 
@@ -2537,6 +2727,13 @@ void StageAfter(Tick::Info& t) {
         if (d && d->ok) {
             core = d->core;
             coreOk = true;
+            if (g_corruptCoreReq && InterlockedExchange(&g_corruptCoreReq, 0)) {
+                // WP-LAN-3 (test, "co corrupt core"): a divergence of the core alone - only the value mixed in, not the game
+                Logger::Warn("Coop: session - TEST: co corrupt core - the core of epoch tick %u flipped (%016llX) in this machine's lockstep hash.", T,
+                             static_cast<unsigned long long>(core));
+                core ^= 0x00C0FFEE00C0FFEEull;
+                LsLine("E corrupt-core tick=%u\n", T);
+            }
             h = light ^ (core * 0x9E3779B97F4A7C15ull);     // the CORE, never the total (docs\coop\G0.md §6 item 1)
             ++g_st.deepMixed;
         } else {
@@ -2546,6 +2743,7 @@ void StageAfter(Tick::Info& t) {
     // WP-32 (§5.3): the lock table is shared state - with the network its digest (the owners after this tick, coop_lock's stage
     // 650) goes into the hash every tick; the recorded light hash (coop_hash's files) stays without it
     if (g_role != NR_OFF) h ^= Coop::Lock::TickDigest() * 0xC2B2AE3D27D4EB4Full;
+    CapHashes(T, level, light, h, core, coreOk);    // WP-LAN-3: the ring
     const LsResult r = g_ls->Complete(h);
     if (r != LsResult::Ok) NoteLimited(g_st.anomalies, 10, "Complete(epoch tick %u) -> %s.", T, Lockstep::ResultText(r));
     g_runPending = false;
@@ -2571,6 +2769,7 @@ void StageAfter(Tick::Info& t) {
         if ((g_lsLines % 25) == 0) std::fflush(g_lsFile);
     }
     PollNotices();
+    if (g_ls->InEpoch()) CapAfterTick(T);
 }
 
 // ---- the loop pass: catch-up without frames, the description ---------------------------------------------------------
@@ -2874,6 +3073,14 @@ bool NetVerbs(const char* verb, const char* args, char* out, size_t size) {
             std::snprintf(out, size, "ok the shared generator is flipped before the next tick of the epoch");
             return true;
         }
+        if (n >= 1 && !std::strcmp(kind, "core")) {
+            // WP-LAN-3: a divergence of the CORE alone (as in HE / HB): the next core this machine mixes into the lockstep hash is
+            // flipped - the game's state is not touched, the light hash stays equal
+            InterlockedExchange(&g_corruptCoreReq, 1);
+            std::snprintf(out, size, "ok the next core of the full hash mixed in here is flipped (N=%u, epoch tick now %u)", g_epochDeep,
+                          g_ls ? g_ls->NextTick() : 0u);
+            return true;
+        }
         if (n < 5 || std::strcmp(kind, "ev") || cat > 255 || code > 0xFFFF) {
             std::snprintf(out, size, "err usage: co corrupt raw | co corrupt seed | co corrupt ev CAT CODE PARAM ARG [FLAGS hex]");
             return true;
@@ -3075,6 +3282,7 @@ int TickItems(uint32_t levelTick, Cmd::Item* out, int max) {
     }
     size_t count = 0;
     const LsItem* items = g_ls->Items(count);
+    CapCommands(T, levelTick, items, count);        // WP-LAN-3: the ring (as executed, every machine the same)
     LocalFrame& lf = g_local[T % kLocalRing];
     const bool haveLocal = lf.used && lf.frame == T;
     const uint8_t me = g_ls->LocalPlayer();

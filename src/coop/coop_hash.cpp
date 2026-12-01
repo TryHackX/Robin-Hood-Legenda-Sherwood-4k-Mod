@@ -772,6 +772,7 @@ uint8_t  g_dataBefore[kDataEnd - kDataBegin];
 bool     g_gameSaved = false;
 struct Saved { uint8_t flag, loadFlag; uint32_t aiSeed, loadHead, loadSize, ctrGrid; } g_saved;
 uint32_t g_dataChanged[16];               // .data dwords the last hash changed (after the put-back), for the log
+uint32_t g_dataInput = 0, g_dataSeqStl = 0;   // WP-LAN-3: ... of them the input thread's queues / the sequences' STL nil node
 int      g_dataChangedN = 0;
 uint32_t g_sideOff[4];
 uint32_t g_deepCount = 0, g_deepFails = 0;
@@ -1283,12 +1284,23 @@ void RestoreAfter(uint8_t* E, uint8_t* game, uint32_t* seqAfter, uint32_t* sideB
             }
         }
         // Game.exe's .data: what else the call changed (the CRT's heap and FILE bookkeeping live there too)
+        // WP-LAN-3 (the LAN test's "differ after it" lines, docs\coop\WP-LAN-3.md §2): two kinds are not the hash's -
+        //  * 0x006C1220..0x006C127F and 0x006C1300..0x006C130F: SBInputThreadProc's event queues (0x005F0CB9: count
+        //    [0x6C1268]++, flag [0x6C1270], the lock 0x6C1230) - the INPUT THREAD writes them while the hash runs;
+        //  * 0x006C1030 / 0x006C1034: the MSVC STL tree's shared nil node of the sequence objects' map (_Nilrefs / _Nil:
+        //    0x005865A0 ++, 0x00586790 --, freed at 0) - the bookkeeping of the finished sequences 0x0058A430 deletes (the
+        //    one effect that stays, §4.3). Putting them back would leave a freed node in use - they are only counted.
         g_dataChangedN = 0;
+        g_dataInput = 0;
+        g_dataSeqStl = 0;
         const uint32_t* now = reinterpret_cast<const uint32_t*>(kDataBegin);
         const uint32_t* was = reinterpret_cast<const uint32_t*>(g_dataBefore);
         for (size_t i = 0; i < (kDataEnd - kDataBegin) / 4; ++i) {
             if (now[i] == was[i]) continue;
-            if (g_dataChangedN < 16) g_dataChanged[g_dataChangedN] = static_cast<uint32_t>(kDataBegin + i * 4);
+            const uint32_t a = static_cast<uint32_t>(kDataBegin + i * 4);
+            if ((a >= 0x006C1220 && a < 0x006C1280) || (a >= 0x006C1300 && a < 0x006C1310)) { ++g_dataInput; continue; }
+            if (a == 0x006C1030 || a == 0x006C1034) { ++g_dataSeqStl; continue; }
+            if (g_dataChangedN < 16) g_dataChanged[g_dataChangedN] = a;
             ++g_dataChangedN;
         }
     } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -1318,6 +1330,8 @@ uint64_t CameraPart() {
 
 FILE* g_censusFile = nullptr;   // the next Deep() writes every raw block here (co deephash census)
 char  g_censusNext[64] = {};    // CensusNext(): the next Deep() writes its census into this file of g_dir
+char  g_censusPath[MAX_PATH] = {};   // WP-LAN-3 CensusNextPath(): the same into a full path (the work folder)
+uint32_t g_partsTick[2] = {};   // WP-LAN-3: the level tick of the parts slot 0 / 1 holds
 
 bool DeepImpl(uint8_t* E, uint8_t* game, int slot, DeepInfo& o, const char* why) {
     std::memset(&o, 0, sizeof(o));
@@ -1326,11 +1340,13 @@ bool DeepImpl(uint8_t* E, uint8_t* game, int slot, DeepInfo& o, const char* why)
     // between the ticks (H0, the barrier, co deephash) or inside a player's command; the view before it back after it
     View::Scope worldView(E, View::kWorld);
     bool ownCensus = false;
-    if (g_censusNext[0] && !g_censusFile) {
+    if ((g_censusNext[0] || g_censusPath[0]) && !g_censusFile) {
         char path[MAX_PATH];
-        std::snprintf(path, sizeof(path), "%s%s", g_dir, g_censusNext);
+        if (g_censusPath[0]) std::snprintf(path, sizeof(path), "%s", g_censusPath);
+        else std::snprintf(path, sizeof(path), "%s%s", g_dir, g_censusNext);
         g_censusFile = _fsopen(path, "w", _SH_DENYNO);
         g_censusNext[0] = 0;
+        g_censusPath[0] = 0;
         ownCensus = g_censusFile != nullptr;
         if (g_censusFile) std::fprintf(g_censusFile, "# census (%s) level tick %u\n", why ? why : "-", Cmd::LevelTick());
     }
@@ -1373,7 +1389,7 @@ bool DeepImpl(uint8_t* E, uint8_t* game, int slot, DeepInfo& o, const char* why)
     g_run.slot = (slot == 0 || slot == 1) ? slot : -1;
     g_run.curEl = -1;
     g_run.census = g_censusFile;
-    if (g_run.slot >= 0) { g_nParts[g_run.slot] = 0; g_partsOver[g_run.slot] = false; }
+    if (g_run.slot >= 0) { g_nParts[g_run.slot] = 0; g_partsOver[g_run.slot] = false; g_partsTick[g_run.slot] = Cmd::LevelTick(); }
     g_running = true;
     uint8_t res = 0;
     const bool ran = GuardedSerialize(E, g_ar, &res);
@@ -1425,6 +1441,20 @@ bool DeepImpl(uint8_t* E, uint8_t* game, int slot, DeepInfo& o, const char* why)
     }
     static uint32_t s_lastData[16];
     static int s_lastDataN = -1, s_dataNotes = 0;
+    // WP-LAN-3: the sequences' STL nil node without a removed sequence would be the hash's own - then it is warned as before
+    if (g_dataSeqStl && o.seqBefore == o.seqAfter) {
+        for (uint32_t a : { 0x006C1030u, 0x006C1034u }) {
+            if (*reinterpret_cast<const uint32_t*>(a) != *reinterpret_cast<const uint32_t*>(g_dataBefore + (a - kDataBegin)) && g_dataChangedN < 16)
+                g_dataChanged[g_dataChangedN++] = a;
+        }
+    }
+    static bool s_kindsNoted = false;
+    if (!s_kindsNoted && (g_dataInput || g_dataSeqStl)) {
+        s_kindsNoted = true;
+        Logger::Info("Coop: hash - full hash (%s): .data dwords that change meanwhile are not the hash's - %u of the input thread's queues "
+                     "(0x6C1220..0x6C127F, 0x6C1300..0x6C130F), %u of the sequences' STL nil node (0x6C1030/34, sequences %u -> %u) - counted, not "
+                     "warned (docs\\coop\\WP-LAN-3.md).", why ? why : "-", g_dataInput, g_dataSeqStl, o.seqBefore, o.seqAfter);
+    }
     const int nd = g_dataChangedN < 16 ? g_dataChangedN : 16;
     if (g_dataChangedN && s_dataNotes < 12 &&
         (g_dataChangedN != s_lastDataN || std::memcmp(s_lastData, g_dataChanged, sizeof(uint32_t) * static_cast<size_t>(nd)) != 0)) {
@@ -1787,6 +1817,26 @@ void CensusNext(const char* leaf) {
         }
     }
     std::snprintf(g_censusNext, sizeof(g_censusNext), "%s", leaf ? leaf : "");
+}
+
+void CensusNextPath(const char* path) {
+    std::snprintf(g_censusPath, sizeof(g_censusPath), "%s", path ? path : "");
+}
+
+int ExportParts(int slot, FILE* f) {
+    if (!f || slot < 0 || slot > 1) return -1;
+    const int n = g_nParts[slot];
+    std::fprintf(f, "# parts of the full hash, slot %d: %d parts%s, taken at level tick %u (Cmd::LevelTick during the hash)\n", slot, n,
+                 g_partsOver[slot] ? " (OVERFLOW - the list is cut)" : "", g_partsTick[slot]);
+    std::fprintf(f, "# <index> <part: elN = element id, sprN = sprite id, a segment or @site> <bytes> <FNV of its hashed bytes> [C = contested, not in the core]\n");
+    for (int i = 0; i < n; ++i) {
+        const Part& x = g_parts[slot][i];
+        char name[24];
+        PartName(x.key, name, sizeof(name));
+        const bool contested = (x.key & 0xC0000000u) == 0x40000000u || x.key == kRetTitbits;
+        std::fprintf(f, "P %d %s %u %016llX%s\n", i, name, x.bytes, static_cast<unsigned long long>(x.h), contested ? " C" : "");
+    }
+    return n;
 }
 
 bool Session(char* name, size_t nameSize, char* tag, size_t tagSize, uint32_t* sessionTick) {

@@ -42,7 +42,7 @@ constexpr uint16_t kWhite = 0xFFFF, kVeil = 0x0841;
 
 bool     g_installed = false;
 bool     g_on = true;                   // [Coop] Markers (co marks on|off)
-bool     g_names = true;                // [Coop] MarkerName (co marks names on|off)
+bool     g_names = false;               // [Coop] MarkerName (co marks names on|off) - WP-LAN-3: default 0
 // the hint: written by the game thread (coop_lock), read by the presenter - the same thread
 uintptr_t g_hintHero = 0;
 int       g_hintHolder = -1;
@@ -203,13 +203,14 @@ void Draw(uint8_t* dst, long pitch, bool dst8888, int w, int h) {
             if (ox < -hw || ox > w + hw || oy - hh < 0 || oy + hh > bottom) continue;
             s.Diamond(ox, oy, hw, hh, kSlot[holder], own ? kWhite : Shade(kSlot[holder], 1, 4));
             ++drawnHeroes;
+            // WP-LAN-3 (the user's wish after LAN test 3): the name only for 2 s after a click on his hero (MarkerName=1: all
+            // the time) - the name alone, centred ABOVE the diamond
             const bool hinted = hint && g_hintHero == hero;
             if (hinted || (!own && g_names)) {
-                char name[20], line[32];
+                char name[20];
                 Session::PlayerName(holder, name, sizeof(name));
-                if (hinted) std::snprintf(line, sizeof(line), "TRZYMA: %s", name);
-                else std::snprintf(line, sizeof(line), "%s", name);
-                Plate(s, ox + hw + 3 * sc, oy, line, sc, kSlot[holder]);
+                const int bw = static_cast<int>(std::strlen(name)) * 6 * sc + 3 * sc;
+                Plate(s, ox - bw / 2, oy - hh - 9 * sc, name, sc, kSlot[holder]);
             }
         }
     }
@@ -243,28 +244,25 @@ void Draw(uint8_t* dst, long pitch, bool dst8888, int w, int h) {
             Read(hero + 0x0C, &id, 4);
             Append(text, sizeof(text), pos, "%u:%d[%d,%d,%d,%d] ", id, holder, l, t, r, b);
             const bool hinted = hint && g_hintHero == hero && g_hintHolder >= 0;
+            // WP-LAN-3: no frame, no name - a diamond on the portrait in the holder's colour. Another player's panel stays
+            // dimmed: the game shows the union of all selections as "selected" (WP-31b §9 item 1), so without the dimming
+            // his expanded panel would look like one this player can command
+            const int cx = (l + r) / 2, dy = t + 10 * sc, dhw = 6 * sc, dhh = 9 * sc;
             if (holder < 0 || holder > 3) {
                 if (!hinted) continue;
             } else {
                 const uint16_t c = kSlot[holder];
-                if (holder != local) {
-                    s.Veil(l, t, r, b);
-                    char name[20];
-                    Session::PlayerName(holder, name, sizeof(name));
-                    const int bw = static_cast<int>(std::strlen(name)) * 6 * sc + 3 * sc;
-                    Plate(s, (l + r) / 2 - bw / 2, t + 16 * sc, name, sc, c);
-                }
-                s.Frame(l, t, r, b, 2 * sc, c);
-                s.Diamond((l + r) / 2, t, 5 * sc, 8 * sc, c, holder == local ? kWhite : Shade(c, 1, 4));
+                if (holder != local) s.Veil(l, t, r, b);
+                if (!(hinted && !blinkOn)) s.Diamond(cx, dy, dhw, dhh, c, holder == local ? kWhite : Shade(c, 1, 4));
             }
             if (hinted) {
+                // the refused click: the holder's diamond blinks bigger, his name alone centred above it
                 const uint16_t c = kSlot[g_hintHolder];
-                if (blinkOn) s.Frame(l - 2 * sc, t - 2 * sc, r + 2 * sc, b + 2 * sc, 4 * sc, c);
-                char name[20], line[32];
+                if (blinkOn) s.Diamond(cx, dy, dhw + 2 * sc, dhh + 3 * sc, c, kWhite);
+                char name[20];
                 Session::PlayerName(g_hintHolder, name, sizeof(name));
-                std::snprintf(line, sizeof(line), "TRZYMA: %s", name);
-                const int bw = static_cast<int>(std::strlen(line)) * 6 * sc + 3 * sc;
-                Plate(s, (std::max)(0, (l + r) / 2 - bw / 2), t - 14 * sc, line, sc, c);
+                const int bw = static_cast<int>(std::strlen(name)) * 6 * sc + 3 * sc;
+                Plate(s, (std::max)(0, cx - bw / 2), dy - dhh - 12 * sc, name, sc, c);
             }
         }
     }
@@ -281,9 +279,10 @@ bool Install() {
     g_names = c.markerName;
     AddCommands("coop_marks", &Verbs);
     g_installed = true;
-    Logger::Info("Coop: marks - %s: diamonds above held heroes (slot colours amber / sky blue / pink / lime), %s; the holders' frames on the HUD "
-                 "strip, another player's panels dimmed; local drawing only ([Coop] Markers=%d, MarkerName=%d).", g_on ? "on" : "OFF",
-                 g_names ? "other players' names beside theirs" : "no names", g_on ? 1 : 0, g_names ? 1 : 0);
+    Logger::Info("Coop: marks - %s: diamonds above held heroes (slot colours amber / sky blue / pink / lime), %s; on the HUD strip a diamond on "
+                 "each held portrait (no frame), another player's panels dimmed; local drawing only ([Coop] Markers=%d, MarkerName=%d).",
+                 g_on ? "on" : "OFF", g_names ? "other players' names above theirs all the time" : "a name above only after a click on his hero",
+                 g_on ? 1 : 0, g_names ? 1 : 0);
     return true;
 }
 } // namespace Coop::Marks

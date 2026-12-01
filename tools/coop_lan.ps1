@@ -10,10 +10,16 @@
 #       only, "kopia" mode): both packages unpacked from the ZIP, run with -ProbaNaSucho (the mod's test mode: hidden,
 #       silent, 127.0.0.1 only), the silence checked, the files before / after compared, the results' ZIPs checked for
 #       names and paths. Report: tools\out\coop\wplan1\proba_<stamp>.txt
+#   powershell -ExecutionPolicy Bypass -File tools\coop_lan.ps1 -ProbaResztki   WP-LAN-3: build it, then the LEFTOVER cases on
+#       coopmirror\lanhost without starting the game: (R1) a co-op winmm.dll + [Coop] INI left in the game folder WITH the
+#       earlier run's backup in <game>\coop\kopia_<time> - PRZYWROC (-TylkoPrzywroc) of the NEW package puts the player's files
+#       back; (R2) the same WITHOUT a backup - URUCHOM_HOST refuses (exit 2), nothing backed up or changed; (R3) PRZYWROC then
+#       says what to do (exit 3). Report: tools\out\coop\wplan3\resztki_<stamp>.txt
 param(
     [string]$Dll = '',
     [string]$Version = '1',
     [switch]$Proba,
+    [switch]$ProbaResztki,
     [int]$ProbaTakty = 300
 )
 $ErrorActionPreference = 'Stop'
@@ -56,7 +62,7 @@ Copy-Item -LiteralPath $dllFull -Destination (Join-Path $stage 'pliki\winmm.dll'
 Copy-Item -LiteralPath (Join-Path $project 'release\SherwoodFix.ini') -Destination (Join-Path $stage 'pliki\SherwoodFix_lan.ini')
 $dllSha = Get-Sha $dllFull
 [ordered]@{
-    package = 'SherwoodCoopLAN'; version = $Version; built = (Get-Date -Format 'yyyy-MM-dd HH:mm'); wp = 'WP-LAN-1'
+    package = 'SherwoodCoopLAN'; version = $Version; built = (Get-Date -Format 'yyyy-MM-dd HH:mm'); wp = 'WP-LAN-3'
     dll_sha256 = $dllSha; dll_size = (Get-Item -LiteralPath $dllFull).Length
     copy_root = $copyRoot; copy_data_dirs = $dataDirs; copy_data_files = $dataFiles
 } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $stage 'pliki\lan.json') -Encoding UTF8
@@ -75,7 +81,92 @@ try {
 Remove-Item -LiteralPath (Assert-Under $stage $relDir) -Recurse -Force
 $zipItem = Get-Item -LiteralPath $out
 Write-Output ("package: {0} ({1:N0} B, {2} files, SHA-256 {3}); winmm.dll {4}" -f $out, $zipItem.Length, $count, (Get-Sha $out), $dllSha.Substring(0, 16))
-if (-not $Proba) { exit 0 }
+if (-not $Proba -and -not $ProbaResztki) { exit 0 }
+
+# ---------------------------------------------------------------- WP-LAN-3: the leftover cases (coopmirror\lanhost, no game started)
+if ($ProbaResztki) {
+    $mirrorRoot = Join-Path $project 'coopmirror'
+    $lh = Assert-Under (Join-Path $mirrorRoot 'lanhost') $mirrorRoot
+    $wout = Join-Path $project 'tools\out\coop\wplan3'
+    New-Item -ItemType Directory -Force $wout | Out-Null
+    $rep = New-Object System.Collections.Generic.List[string]
+    function Add-R([string]$s) { $line = "[{0}] {1}" -f (Get-Date -Format 'HH:mm:ss'), $s; $rep.Add($line); Write-Output $line }
+    if (-not (Test-Path -LiteralPath (Join-Path $lh 'Game.exe')) -or -not (Test-Path -LiteralPath (Join-Path $lh 'DATA\robinhood.bks'))) { throw "no game copy in $lh (run -Proba once first)" }
+    if (@(Get-Process -Name Game -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero }).Count) { throw "the player's Game.exe runs - nothing started" }
+    $pk = Assert-Under (Join-Path $lh 'SherwoodCoopLAN') $mirrorRoot
+    if (Test-Path -LiteralPath $pk) { Remove-Item -LiteralPath $pk -Recurse -Force }
+    [IO.Compression.ZipFile]::ExtractToDirectory($out, $lh)
+    $lanPs = Join-Path $pk 'pliki\lan.ps1'
+    $origDll = Join-Path $project 'winmm.dll'; $origIni = Join-Path $project 'SherwoodFix.ini'      # the player's (read only)
+    $shaDll = Get-Sha $origDll; $shaIni = Get-Sha $origIni
+    function Set-Leftover {
+        Copy-Item -LiteralPath $dllFull -Destination (Join-Path $lh 'winmm.dll') -Force
+        $t = @(Get-Content -LiteralPath $origIni) + @('', '[Coop]', 'Enabled=1', 'Role=host', 'AutoSession=1', 'Port=28100', 'SaveRoot=Data\Savegame_coop')
+        Set-Content -LiteralPath (Join-Path $lh 'SherwoodFix.ini') -Value $t -Encoding ascii
+        $c = Join-Path $lh 'coop'; if (Test-Path -LiteralPath $c) { Remove-Item -LiteralPath (Assert-Under $c $mirrorRoot) -Recurse -Force }
+    }
+    function Get-SavesDigestR([string]$game) {
+        $d = Join-Path $game 'DATA\Savegame'
+        if (-not (Test-Path -LiteralPath $d)) { return 'none' }
+        $rows = @(Get-ChildItem -LiteralPath $d -Recurse -File -Force | Sort-Object FullName | ForEach-Object { '{0} {1} {2}' -f (Get-Sha $_.FullName), $_.Length, $_.FullName.Substring($game.Length + 1) })
+        $sha = [Security.Cryptography.SHA256]::Create()
+        return "$($rows.Count) files $([BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes(($rows -join "`n")))).Replace('-', ''))"
+    }
+    function Invoke-Lan([string[]]$a, [string]$tag) {
+        $log = Join-Path $wout "resztki_${pstamp}_$tag.txt"
+        $all = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $lanPs) + $a
+        $q = (($all | ForEach-Object { if ($_ -match '[\s"]') { '"' + $_.Replace('"', '\"') + '"' } else { $_ } }) -join ' ')
+        $pr = Start-Process -FilePath powershell.exe -ArgumentList $q -RedirectStandardOutput $log -RedirectStandardError "$log.err" -WindowStyle Hidden -PassThru
+        $null = $pr.Handle
+        if (-not $pr.WaitForExit(120000)) { Stop-Process -Id $pr.Id -Force; $null = Add-R "  $tag script PID $($pr.Id) still ran after 120 s - ended" }
+        foreach ($l in @(Get-Content -LiteralPath $log)) { if ($l.Trim()) { $null = Add-R "  $tag| $l" } }
+        return [int]$pr.ExitCode
+    }
+    $pstamp = Get-Date -Format 'yyyyMMdd_HHmmss'
+    $games0 = @(Get-Process -Name Game -ErrorAction SilentlyContinue | ForEach-Object Id)
+    $fails = @()
+    # R1: the leftover WITH the earlier run's backup in <game>\coop\kopia_<time> (the old package is gone)
+    Set-Leftover
+    $bk = Join-Path $lh 'coop\kopia_20261201_2240'
+    New-Item -ItemType Directory -Force (Join-Path $bk 'kopia') | Out-Null
+    Copy-Item -LiteralPath $origDll -Destination (Join-Path $bk 'kopia\winmm.dll'); Copy-Item -LiteralPath $origIni -Destination (Join-Path $bk 'kopia\SherwoodFix.ini')
+    New-Item -ItemType Directory -Force (Join-Path $bk 'kopia_zapisow') | Out-Null
+    $items = @(@{ rel = 'winmm.dll'; existed = $true; sha = $shaDll; mtime = (Get-Item -LiteralPath $origDll).LastWriteTimeUtc.Ticks },
+               @{ rel = 'SherwoodFix.ini'; existed = $true; sha = $shaIni; mtime = (Get-Item -LiteralPath $origIni).LastWriteTimeUtc.Ticks })
+    [ordered]@{ game = $lh; root = $lh; mode = 'miejsce'; stamp = '20261201_2240'; started = '2026-12-01T22:40:00'; pid = 0; saveRoot = 'Data\Savegame_coop'; saveRootMade = $false
+                items = $items; madeDirs = @('coop'); madeFiles = @(); saves = (Get-SavesDigestR $lh); bak = $bk } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $bk 'stan.json') -Encoding UTF8
+    Add-R "R1: leftover (co-op winmm.dll $((Get-Sha (Join-Path $lh 'winmm.dll')).Substring(0, 16)), [Coop] in the INI) + the backup coop\kopia_20261201_2240 - PRZYWROC of a new package"
+    $x = Invoke-Lan @('-TylkoPrzywroc', '-Gra', $lh, '-ProbaNaSucho') 'R1'
+    $ok1 = $x -eq 0 -and (Get-Sha (Join-Path $lh 'winmm.dll')) -eq $shaDll -and (Get-Sha (Join-Path $lh 'SherwoodFix.ini')) -eq $shaIni -and -not (Test-Path -LiteralPath (Join-Path $lh 'coop'))
+    Add-R ("R1 {0}: exit {1}; winmm.dll = the player's: {2}; INI = the player's: {3}; coop\ (with the backup) removed: {4}" -f $(if ($ok1) { 'PASS' } else { 'FAIL' }), $x,
+           ((Get-Sha (Join-Path $lh 'winmm.dll')) -eq $shaDll), ((Get-Sha (Join-Path $lh 'SherwoodFix.ini')) -eq $shaIni), (-not (Test-Path -LiteralPath (Join-Path $lh 'coop'))))
+    if (-not $ok1) { $fails += 'R1' }
+    # R2: the leftover WITHOUT a backup - the host's start refuses, nothing is backed up or changed, no game starts
+    Set-Leftover
+    $d0 = "$(Get-Sha (Join-Path $lh 'winmm.dll')) $(Get-Sha (Join-Path $lh 'SherwoodFix.ini'))"
+    Add-R 'R2: leftover without any backup - URUCHOM_HOST (-Rola host)'
+    $x = Invoke-Lan @('-Rola', 'host', '-Gra', $lh, '-ProbaNaSucho', '-Haslo', 'resztki-1234', '-Imie', 'PC') 'R2'
+    $d1 = "$(Get-Sha (Join-Path $lh 'winmm.dll')) $(Get-Sha (Join-Path $lh 'SherwoodFix.ini'))"
+    $newGames = @(Get-Process -Name Game -ErrorAction SilentlyContinue | Where-Object { $games0 -notcontains $_.Id })
+    $ok2 = $x -eq 2 -and $d0 -eq $d1 -and -not (Test-Path -LiteralPath (Join-Path $lh 'coop')) -and $newGames.Count -eq 0
+    Add-R ("R2 {0}: exit {1} (2 = refused); the files unchanged: {2}; no backup made: {3}; no game started: {4}" -f $(if ($ok2) { 'PASS' } else { 'FAIL' }), $x, ($d0 -eq $d1),
+           (-not (Test-Path -LiteralPath (Join-Path $lh 'coop'))), ($newGames.Count -eq 0))
+    if (-not $ok2) { $fails += 'R2' }
+    # R3: PRZYWROC with the leftover and no backup - says what to do (exit 3), changes nothing
+    $x = Invoke-Lan @('-TylkoPrzywroc', '-Gra', $lh, '-ProbaNaSucho') 'R3'
+    $d2 = "$(Get-Sha (Join-Path $lh 'winmm.dll')) $(Get-Sha (Join-Path $lh 'SherwoodFix.ini'))"
+    $ok3 = $x -eq 3 -and $d2 -eq $d0
+    Add-R ("R3 {0}: exit {1} (3 = told what to do); the files unchanged: {2}" -f $(if ($ok3) { 'PASS' } else { 'FAIL' }), $x, ($d2 -eq $d0))
+    if (-not $ok3) { $fails += 'R3' }
+    # the host's copy back to the player's files for the next dry run (-Proba copies them again anyway)
+    Copy-Item -LiteralPath $origDll -Destination (Join-Path $lh 'winmm.dll') -Force; Copy-Item -LiteralPath $origIni -Destination (Join-Path $lh 'SherwoodFix.ini') -Force
+    Add-R ("LEFTOVER DRY RUN: {0}" -f $(if ($fails.Count) { 'FAIL (' + ($fails -join ', ') + ')' } else { 'PASS' }))
+    $file = Join-Path $wout "resztki_$pstamp.txt"
+    Set-Content -LiteralPath $file -Value $rep -Encoding UTF8
+    Write-Output "  ($file)"
+    if ($fails.Count) { exit 1 }
+    exit 0
+}
 
 # ---------------------------------------------------------------- the dry run (coopmirror\ only)
 $mirrorRoot = Join-Path $project 'coopmirror'
@@ -84,7 +175,7 @@ $cliDir  = Join-Path $mirrorRoot 'lanclient'
 $srcGame = Join-Path $mirrorRoot 'A'           # the game files of the host's clean copy
 $cliGame = Join-Path $mirrorRoot 'B'           # the client's game folder (only read: "kopia" mode)
 $fx      = Join-Path $mirrorRoot 'fixtures\F2'
-$wout    = Join-Path $project 'tools\out\coop\wplan2'      # WP-LAN-2 (WP-LAN-1: wplan1)
+$wout    = Join-Path $project 'tools\out\coop\wplan3'      # WP-LAN-3 (WP-LAN-2: wplan2, WP-LAN-1: wplan1)
 $pstamp  = Get-Date -Format 'yyyyMMdd_HHmmss'
 $rep     = New-Object System.Collections.Generic.List[string]
 function Add-Rep([string]$s) { $line = "[{0}] {1}" -f (Get-Date -Format 'HH:mm:ss'), $s; $rep.Add($line); Write-Output $line }
@@ -146,6 +237,7 @@ $null = $pc.Handle
 Add-Rep "scripts started: host PID $($ph.Id), client PID $($pc.Id)"
 # the silence of both games while the epoch runs (never muted - only listened to)
 $audio = @{}
+$script:bakOk = $false
 $sw = [Diagnostics.Stopwatch]::StartNew()
 while ((-not $ph.HasExited -or -not $pc.HasExited) -and $sw.Elapsed.TotalMinutes -lt 15) {
     foreach ($x in @(@('host', $hostDir), @('client', $cliDir))) {
@@ -158,6 +250,13 @@ while ((-not $ph.HasExited -or -not $pc.HasExited) -and $sw.Elapsed.TotalMinutes
             $audio[$x[0]] = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $project 'tools\audio_check.ps1') -ProcessId $gp -Seconds 2 | Out-String).Trim()
             Add-Rep "$($x[0]) audio (PID $gp): $($audio[$x[0]])"
             if ($g.MainWindowHandle -ne [IntPtr]::Zero) { Add-Rep "$($x[0]) PID $gp HAS A VISIBLE WINDOW" }
+            if ($x[0] -eq 'host') {
+                # WP-LAN-3: while the game runs, the backup and its journal are in <game>\coop\kopia_<time>, not in the package
+                $jIn = @(Get-ChildItem -LiteralPath (Join-Path $hostDir 'coop') -Directory -Filter 'kopia_*' -ErrorAction SilentlyContinue | Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'stan.json') })
+                $jOld = Test-Path -LiteralPath (Join-Path $hostDir 'SherwoodCoopLAN\_robocze\stan.json')
+                $script:bakOk = ($jIn.Count -eq 1 -and -not $jOld -and (Test-Path -LiteralPath (Join-Path $jIn[0].FullName 'kopia\winmm.dll')))
+                Add-Rep ("host backup during the run: {0} journal(s) in <game>\coop\kopia_* (with kopia\winmm.dll), the package's _robocze\stan.json: {1} -> {2}" -f $jIn.Count, $jOld, $(if ($script:bakOk) { 'PASS' } else { 'FAIL' }))
+            }
         }
     }
     if ($sw.Elapsed.TotalSeconds % 30 -lt 2) { foreach ($v in @(Get-Visible)) { Add-Rep "visible Game.exe PID $($v.Id) - $($v.Path)" } }
@@ -198,7 +297,7 @@ foreach ($d in @($hostDir, $cliDir)) {
 }
 Add-Rep ("results without names, paths and the password: {0}" -f $(if ($bad.Count) { 'NO - ' + ($bad -join '; ') } else { 'yes' }))
 $silent = ($audio.Count -eq 2 -and @($audio.Values | Where-Object { $_ -notmatch 'no audio session' }).Count -eq 0)
-$ok = ($ph.ExitCode -eq 0 -and $pc.ExitCode -eq 0 -and $dH.Count -eq 0 -and $dC.Count -eq 0 -and ($dirsH -join ',') -eq ($dirsH2 -join ',') -and -not (Test-Path -LiteralPath $cliCopy) -and $bad.Count -eq 0 -and $silent)
+$ok = ($script:bakOk -and $ph.ExitCode -eq 0 -and $pc.ExitCode -eq 0 -and $dH.Count -eq 0 -and $dC.Count -eq 0 -and ($dirsH -join ',') -eq ($dirsH2 -join ',') -and -not (Test-Path -LiteralPath $cliCopy) -and $bad.Count -eq 0 -and $silent)
 Add-Rep ("DRY RUN: {0}" -f $(if ($ok) { 'PASS' } else { "FAIL (silent=$silent)" }))
 $file = Join-Path $wout "proba_$pstamp.txt"
 Set-Content -LiteralPath $file -Value $rep -Encoding UTF8

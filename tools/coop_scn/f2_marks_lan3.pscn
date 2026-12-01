@@ -1,0 +1,25 @@
+# f2_marks_lan3.pscn - WP-LAN-3 (docs\coop\WP-LAN-3.md section 4): the markers restyled at 2560x1440 with UIScale 2 (the
+# mirrors' INI tools\out\coop\wp50a\hd_A.ini / hd_B.ini, -Deploy -Ini): by default the diamonds only, no names; the HUD
+# strip without frames (a diamond on each held portrait, the other player's panels dimmed); the name - alone, centred
+# above the diamond - after a refused click on the other player's hero; "co marks names on" = [Coop] MarkerName=1.
+#   tools\coop_lab.ps1 -Pair -Names A,B -Fixture F2 -LoadSlot Continue -HostRec -Session l3 -PairScenario f2_marks_lan3 -Ticks 420
+30   host   co hero 1
+30   client co hero 3
+50   host   co hero 2 add
+150  host   co cam 342 2880
+150  client co cam 342 2880
+200  host   co marks
+200  client co marks
+210  host   shotout wplan3_host_default
+210  client shotout wplan3_client_default
+# the client's key on the host's hero: refused in his command -> the hint (the name above the diamond, the portrait's diamond blinks)
+260  client co hero 1
+272  client shotout wplan3_client_hint
+272  client co marks
+# MarkerName=1: the other player's name above his diamonds all the time
+320  host   co marks names on
+320  client co marks names on
+332  host   shotout wplan3_host_names
+332  client shotout wplan3_client_names
+360  host   co locks
+360  client co locks

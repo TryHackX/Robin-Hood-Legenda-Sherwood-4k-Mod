@@ -3,8 +3,9 @@
 # recovery. ASCII only: Windows PowerShell 5.1 reads a file without a BOM in the system code page.
 #
 # What it does (tools\coop_kit\test_coop.ps1's machinery): finds the GOG game and checks Game.exe as winmm.dll does; backs
-# up winmm.dll, SherwoodFix.ini / .log, dxcfg.ini, Campaign.bck and DATA\Configuration\* (journal _robocze\stan.json - a
-# closed window is put right at the next start or by PRZYWROC.cmd); puts the co-op winmm.dll and an INI with [Coop] in
+# up winmm.dll, SherwoodFix.ini / .log, dxcfg.ini, Campaign.bck and DATA\Configuration\* (WP-LAN-3: backup and journal in
+# <game>\coop\kopia_<time>\, outside the package - a closed window is put right at the next start of ANY package or by
+# PRZYWROC.cmd; a co-op winmm.dll or [Coop] in the INI is never backed up as the player's); puts the co-op winmm.dll and an INI with [Coop] in
 # place (the game folder's own INI kept - its graphics, HD - with the [Coop] section added); starts the game VISIBLY, in
 # the normal mode of the mod, without administrator rights; waits until the game ends; collects the run's log into
 # WYNIK_LAN_<rola>_<czas>.zip (without user names and paths); puts every file back and checks it by its hash.
@@ -39,7 +40,10 @@ $ErrorActionPreference = 'Stop'
 $pliki   = $PSScriptRoot                                  # <package>\pliki
 $pkgDir  = Split-Path -Parent $pliki                      # <package>
 $work    = Join-Path $pkgDir '_robocze'
-$journal = Join-Path $work 'stan.json'
+# WP-LAN-3: the backups and the journal live OUTSIDE the package - in place: <game>\coop\kopia_<time>\ (stan.json, kopia\,
+# kopia_zapisow\); "kopia" mode (the game folder only read): _robocze\kopia_<time>\. Replacing or deleting the package loses
+# neither; every journal found (also the old _robocze\stan.json) is put right before anything else.
+$script:journal = ''
 $info    = Get-Content -LiteralPath (Join-Path $pliki 'lan.json') -Raw | ConvertFrom-Json
 $interactive = [Environment]::UserInteractive -and -not [Console]::IsInputRedirected -and -not $ProbaNaSucho
 $report  = New-Object System.Collections.Generic.List[string]
@@ -150,7 +154,41 @@ function Get-SavesDigest([string]$game) {
     $h = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes(($rows -join "`n")))).Replace('-', '')
     return "$($rows.Count) files $h"
 }
-function Save-Journal($j) { $j | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $journal -Encoding UTF8 }
+function Save-Journal($j) { $j | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $script:journal -Encoding UTF8 }
+# WP-LAN-3: every journal of an unfinished run - the old place in this package, then <game>\coop\kopia_*\ and _robocze\kopia_*\
+function Get-Journals([string]$game) {
+    $list = @()
+    $legacy = Join-Path $work 'stan.json'
+    if (Test-Path -LiteralPath $legacy) { $list += $legacy }
+    $bases = @($work)
+    if ($game) { $bases = @((Join-Path $game 'coop')) + $bases }
+    foreach ($base in $bases) {
+        if (-not (Test-Path -LiteralPath $base)) { continue }
+        foreach ($d in @(Get-ChildItem -LiteralPath $base -Directory -Filter 'kopia_*' -ErrorAction SilentlyContinue | Sort-Object Name -Descending)) {
+            $f = Join-Path $d.FullName 'stan.json'
+            if (Test-Path -LiteralPath $f) { $list += $f }
+        }
+    }
+    return $list
+}
+# WP-LAN-3: a co-op build of winmm.dll - its own texts (the 1.x releases of the mod have no co-op code at all)
+function Test-CoopDll([string]$f) {
+    if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { return $false }
+    try {
+        $t = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes($f))
+        return ($t.Contains('Coop: session - ') -or $t.Contains('SherwoodCoopBuild'))
+    } catch { return $false }
+}
+function Test-CoopIni([string]$f) {
+    if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { return $false }
+    return [bool](@(Get-Content -LiteralPath $f -ErrorAction SilentlyContinue | Where-Object { $_ -match '^\s*\[Coop\]\s*$' }).Count)
+}
+function Get-Leftover([string]$game) {
+    $left = @()
+    if (Test-CoopDll (Join-Path $game 'winmm.dll')) { $left += 'winmm.dll to wersja co-op' }
+    if (Test-CoopIni (Join-Path $game 'SherwoodFix.ini')) { $left += 'SherwoodFix.ini ma sekcje [Coop]' }
+    return $left
+}
 function Copy-Tree([string]$from, [string]$to) {
     New-Item -ItemType Directory -Force $to | Out-Null
     foreach ($f in @(Get-ChildItem -LiteralPath $from -Recurse -File -Force)) {
@@ -162,8 +200,10 @@ function Copy-Tree([string]$from, [string]$to) {
 
 # Everything back as it was - from the journal; safe to call twice. Returns the list of problems ('' = none).
 function Restore-All {
-    if (-not (Test-Path -LiteralPath $journal)) { return @() }
-    $j = Get-Content -LiteralPath $journal -Raw | ConvertFrom-Json
+    if (-not $script:journal -or -not (Test-Path -LiteralPath $script:journal)) { return @() }
+    $j = Get-Content -LiteralPath $script:journal -Raw | ConvertFrom-Json
+    # WP-LAN-3: the backup folder of this journal (an old journal: the package's _robocze)
+    $bakDir = if ($j.PSObject.Properties['bak'] -and $j.bak) { [string]$j.bak } else { $work }
     $problems = @()
     # 1. the game this package started (by its process id, only when it is the Game.exe of this package's run)
     if ($j.pid) {
@@ -188,7 +228,7 @@ function Restore-All {
                     $now = if (Test-Path -LiteralPath $target) { Get-Sha $target } else { '' }
                     $mtimeNow = if (Test-Path -LiteralPath $target) { (Get-Item -LiteralPath $target -Force).LastWriteTimeUtc.Ticks } else { 0 }
                     if ($now -ne $it.sha -or $mtimeNow -ne [int64]$it.mtime) {
-                        Copy-Item -LiteralPath (Join-Path $work "kopia\$($it.rel)") -Destination $target -Force     # (the copy keeps the time)
+                        Copy-Item -LiteralPath (Join-Path $bakDir "kopia\$($it.rel)") -Destination $target -Force     # (the copy keeps the time)
                     }
                     if ((Get-Sha $target) -ne $it.sha) { $problems += "$($it.rel): po przywroceniu inna zawartosc" }
                 } elseif (Test-Path -LiteralPath $target) {
@@ -209,6 +249,7 @@ function Restore-All {
             }
         }
         foreach ($d in @($j.madeDirs)) {
+            if ($d -eq 'coop') { continue }     # WP-LAN-3: it holds the backup - removed at the very end, after a clean restore
             $full = Join-Path $game $d
             try { if (Test-Path -LiteralPath $full) { Remove-Item -LiteralPath $full -Recurse -Force } } catch { $problems += "${d}: $($_.Exception.Message)" }
         }
@@ -221,7 +262,7 @@ function Restore-All {
     $digest = Get-SavesDigest $game
     if ($digest -ne $j.saves) {
         $problems += "DATA\Savegame zmienil sie w trakcie proby ($($j.saves) -> $digest) - przywracam z kopii"
-        $copy = Join-Path $work 'kopia_zapisow'
+        $copy = Join-Path $bakDir 'kopia_zapisow'
         $sg = Join-Path $game 'DATA\Savegame'
         foreach ($f in @(Get-ChildItem -LiteralPath $sg -Recurse -File -Force)) {
             $rel = $f.FullName.Substring($sg.Length + 1)
@@ -255,8 +296,14 @@ function Restore-All {
     $lines += "przywracanie: $(if ($problems.Count) { 'PROBLEMY: ' + ($problems -join '; ') } else { 'bez problemow' })"
     $script:restoreLines = $lines
     if ($problems.Count -eq 0) {
-        Remove-Item -LiteralPath $journal -Force
-        foreach ($d in @('kopia', 'kopia_zapisow')) { $full = Join-Path $work $d; if (Test-Path -LiteralPath $full) { Remove-Item -LiteralPath $full -Recurse -Force } }
+        Remove-Item -LiteralPath $script:journal -Force
+        foreach ($d in @('kopia', 'kopia_zapisow')) { $full = Join-Path $bakDir $d; if (Test-Path -LiteralPath $full) { Remove-Item -LiteralPath $full -Recurse -Force } }
+        if ($bakDir -ne $work -and (Test-Path -LiteralPath $bakDir)) { Remove-Item -LiteralPath $bakDir -Recurse -Force }
+        # the co-op work folder this run made (its files are in the result already): now, with the backup done
+        if ($j.mode -eq 'miejsce' -and @($j.madeDirs) -contains 'coop') {
+            $full = Join-Path $game 'coop'
+            try { if (Test-Path -LiteralPath $full) { Remove-Item -LiteralPath $full -Recurse -Force } } catch { Say "coop: $($_.Exception.Message)" 'Yellow' }
+        }
     } else {
         Save-Journal $j
     }
@@ -521,21 +568,37 @@ if (-not (Test-Path -LiteralPath (Join-Path $pliki 'winmm.dll'))) {
     exit 2
 }
 New-Item -ItemType Directory -Force $work | Out-Null
-if (Test-Path -LiteralPath $journal) {
-    Say 'Poprzednia proba nie zakonczyla sie - przywracam pliki z kopii.' 'Yellow'
+# WP-LAN-3: the game folder first - the backups of an unfinished run are there (coop\kopia_<time>), not in the package
+$game = Find-Game
+$gameOk = [bool]($game -and (Test-GameDir $game))
+if ($gameOk) { $game = $game.TrimEnd('\') }
+$restored = 0
+foreach ($jf in @(Get-Journals $(if ($gameOk) { $game } else { '' }))) {
+    $script:journal = $jf
+    $where = if ($jf.StartsWith($work, [StringComparison]::OrdinalIgnoreCase)) { 'kopia w tej paczce' } else { 'kopia w folderze gry: coop\' + (Split-Path -Leaf (Split-Path -Parent $jf)) }
+    Say "Poprzednia proba nie zakonczyla sie - przywracam pliki z kopii ($where)." 'Yellow'
     $pr = @(Restore-All)
-    if ($pr.Count) { Say "Przywracanie: $($pr -join '; ')" 'Red'; Say 'Nie wszystko udalo sie przywrocic - kopie zostaja w folderze _robocze.' 'Red'; if ($interactive) { Read-Host 'Nacisnij Enter, aby zamknac' | Out-Null }; exit 3 }
+    if ($pr.Count) { Say "Przywracanie: $($pr -join '; ')" 'Red'; Say 'Nie wszystko udalo sie przywrocic - kopie zostaja (folder gry: coop\kopia_...). Uruchom PRZYWROC.cmd jeszcze raz.' 'Red'; if ($interactive) { Read-Host 'Nacisnij Enter, aby zamknac' | Out-Null }; exit 3 }
     Say 'Przywrocone.' 'Green'
+    $restored++
 }
-if ($TylkoPrzywroc) { Say 'Nic wiecej do zrobienia.'; exit 0 }
+$script:journal = ''
+if ($TylkoPrzywroc) {
+    $left = if ($gameOk) { @(Get-Leftover $game) } else { @() }
+    if ($left.Count) {
+        Say ("W folderze gry nadal jest stan po probie co-op ({0}), a kopii sprzed niej nie znalazlem. Wgraj z powrotem swoj winmm.dll i SherwoodFix.ini (z wydania moda, np. 1.3.8)." -f ($left -join ', ')) 'Red'
+        exit 3
+    }
+    if (-not $restored) { Say 'Nie bylo nic do przywrocenia - pliki gry sa w porzadku.' 'Green' }
+    Say 'Nic wiecej do zrobienia.'
+    exit 0
+}
 if (Test-Elevated) {
     Say 'To okno dziala z uprawnieniami administratora - gra w co-op nie moze tak dzialac (bezpieczenstwo sieci). Uruchom plik .cmd zwyklym podwojnym kliknieciem, bez "Uruchom jako administrator".' 'Red'
     if ($interactive) { Read-Host 'Nacisnij Enter, aby zamknac' | Out-Null }
     exit 2
 }
-$game = Find-Game
-if (-not (Test-GameDir $game)) { Say 'Nie znalazlem folderu gry (Game.exe + DATA\robinhood.bks).' 'Red'; if ($interactive) { Read-Host 'Nacisnij Enter, aby zamknac' | Out-Null }; exit 2 }
-$game = $game.TrimEnd('\')
+if (-not $gameOk) { Say 'Nie znalazlem folderu gry (Game.exe + DATA\robinhood.bks).' 'Red'; if ($interactive) { Read-Host 'Nacisnij Enter, aby zamknac' | Out-Null }; exit 2 }
 $exe = Join-Path $game 'Game.exe'
 $exeCheck = Test-GameExe $exe
 $exeCheck['sha'] = Get-Sha $exe
@@ -548,6 +611,18 @@ $mode = $Tryb
 if ($mode -eq 'auto') { $mode = if ($writable) { 'miejsce' } else { 'kopia' } }
 Say ("Tryb: {0} (folder gry {1})" -f $mode, $(if ($writable) { 'zapisywalny' } else { 'tylko do odczytu - gra uruchomi sie z kopii' }))
 if ($mode -eq 'kopia' -and $Rola -eq 'host') { Say 'Uwaga: w trybie kopii nie ma grafiki HD (folder hd\ nie jest kopiowany).' 'Yellow' }
+# WP-LAN-3: a co-op winmm.dll or an INI with [Coop] in the game folder is what an earlier run left (its backup was not found
+# above) - never taken for the player's own files
+$left = @(Get-Leftover $game)
+if ($left.Count) {
+    if ($mode -eq 'miejsce') {
+        Say ("W folderze gry zostal stan po wczesniejszej probie co-op ({0}) - to nie sa Twoje pliki, wiec nie zrobie z nich kopii i nic nie uruchomie." -f ($left -join ', ')) 'Red'
+        Say 'Uruchom PRZYWROC.cmd z paczki, ktora robila tamta probe (jesli jeszcze ja masz), albo wgraj z powrotem swoj winmm.dll i SherwoodFix.ini z wydania moda (np. 1.3.8). Potem uruchom ten plik jeszcze raz.' 'Red'
+        if ($interactive) { Read-Host 'Nacisnij Enter, aby zamknac' | Out-Null }
+        exit 2
+    }
+    Say ("Uwaga: w folderze gry jest stan po probie co-op ({0}); ta proba go nie rusza (tryb kopii, folder gry tylko czytany)." -f ($left -join ', ')) 'Yellow'
+}
 
 # ---- the session's data
 $password = $Haslo
@@ -604,8 +679,8 @@ if ($interactive -and -not $Imie) {
     if ($typed) { $name = Get-CleanName $typed }
 }
 $markers = if ($Znaczniki) { $Znaczniki } elseif ((Get-CoopValue $ownIni 'Markers') -eq '0') { '0' } else { '1' }
-$markerName = if ($ImieZnacznika) { $ImieZnacznika } elseif ((Get-CoopValue $ownIni 'MarkerName') -eq '0') { '0' } else { '1' }
-Say ("Imie w grze: {0}; znaczniki: {1}; imie przy rombie: {2}." -f $(if ($name) { $name } else { 'domyslne (Gracz 1 / Gracz 2)' }),
+$markerName = if ($ImieZnacznika) { $ImieZnacznika } elseif ((Get-CoopValue $ownIni 'MarkerName') -eq '1') { '1' } else { '0' }   # WP-LAN-3: default 0
+Say ("Imie w grze: {0}; znaczniki: {1}; imiona zawsze nad rombami: {2}." -f $(if ($name) { $name } else { 'domyslne (Gracz 1 / Gracz 2)' }),
      $(if ($markers -eq '1') { 'tak' } else { 'nie' }), $(if ($markerName -eq '1') { 'tak' } else { 'nie' }))
 
 $running = @(Get-VisibleGames)
@@ -631,9 +706,18 @@ for ($attempt = 1; $attempt -le 2; $attempt++) {
             if (-not (Test-Path -LiteralPath $full) -or (Test-Path -LiteralPath (Join-Path $full '_sherwoodcooplan.txt'))) { $saveRoot = $cand; break }
         }
         $saveRootMade = -not (Test-Path -LiteralPath (Join-Path $root $saveRoot))
+        # WP-LAN-3: the backup folder outside the package (in place: <game>\coop\kopia_<time>) - "coop" made by this run is
+        # known BEFORE the backup folder makes it
+        $coopMade = -not (Test-Path -LiteralPath (Join-Path $game 'coop'))
+        $bak = if ($mode -eq 'miejsce') { Join-Path $game "coop\kopia_$stamp" } else { Join-Path $work "kopia_$stamp" }
+        if (Test-Path -LiteralPath $bak) { Remove-Item -LiteralPath $bak -Recurse -Force }
+        New-Item -ItemType Directory -Force $bak | Out-Null
+        $script:journal = Join-Path $bak 'stan.json'
         $j = [pscustomobject]@{ game = $game; root = $root; mode = $mode; stamp = $stamp; started = (Get-Date).ToString('s'); pid = 0; saveRoot = $saveRoot
-                                saveRootMade = ($saveRootMade -and $mode -eq 'miejsce'); items = @(); madeDirs = @(); madeFiles = @(); saves = (Get-SavesDigest $game) }
-        $copyOfSaves = Join-Path $work 'kopia_zapisow'
+                                saveRootMade = ($saveRootMade -and $mode -eq 'miejsce'); items = @(); madeDirs = @(); madeFiles = @(); saves = (Get-SavesDigest $game)
+                                bak = $bak }
+        Save-Journal $j                     # at once: a window closed during the copies still finds this run
+        $copyOfSaves = Join-Path $bak 'kopia_zapisow'
         if (Test-Path -LiteralPath $copyOfSaves) { Remove-Item -LiteralPath $copyOfSaves -Recurse -Force }
         if (Test-Path -LiteralPath (Join-Path $game 'DATA\Savegame')) { Copy-Item -LiteralPath (Join-Path $game 'DATA\Savegame') -Destination $copyOfSaves -Recurse -Force }
         else { New-Item -ItemType Directory -Force $copyOfSaves | Out-Null }
@@ -642,7 +726,7 @@ for ($attempt = 1; $attempt -le 2; $attempt++) {
             foreach ($rel in @(Get-TrackedList $game)) {
                 $f = Join-Path $game $rel
                 if (Test-Path -LiteralPath $f -PathType Leaf) {
-                    $to = Join-Path $work "kopia\$rel"
+                    $to = Join-Path $bak "kopia\$rel"
                     New-Item -ItemType Directory -Force (Split-Path -Parent $to) | Out-Null
                     Copy-Item -LiteralPath $f -Destination $to -Force
                     $sha = Get-Sha $f
@@ -663,7 +747,7 @@ for ($attempt = 1; $attempt -le 2; $attempt++) {
             }
             # WP-LAN-2: the DLL's co-op work folder <game>\coop\ (the full hash's archive, coop_sync.txt) - this run's own
             # when it was not there before: its coop_sync.txt goes into the result, then the folder goes
-            if (-not (Test-Path -LiteralPath (Join-Path $game 'coop'))) { $made += 'coop' }
+            if ($coopMade) { $made += 'coop' }
             $j.madeDirs = $made
         }
         Save-Journal $j
@@ -699,15 +783,15 @@ for ($attempt = 1; $attempt -le 2; $attempt++) {
         # the INI: the game folder's own (its graphics; in "kopia" mode read from the game folder) + [Coop]
         $own = Join-Path $game 'SherwoodFix.ini'
         $src = if (Test-Path -LiteralPath $own) { $own } else { Join-Path $pliki 'SherwoodFix_lan.ini' }
-        if ($mode -eq 'miejsce' -and (Test-Path -LiteralPath $own)) { $src = Join-Path $work 'kopia\SherwoodFix.ini' }
+        if ($mode -eq 'miejsce' -and (Test-Path -LiteralPath $own)) { $src = Join-Path $bak 'kopia\SherwoodFix.ini' }
         $coop = [ordered]@{ Enabled = '1'; Role = $(if ($Rola -eq 'host') { 'host' } else { 'join' }); AutoSession = '1'; Port = "$Port"; Password = $password; SaveRoot = $saveRoot }
         if ($Rola -eq 'host') { $coop['Bind'] = $(if ($ProbaNaSucho) { '127.0.0.1' } else { '' }) } else { $coop['Address'] = $address }
         # WP-50a: this computer's own choices - the name goes to the other player, the markers are never sent
         $coop['; Name - twoje imie u drugiego gracza (ASCII, do 15 znakow; puste = Gracz 1 na PC / Gracz 2 na laptopie)'] = ''
         $coop['Name'] = $name
-        $coop['; Markers=1 - romb w kolorze gracza nad trzymanymi postaciami i ramki na pasku postaci na dole; 0 = bez znacznikow'] = ''
+        $coop['; Markers=1 - romb w kolorze gracza nad trzymanymi postaciami i na ich portretach na pasku na dole; 0 = bez znacznikow'] = ''
         $coop['Markers'] = $markers
-        $coop['; MarkerName=1 - przy rombie postaci drugiego gracza jego imie; 0 = sam romb'] = ''
+        $coop['; MarkerName=1 - nad rombami postaci drugiego gracza zawsze jego imie; 0 = imie tylko przez 2 s po kliknieciu jego postaci'] = ''
         $coop['MarkerName'] = $markerName
         Write-CoopIni $src (Join-Path $root 'SherwoodFix.ini') $coop
         Say ("Ustawienia: {0} + sekcja [Coop] (rola {1}, port {2}, zapisy {3})." -f $(if ($src -like "$pliki*") { 'INI paczki' } else { 'wlasne INI gry' }), $coop.Role, $Port, $saveRoot)
@@ -724,6 +808,11 @@ for ($attempt = 1; $attempt -le 2; $attempt++) {
         foreach ($n in @('SherwoodFix.log')) { $f = Join-Path $root $n; if (Test-Path -LiteralPath $f) { Copy-Item -LiteralPath $f -Destination (Join-Path $resDir $n) -Force } }
         $sf = Join-Path $root 'coop\coop_sync.txt'           # WP-LAN-2: the co-op work folder (never tools\)
         if (Test-Path -LiteralPath $sf) { Copy-Item -LiteralPath $sf -Destination (Join-Path $resDir 'coop_sync.txt') -Force }
+        # WP-LAN-3: the divergence captures (ring + census of both machines' state) - into the result, then off the game folder
+        foreach ($f in @(Get-ChildItem -LiteralPath (Join-Path $root 'coop') -Filter 'coop_div_*' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime | Select-Object -Last 12)) {
+            Copy-Item -LiteralPath $f.FullName -Destination (Join-Path $resDir $f.Name) -Force
+            try { Remove-Item -LiteralPath $f.FullName -Force } catch { }
+        }
         $shot = Join-Path $root "tools\out\harness\proba_$Rola.bmp"
         if (Test-Path -LiteralPath $shot) { Copy-Item -LiteralPath $shot -Destination (Join-Path $resDir "proba_$Rola.bmp") -Force }
         $iniLines = @(Get-Content -LiteralPath (Join-Path $root 'SherwoodFix.ini') | Where-Object { $_ -match '^\s*\[|^(Width|Height|Renderer|FullHeightView|UIScale|HDView|WindowWidth|WindowHeight|Enabled|Role|AutoSession|Port|Bind|Address|SaveRoot|Markers|MarkerName)\s*=' })

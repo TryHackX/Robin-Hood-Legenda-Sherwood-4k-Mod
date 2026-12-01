@@ -16,6 +16,13 @@ namespace WindowManager {
         HWND g_hGameWnd = nullptr;
         WNDPROC g_origWndProc = nullptr;
         bool g_isAppActive = true;
+#if SHERWOODFIX_COOP
+        // WP-40b (main thread): the co-op deactivation set the game's active flag back to 1 - the next WM_ACTIVATEAPP(TRUE)
+        // puts the game's own 0 back first, so that its activation runs whole
+        bool g_coopHeldActive = false;
+        // lParam of the test verb "co focus off" (coop_modal.cpp, the same value): an odd number, never a thread id
+        constexpr LPARAM kCoopFocusTestLParam = 0x57503431;
+#endif
         bool g_hasLocalDDrawWrapper = false;
 
         int g_internalWidth = 800;
@@ -78,20 +85,50 @@ namespace WindowManager {
                     break;
                 case WM_ACTIVATEAPP:
 #if SHERWOODFIX_COOP
-                    // co-op (WP-40, docs\COOP_PLAN.md §5.6; coop_modal says so - never without co-op): the game lets go
-                    // of DirectInput, shows the pointer and pauses its sound as always, but its "active" flag goes back
-                    // to 1 at once - RHGame::Run would otherwise block in GetMessage (0x005101DB) and stop the lockstep
+                    // co-op (WP-40, docs\COOP_PLAN.md §5.6; coop_modal says so - never without co-op and, since WP-40b,
+                    // only while a session plays a level: the main menu is the game's own, as in single-player): the game
+                    // lets go of DirectInput, shows the pointer and pauses its sound as always, but its "active" flag goes
+                    // back to 1 at once - RHGame::Run would otherwise block in GetMessage (0x005101DB) and stop the lockstep
                     // of every player. The pointer stays free: coop_modal swallows SetCursorPos without the foreground.
                     if (wParam == FALSE && Coop::KeepRunningInBackground()) {
                         const LRESULT r = CallWindowProcA(g_origWndProc, hWnd, msg, wParam, lParam);
                         *reinterpret_cast<volatile uint8_t*>(0x006A6D27) = 1;
+                        g_coopHeldActive = true;
                         g_isAppActive = false;
                         Logger::Info("WindowManager: game window deactivated - co-op: the input let go, the game runs on in the background.");
                         return r;
                     }
+                    // WP-40b, the way back: the game's activation (0x004095F0) does NOTHING when its flag is already 1 and
+                    // the window is not iconic (0x004095FB..0x0040960A -> 0x0040969B) - no SBInput::Acquire(1) (0x00409660),
+                    // no sound back (0x005A7B40(1)), no ShowCursor(0) loop. With the flag held at 1 the player's mouse and
+                    // keys stayed dead after Alt+Tab (the user's first LAN test). The flag goes back to the game's own value
+                    // (0, written by its deactivation) and its whole activation runs, exactly as in single-player.
+                    if (wParam != FALSE && g_coopHeldActive) {
+                        g_coopHeldActive = false;
+                        const InputFix::AcquireStats before = InputFix::GetAcquireStats();
+                        *reinterpret_cast<volatile uint8_t*>(0x006A6D27) = 0;
+                        g_isAppActive = true;
+                        SetCursor(nullptr);
+                        if (o_IsIconic && o_IsIconic(hWnd) && o_ShowWindow) {
+                            o_ShowWindow(hWnd, SW_RESTORE);
+                        }
+                        const LRESULT r = CallWindowProcA(g_origWndProc, hWnd, msg, wParam, lParam);
+                        const InputFix::AcquireStats after = InputFix::GetAcquireStats();
+                        Logger::Info("WindowManager: game window activated - co-op: the game's own activation ran (active flag %u, "
+                                     "SBInput::Acquire(1) %u call(s), last from 0x%08X -> %u, foreground %d).",
+                                     static_cast<unsigned>(*reinterpret_cast<const volatile uint8_t*>(0x006A6D27)),
+                                     after.calls - before.calls, after.lastFrom, after.lastResult,
+                                     GetForegroundWindow() == hWnd ? 1 : 0);
+                        return r;
+                    }
 #endif
                     // background test: the game must keep running without the foreground
-                    if (TestHarness::Enabled() && wParam == FALSE) {
+                    // (co-op build: "co focus off" marks its message - the game's own deactivation runs, WP-40b lab check)
+                    if (TestHarness::Enabled() && wParam == FALSE
+#if SHERWOODFIX_COOP
+                        && lParam != kCoopFocusTestLParam
+#endif
+                    ) {
                         return 0;
                     }
                     g_isAppActive = (wParam != FALSE);

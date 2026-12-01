@@ -40,4 +40,12 @@ namespace InputFix {
     // Who in the game has this DirectInput key: one of its actions in its key settings, or the quick save / load
     // key as the mod uses it; nullptr = nobody. The mod's own keys must not sit on such a key (ModKeys).
     const char* GameKeyUse(int dik);
+
+#if SHERWOODFIX_COOP
+    // WP-40b (co-op build only, counters - no behaviour): the game's SBInput::Acquire(1) calls on the main thread so far,
+    // how many succeeded, the return address of the last one and its result. window_manager.cpp logs them around the
+    // co-op reactivation; "co focus" shows them.
+    struct AcquireStats { unsigned calls, ok; unsigned lastFrom; unsigned lastResult; };
+    AcquireStats GetAcquireStats();
+#endif
 }

@@ -10,6 +10,10 @@
 //     SetCursorPos (0x006772A8: Run centres the pointer on every pass, 0x0050F98E) does nothing while the game's window
 //     is not in front; Game.exe imports no ClipCursor, and its ShowCursor stays the game's (balanced by its own
 //     deactivation / activation; the counter belongs to the game's thread only).
+//     WP-40b (docs\coop\WP-40b.md): only while a session plays a level (an epoch, or the network open in a level); the
+//     main menu keeps the game's own Alt+Tab. On WM_ACTIVATEAPP(TRUE) window_manager.cpp puts the game's 0 back first,
+//     so its whole activation runs (0x004095F0: Acquire(1) at 0x00409660, the sound, the ShowCursor(0) loop) - with
+//     the flag already 1 the game skipped all of it and the mouse and keys stayed dead.
 //   * The Esc menu (RHGame 0x00512310, thiscall(pGame), ret - category 0 code 38 and Run after a "Continue" load): while it
 //     is open and no simulation phase is on the stack below (Cmd::OpenDialogs), the pulse 400 makes the level's ticks as
 //     Run would (Session::ModalPass: Run's conditions, the engine's tick through the pipeline, the loop pass) every tick

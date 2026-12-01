@@ -1,0 +1,37 @@
+# f2_focus.pscn - WP-40b (docs\coop\WP-40b.md): Alt+Tab in a session, fixture F2. Each player in turn loses the focus
+# (WM_ACTIVATEAPP FALSE, the path of a real Alt+Tab) for ~6 s while both act; after the focus is back the game's own
+# activation must have run (log: "activated - co-op: the game's own activation ran ... Acquire(1) 1 call(s), last from
+# 0x00409665") and the injected Esc key / click must reach the game (the pause menu opens, "Kontynuuj" closes it).
+#   tools\coop_lab.ps1 -Pair -Names A,B -Fixture F2 -LoadSlot Continue -HostRec -Session w40c -PairScenario f2_focus -Ticks 900
+30   host   co hero 1
+30   client co hero 3
+50   host   co modal
+50   client co modal
+# 1. the CLIENT out of focus
+100  client co focus off
+120  client co modal
+130  host   co hclick 1 -130 -40
+160  client co hclick 3 130 -40
+250  client co modal
+260  client co focus on
+280  client co modal
+300  client key 0x01
+330  client co modal
+340  client moveto 876 374
+341  client click
+370  client co modal
+# 2. the HOST out of focus
+400  host   co focus off
+420  host   co modal
+430  client co hclick 3 -30 60
+440  host   co hclick 1 130 40
+550  host   co modal
+560  host   co focus on
+580  host   co modal
+600  host   key 0x01
+630  host   co modal
+640  host   moveto 876 374
+641  host   click
+670  host   co modal
+700  host   co sync
+710  client co sync

@@ -8,6 +8,7 @@
 #include "coop_lan.h"
 #include "coop_proto_lockstep.h"
 #include "../logger.h"
+#include "../input_fix.h"
 #include "../window_manager.h"
 #include "../test_harness.h"
 
@@ -85,7 +86,15 @@ int Role(bool* inEpoch = nullptr) {
 
 void Notice(const char* text) { Lan::Notice(text, 5000); }
 
-bool BackgroundRun() { return Config().backgroundRun; }
+// WP-40b: only while a session plays a level (an epoch runs, or the network is open and a level runs - a SYNC between two
+// epochs). The main menu and every menu without a session keep the game's own Alt+Tab, exactly as in single-player (the
+// user's first LAN test: the main menu held "active" through Alt+Tab). Main thread (the window procedure).
+bool BackgroundRun() {
+    if (!Config().backgroundRun) return false;
+    bool inEpoch = false;
+    const int role = Role(&inEpoch);
+    return inEpoch || (role != 0 && Cmd::LevelActive());
+}
 
 BOOL WINAPI Hook_SetCursorPos(int x, int y) {
     const HWND game = WindowManager::GetGameWindow();
@@ -272,9 +281,14 @@ bool Verbs(const char* verb, const char* args, char* out, size_t size) {
         const HWND game = WindowManager::GetGameWindow();
         if ((!off && !on) || !game) { std::snprintf(out, size, "err usage: co focus off|on (the game's window %p)", static_cast<void*>(game)); return true; }
         // the path of a real Alt+Tab: Windows sends WM_ACTIVATEAPP to the game's window (window_manager.cpp, the game's own
-        // procedure 0x004094F0)
-        const BOOL ok = PostMessageA(game, WM_ACTIVATEAPP, on ? TRUE : FALSE, 0);
-        std::snprintf(out, size, ok ? "ok WM_ACTIVATEAPP(%s) posted" : "err PostMessage failed (%s)", on ? "TRUE" : "FALSE");
+        // procedure 0x004094F0). WP-40b: lParam = the marker 0x57503431 (window_manager.cpp kCoopFocusTestLParam; odd, never
+        // a thread id) - test mode then lets the game's own deactivation run outside a session too (the main menu's check)
+        const BOOL ok = PostMessageA(game, WM_ACTIVATEAPP, on ? TRUE : FALSE, on ? 0 : static_cast<LPARAM>(0x57503431));
+        const InputFix::AcquireStats a = InputFix::GetAcquireStats();
+        std::snprintf(out, size, ok ? "ok WM_ACTIVATEAPP(%s) posted (before it: active=%u fg=%d level=%d acquire(1) calls=%u ok=%u last=0x%08X->%u)"
+                                    : "err PostMessage failed (%s)",
+                      on ? "TRUE" : "FALSE", static_cast<unsigned>(*reinterpret_cast<const volatile uint8_t*>(0x006A6D27)),
+                      GetForegroundWindow() == game ? 1 : 0, Cmd::LevelActive() ? 1 : 0, a.calls, a.ok, a.lastFrom, a.lastResult);
         return true;
     }
     if (std::strcmp(verb, "modal") != 0) return false;

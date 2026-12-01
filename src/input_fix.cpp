@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <intrin.h>
 
 namespace {
     // DirectInput 7 DIDEVICEOBJECTDATA (the game passes cbObjectData = 0x10)
@@ -305,6 +306,9 @@ namespace {
     int      g_retries = 0;
     uint64_t g_firstFailQpc = 0;
     uint64_t g_lastRetryQpc = 0;
+#if SHERWOODFIX_COOP
+    InputFix::AcquireStats g_acq{};   // WP-40b: SBInput::Acquire(1) calls on the main thread (evidence only)
+#endif
 
     bool GameWindowIsForeground() {
         const HWND hwnd = WindowManager::GetGameWindow();
@@ -319,6 +323,14 @@ namespace {
             return ok;
         }
         g_inputObj = self;
+#if SHERWOODFIX_COOP
+        if ((acquire & 0xFF) == 1) {        // WP-40b evidence only (main thread)
+            ++g_acq.calls;
+            if (ok) ++g_acq.ok;
+            g_acq.lastFrom = static_cast<unsigned>(reinterpret_cast<uintptr_t>(_ReturnAddress()));
+            g_acq.lastResult = ok;
+        }
+#endif
         if ((acquire & 0xFF) == 1) {
             if (!ok) {
                 if (!g_retryPending) {
@@ -578,6 +590,10 @@ void Poll() {
                      g_retries, static_cast<unsigned>(g_inputObj[kOffState]));
     }
 }
+
+#if SHERWOODFIX_COOP
+AcquireStats GetAcquireStats() { return g_acq; }
+#endif
 
 void Initialize() {
     const auto& cfg = SherwoodConfig::Get();

@@ -41,6 +41,9 @@ W grze
     gracz w menu po prostu nic nie robi. Zapis, wczytanie i „Powtórz misję” z menu Esc ma tylko PC
     (zapis trafia wtedy do obu, wczytanie przenosi obu); na laptopie te pozycje dają krótki napis.
     „Wyjdź” na laptopie = laptop opuszcza sesję (PC gra dalej sam).
+  – Alt+Tab (poprawka 2026-12-01): w menu głównym gra zachowuje się jak zwykle (jak bez co-op);
+    w misji świat gra dalej w tle. Po powrocie do gry mysz, klawisze i dźwięk mają działać od
+    razu – jeśli nie, zapiszcie, gdzie to było (menu czy misja), i przyślijcie SherwoodFix.log.
   – nadal zatrzymują: rozmowy i teksty misji (każdy zamyka swoje, szybszy czeka na wolniejszego)
     oraz okno „cele wykonane”. Na razie unikajcie też: klawiszy „cała drużyna”, przycisku panelu
     bohatera, gry w obozie Sherwood.

@@ -1,0 +1,7 @@
+# f2_bow.pscn - WP-31b: only the client's bow (Robin, slot 0, id 1) at the man by the house - is the bow alone a divergence?
+30   host   co hero 2
+30   client co hero 1
+100  client co act 0
+140  client co wclick 1002 3020
+300  client co acts
+300  host   co acts

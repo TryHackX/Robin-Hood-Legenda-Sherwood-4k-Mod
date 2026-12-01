@@ -116,6 +116,7 @@ namespace Coop::Det {
         uint32_t noSnapshot;            // command phases without a valid snapshot (a level's first, after a load)
         uint32_t missing;               // snapshot entries whose element was gone (or had another id)
         uint32_t changed70, changed71, changed92, changedA0, changedA4;   // values put back that differed (drawing)
+        uint32_t changedAim;            // WP-31b: a human's aim the drawing's action preview wrote (face, animation, +0x13C / +0x148)
         uint32_t frameZeroed;           // move flags zeroed as the game's frame does
         uint32_t dialogSaves, dialogRestores, dialogSkipped;
         uint32_t lastFlags, lastHover, lastZeroed, lastMissing;          // of the last command phase

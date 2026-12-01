@@ -189,6 +189,7 @@ inline uint8_t CheckEvent(const CmdEvent& e, bool fromHost, char* why, size_t wh
     // command's camera), never the plan-B target
     if (e.flags & ~CmdProto::F_KNOWN) { Why(why, whySize, "unknown flag bits"); return V_FLAGS; }
     if (e.flags & CmdProto::F_HAS_TARGET) { Why(why, whySize, "F_HAS_TARGET (plan B of 4.4 is not in this build)"); return V_FLAGS; }
+    if ((e.flags & CmdProto::F_STILL) && !(e.cat == 1 && e.code == 3)) { Why(why, whySize, "F_STILL outside a button event"); return V_FLAGS; }
     if (!(e.flags & CmdProto::F_HAS_WORLD)) { Why(why, whySize, "no world point (F_HAS_WORLD)"); return V_FLAGS; }
     const uint8_t argKind = e.flags & CmdProto::F_ARG_MASK;
     // parameter

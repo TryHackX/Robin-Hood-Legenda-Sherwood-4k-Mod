@@ -335,7 +335,17 @@ struct FRange { uint16_t off, size; };
 // F (docs\COOP_PLAN.md §3.2; the full hash's mask kEMask in coop_hash.cpp): without E+0x6C (coop_cmd's, LOCAL between the
 // ticks), +0x6D..+0x70 (the scroll, LOCAL), +0xD8 and +0x4719 (the session camera block, coop_cam)
 constexpr FRange kF[] = { {0x71, 4}, {0x78, 16}, {0x88, 12}, {0xC4, 12}, {0xD4, 4}, {0x4718, 1}, {0x471A, 14}, {0x4D85, 1}, {0x4D88, 16} };
-constexpr int kFBytes = 80;
+constexpr int kFRangeBytes = 80;
+// WP-31b: and the TYPE of the armed action's object [E+0x4724] (+0xB0, set by 0x004B2390): the engine makes that element
+// once (0x004BF168) and the code-22 handler 0x004DCFD0 writes the type of the action it arms (0x004DD2E3..0x004DD356), the
+// cursor 0x004CC100 type 1. The preview 0x004D9700 (hover 0x004DD410, cursor 0x004CC731) switches on it and reads what that
+// type needs - with one object for everybody a remote player's arming left a type the local cursor mode does not expect
+// (WP-31a: type 5 read a target element 0 at 0x004D9844). The rest of the object (its target list +0x138, the arc) is what
+// the preview computes for drawing and starts anew every call (cleared at 0x004D9785..0x004D97D7); no action function reads
+// the object (only the preview, the cursor, the drawing 0x004D12E1 / 0x004D7DD0, the save 0x004C4CB3 and 0x004DCFD0)
+constexpr int E_ActionObj = 0x4724, AO_Type = 0xB0;
+constexpr int kFBytes = kFRangeBytes + 4;
+constexpr int kB471A = 4 + 16 + 12 + 12 + 4 + 1, kB4D85 = kB471A + 14;     // blob offsets of +0x471A and +0x4D85 (co views)
 // canonical after a load: zero where the load derives it from the local pointer (the zone) or the drawing writes it
 // (+0x4718 = 1, +0x471A = 0 every frame), and the frame / drag state the load does not carry; the rest is the file's
 constexpr FRange kFZero[] = { {0x71, 4}, {0x78, 16}, {0x88, 12}, {0xC4, 12}, {0x4718, 1}, {0x471A, 1} };
@@ -357,10 +367,15 @@ PCounters g_pn{};
 void CopyFOut(const uint8_t* E, uint8_t* dst) {
     int k = 0;
     for (const FRange& r : kF) { std::memcpy(dst + k, E + r.off, r.size); k += r.size; }
+    const uint8_t* obj = *reinterpret_cast<uint8_t* const*>(E + E_ActionObj);
+    uint32_t type = 0;
+    if (obj) std::memcpy(&type, obj + AO_Type, 4);
+    std::memcpy(dst + k, &type, 4);
 }
 void CopyFIn(uint8_t* E, const uint8_t* src) {
     int k = 0;
     for (const FRange& r : kF) { std::memcpy(E + r.off, src + k, r.size); k += r.size; }
+    if (uint8_t* obj = *reinterpret_cast<uint8_t**>(E + E_ActionObj)) std::memcpy(obj + AO_Type, src + k, 4);
 }
 uint8_t* FStore(int view) {
     if (view == kWorld || view == kNobody) return g_F[kPlayers];   // nobody's view works with the world's F
@@ -849,8 +864,15 @@ void DescribePlayers(char* out, size_t size) {
         for (int k = 0; k < n && k < kMaxSel && pos < size; ++k) pos += static_cast<size_t>(std::snprintf(out + pos, size - pos, "%s%u", k ? "," : "", IdOf(g_own[o].hero[k])));
         if (!n && pos < size) pos += static_cast<size_t>(std::snprintf(out + pos, size - pos, "-"));
     }
-    if (pos < size) std::snprintf(out + pos, size - pos, " enters=%u relinks=%u adoptions=%u resets=%u taken=%u conflicts=%u lost=%u badList=%u dialogF=%u",
-                                  g_pn.enters, g_pn.relinks, g_pn.adoptions, g_pn.resets, g_pn.taken, g_pn.conflicts, g_pn.lost, g_pn.badList, g_pn.dialogF);
+    if (pos < size) pos += static_cast<size_t>(std::snprintf(out + pos, size - pos, " enters=%u relinks=%u adoptions=%u resets=%u taken=%u conflicts=%u lost=%u badList=%u dialogF=%u",
+                                  g_pn.enters, g_pn.relinks, g_pn.adoptions, g_pn.resets, g_pn.taken, g_pn.conflicts, g_pn.lost, g_pn.badList, g_pn.dialogF));
+    // WP-31b: each F's armed action - +0x471A (the preview's verdict), the object's type, +0x4D85 (a two-click action)
+    for (int v = 0; v <= kPlayers && pos < size; ++v) {
+        uint32_t type = 0;
+        std::memcpy(&type, g_F[v] + kFRangeBytes, 4);
+        pos += static_cast<size_t>(std::snprintf(out + pos, size - pos, "%s%s:%u/%u/%u", v ? "," : " act=", v == kPlayers ? "w" : (v == 0 ? "p0" : (v == 1 ? "p1" : (v == 2 ? "p2" : "p3"))),
+                                                 g_F[v][kB471A], type, g_F[v][kB4D85]));
+    }
 }
 
 bool Install() {

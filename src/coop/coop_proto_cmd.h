@@ -14,7 +14,8 @@
 //
 //   +0  u8  kind         K_TRANSLATOR (an event of the translator) or one of the reserved kinds below
 //   +1  u8  cat          the event's category: 0 (code + parameter), 1 (pointer), 2 (code + argument + parameter)
-//   +2  u8  flags        F_ARG_* (what `arg` is) | F_HAS_WORLD | F_HAS_TARGET (plan B, docs\COOP_PLAN.md 4.4)
+//   +2  u8  flags        F_ARG_* (what `arg` is) | F_HAS_WORLD | F_HAS_TARGET (plan B, docs\COOP_PLAN.md 4.4) |
+//                        F_STILL (WP-31b: a button event taken while the sender's pointer rested)
 //   +3  u16 code         category 0 / 2: the event's code; category 1: the subtype (1 move, 2 wheel mode, 3 buttons)
 //   +5  u32 param        the event's parameter (category 1 subtype 3: the button flags, subtype 2: 0..2)
 //   +9  u32 arg          category 2: 0, or the element id ([el+0xC]) of a hero of the party (F_ARG_ELEMENT);
@@ -65,7 +66,9 @@ enum : uint8_t {
     F_ARG_ITEM    = 0x03,   // an item (reserved)
     F_HAS_WORLD   = 0x04,   // world[] is the sender's ScreenToWorld of the pointer
     F_HAS_TARGET  = 0x08,   // plan B of docs\COOP_PLAN.md 4.4 (the target found by the sender) - reserved
-    F_KNOWN       = F_ARG_MASK | F_HAS_WORLD | F_HAS_TARGET,
+    F_STILL       = 0x10,   // WP-31b, category 1 subtype 3 only: the sender's pointer had rested (its live translator's
+                            // +0x9C > 1) when it took the button event - the armed action's preview 0x004D9700 needs it
+    F_KNOWN       = F_ARG_MASK | F_HAS_WORLD | F_HAS_TARGET | F_STILL,
 };
 
 // a plain struct (no member initializers: arrays of it may live at file scope - docs\COOP_PLAN.md section 9 item 10);

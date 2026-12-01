@@ -52,6 +52,12 @@ constexpr uintptr_t kAddrEvent2         = 0x005492A0;   // category 2: thiscall(
 constexpr uintptr_t kAddrFighting       = 0x004E1890;   // "a selected hero fights", thiscall(E), ret -> al
 constexpr uintptr_t kAddrFightEnd       = 0x004DE170;   // the Tick block 0x004C7633's call, thiscall(E, a, b, c), ret 0xC
 constexpr uintptr_t kAddrSetCamera      = 0x004DB7F0;   // thiscall(E, Vec2*), ret 4 (floor of both)
+constexpr uintptr_t kAddrHover          = 0x004DD410;   // the hover, thiscall(E, Vec2* world), ret 4 (drawing 0x004D0A7B,
+                                                        // the listener's kat. 0 13 / 16 at 0x004DCCAB) - WP-31b calls it
+const uint8_t kPrologHover[]      = { 0x6A, 0xFF, 0x68, 0xD8, 0xE4, 0x65, 0x00, 0x64, 0xA1, 0x00, 0x00, 0x00, 0x00 };
+constexpr uintptr_t kAddrFrameAim       = 0x004C9DA0;   // thiscall(E), ret: the drawing's second call after the hover
+                                                        // (0x004D0A82, its only caller): an action mode's aim (modes 1..19)
+const uint8_t kPrologFrameAim[]   = { 0x6A, 0xFF, 0x68, 0x40, 0xC8, 0x65, 0x00, 0x64, 0xA1, 0x00, 0x00, 0x00, 0x00 };
 
 const uint8_t kPrologTranslator[] = { 0x6A, 0xFF, 0x68, 0xD8, 0x7F, 0x66, 0x00, 0x64, 0xA1, 0x00, 0x00, 0x00, 0x00 };
 const uint8_t kPrologEngineL[]    = { 0x64, 0xA1, 0x00, 0x00, 0x00, 0x00, 0x6A, 0xFF, 0x68, 0x63, 0xE4, 0x65, 0x00 };
@@ -65,7 +71,8 @@ const uint8_t kPrologSwing[]      = { 0x6A, 0xFF, 0x68, 0xEA, 0x80, 0x66, 0x00, 
 constexpr int E_Translator = 0x68, E_InputOn = 0x6C, E_Viewport = 0x4728, E_Map = 0x4730, E_Camera = 0x4738,
               E_Zoom = 0x475C, E_TeamBegin = 0x493C, E_TeamEnd = 0x4940, E_SelHead = 0x49FC, E_SelCount = 0x4A00;
 constexpr int TR_ListenBegin = 0x08, TR_ListenEnd = 0x0C, TR_Switch17 = 0x17, TR_Held = 0x1F, TR_PointerLock = 0x23,
-              TR_Pointer = 0x84, TR_PointerPrev = 0x8C, TR_Mode = 0xA2;
+              TR_Pointer = 0x84, TR_PointerPrev = 0x8C, TR_Still = 0x9C, TR_Mode = 0xA2;
+constexpr int E_ActionValid = 0x471A;   // the armed action's preview verdict (F): written by the preview 0x004D9700
 constexpr int kTranslatorSize = 0xAC;
 
 using PFN_Translator = uint32_t(__fastcall*)(uint8_t* tr, void* edx, uint8_t* ev);
@@ -84,6 +91,8 @@ using PFN_Ev2        = void*(__fastcall*)(void* ev, void* edx, uint32_t code, ui
 using PFN_Fighting   = uint8_t(__fastcall*)(void* e, void* edx);
 using PFN_FightEnd   = void(__fastcall*)(void* e, void* edx, uint32_t a, uint32_t b, uint32_t c);
 using PFN_SetCamera  = void(__fastcall*)(void* e, void* edx, const float* xy);
+using PFN_Hover      = void(__fastcall*)(void* e, void* edx, const float* world);
+using PFN_FrameAim   = void(__fastcall*)(void* e, void* edx);
 
 template <class F> F GameFn(uintptr_t addr) { return reinterpret_cast<F>(addr); }
 
@@ -94,6 +103,8 @@ PFN_GameCtor   o_GameCtor = nullptr;
 PFN_GameDtor   o_GameDtor = nullptr;
 PFN_ToWorld    o_ToWorld = nullptr;
 PFN_Swing      o_Swing = nullptr;
+PFN_Hover      o_Hover = nullptr;          // WP-31b: the hover, hooked - its live (drawing) call skipped in an action's cursor mode
+PFN_FrameAim   o_FrameAim = nullptr;       // WP-31b: 0x004C9DA0, hooked the same way
 
 template <class T> T& At(uint8_t* p, int off) { return *reinterpret_cast<T*>(p + off); }
 uint32_t U32(const uint8_t* p, int off) { uint32_t v; std::memcpy(&v, p + off, 4); return v; }
@@ -120,6 +131,13 @@ bool      g_tickBlockReplay = true;       // WP-31a: the Tick block 0x004C7633 r
 bool      g_fightBefore = false;
 bool      g_fightBeforeP[kMaxPlayers] = {};   // per player, in his view: one of his selected heroes fought at the command stage
 volatile bool g_fightLast = false;
+bool      g_hoverOk = false;           // WP-31b: 0x004DD410 has the expected first bytes (the preview of an action click)
+bool      g_previewOn = true;          // WP-31b: "co preview off" = the click reads +0x471A as F left it (test)
+int       g_lastLocal = -1;            // WP-31b: the local player the live translator follows (AlignLive on a change)
+// WP-31b: each player's POINTER as his commands carry it (the world point and the view block of his last pointer event) and
+// the ticks since his last pointer move - the frame's hover of a player with an armed action is run from these
+struct PlayerPointer { bool valid; float world[2], camera[2], viewport[2], zoom; uint32_t still; };
+PlayerPointer g_pp[kMaxPlayers] = {};
 
 ExecInfo* g_exec = nullptr;            // the command being executed (the hooks write into it)
 bool      g_s2wArmed = false;          // ScreenToWorld answers the command's world point
@@ -151,7 +169,8 @@ int       g_dialogDepth = 0;
 struct Counters {
     uint32_t captured, merged, overflow, notSent, local, internal, block, unknown, argDrop, postInit, replayDrop,
              sessionTaken, saves, loads, executed, skipped, routed, hidden, injected, dialogs, dialogsInPhase,
-             tickBlocks, swings, s2w, evEngine, evGame, liveSimAtListener, anomalies, made, freed, backdrops, kept0, viewRoutes;
+             tickBlocks, swings, s2w, evEngine, evGame, liveSimAtListener, anomalies, made, freed, backdrops, kept0, viewRoutes,
+             previews, previewsValid, camCentred, camOther, localChanges, framePreviews, liveHoversSkipped;
 };
 Counters  g_n;
 uint32_t  g_noteBudget = 0;            // log lines of the kinds that can repeat
@@ -366,6 +385,141 @@ void AlignLive(const uint8_t* from) {
 }
 
 // ---- execution --------------------------------------------------------------------------------------------------
+// WP-31b, the target under the pointer of an ARMED ACTION's click (§9 item 18, §4.4): the action functions of cursor modes
+// 4, 5, 11, 17 and 19 (0x004DF950, 0x004DFB50, 0x004DF7B0, 0x004DFE70, 0x004DFCF0 - from the release 0x004DE290, 5 and 11
+// also from the press 0x004DDFB0) act only when E+0x471A is set, the verdict of the preview 0x004D9700 that the DRAWING's
+// hover 0x004DD410 computes every frame from the local pointer (and only while the pointer has rested for two passes:
+// [[E+0x68]+0x9C] > 1, counted by Run 0x00547280 on the live translator). With F per player (WP-31a) a player's F never
+// sees the drawing's verdict - the action never fired - and before that it was the receiver's drawing (LOCAL -> SIMULATION).
+// So a button event of player p in such a mode first gets "one frame" in his view: +0x471A = 0, the hover at the command's
+// world point (ScreenToWorld answers it), his translator's +0x9C as the sender's pointer was (F_STILL) - the same verdict on
+// every machine, as the drawing would have left it at the click.
+bool PreviewMode(uint16_t mode) { return mode == 4 || mode == 5 || mode == 11 || mode == 17 || mode == 19; }
+void CallHover(uint8_t* E, const float* world) {
+    if (o_Hover) o_Hover(E, nullptr, world);
+    else GameFn<PFN_Hover>(kAddrHover)(E, nullptr, world);
+}
+
+void ClickPreview(uint8_t* E, uint8_t* tr, const Valid::Exec& v, uint8_t flags, ExecInfo& x) {
+    if (!g_hoverOk || !g_previewOn || v.cat != 1 || v.code != 3 || !(v.param & 0x49u) || !v.hasWorld) return;
+    uint16_t mode;
+    std::memcpy(&mode, tr + TR_Mode, 2);
+    if (!PreviewMode(mode)) return;
+    uint32_t still;
+    std::memcpy(&still, tr + TR_Still, 4);
+    const uint32_t s = (flags & F_STILL) ? 2u : 0u;
+    std::memcpy(tr + TR_Still, &s, 4);
+    E[E_ActionValid] = 0;
+    const float world[2] = { v.world[0], v.world[1] };
+    CallHover(E, world);
+    std::memcpy(tr + TR_Still, &still, 4);
+    x.preview = static_cast<uint8_t>(1 + (E[E_ActionValid] ? 1 : 0));
+    ++g_n.previews;
+    if (E[E_ActionValid]) ++g_n.previewsValid;
+}
+
+// WP-31b, THE FRAME'S HOVER of an armed action (§9 item 18). In an action's cursor mode the drawing's hover 0x004DD410
+// (every frame, at the local pointer) runs the preview 0x004D9700 and the mode's branch, which act on the first selected
+// hero: they turn and pose him (face, animation, +0x13C / +0x148), and with the bow (mode 1) they changed what the tick did
+// with him (F2: a shot at the man by the house - the client's hero walked and shot at tick 604, the host's did not; the
+// full hash was equal at 603: nothing the hash sees, written between the ticks). In the game the next tick sees "one frame"
+// of it; in co-op only the local player's machine drew it. So the live hover is not run in an action's mode (Hook_Hover),
+// and at the start of every command phase each player with an armed action gets that frame in HIS view, from his pointer
+// as his own commands carry it (the world point and view block of his last pointer event, the ticks since his last move as
+// the translator's +0x9C) - the same on every machine, in the players' order. The mouse cursor the hover sets
+// (0x005F14C0 and [0x006C11E2] / [0x006C11EC], LOCAL) is the local player's again after the last one. No hover moves this
+// machine's camera.
+constexpr uintptr_t kAddrSetCursor = 0x005F14C0;       // cdecl(u16 id, u8 arg): the mouse cursor (the hover's last call)
+using PFN_SetCursor = void(__cdecl*)(uint32_t id, uint32_t arg);
+void FramePreviews(uint8_t* E) {
+    if (!g_hoverOk || !g_previewOn) return;
+    const int local = LocalPlayer();
+    bool cursorLocal = false, cursorOther = false;
+    uint16_t curId = 0, cur11E2 = 0, cur11EC = 0;
+    uint8_t curArg = 0;
+    for (int p = 0; p < kMaxPlayers; ++p) {
+        uint8_t* tr = g_player[p];
+        PlayerPointer& pp = g_pp[p];
+        if (pp.still < 100000) ++pp.still;
+        if (!tr || !pp.valid) continue;
+        uint16_t mode;
+        std::memcpy(&mode, tr + TR_Mode, 2);
+        if (mode == 0) continue;
+        View::Scope pv(E, p);
+        float cam[2], view[2], zoom;
+        std::memcpy(cam, E + E_Camera, 8);
+        std::memcpy(view, E + E_Viewport, 8);
+        std::memcpy(&zoom, E + E_Zoom, 4);
+        const uint8_t inputOn = E[E_InputOn];
+        std::memcpy(E + E_Camera, pp.camera, 8);
+        std::memcpy(E + E_Viewport, pp.viewport, 8);
+        std::memcpy(E + E_Zoom, &pp.zoom, 4);
+        E[E_InputOn] = 1;
+        g_s2wArmed = true;
+        std::memcpy(g_s2wWorld, pp.world, 8);
+        uint32_t still;
+        std::memcpy(&still, tr + TR_Still, 4);
+        std::memcpy(tr + TR_Still, &pp.still, 4);
+        E[E_ActionValid] = 0;
+        {
+            ContextScope context(Ctx::Command, p);
+            PairScope pair(tr);
+            CallHover(E, pp.world);
+            // ... and what the drawing calls right after the hover (0x004D0A82): the action mode's aim 0x004C9DA0 - with the
+            // bow (mode 1) at a man out of range, run by the owner's drawing only, the owner's hero got a new move 30 ticks
+            // after the click (F2, b1: tick 190, +0x114 / +0x140 - ids the frames used up)
+            if (o_FrameAim) o_FrameAim(E, nullptr);
+            else GameFn<PFN_FrameAim>(kAddrFrameAim)(E, nullptr);
+        }
+        if (p == local) {
+            curId = *reinterpret_cast<const uint16_t*>(0x006C1216);
+            curArg = *reinterpret_cast<const uint8_t*>(0x006C1294);
+            cur11E2 = *reinterpret_cast<const uint16_t*>(0x006C11E2);
+            cur11EC = *reinterpret_cast<const uint16_t*>(0x006C11EC);
+            cursorLocal = true;
+            cursorOther = false;
+        } else {
+            cursorOther = true;
+        }
+        std::memcpy(tr + TR_Still, &still, 4);
+        g_s2wArmed = false;
+        // (a camera the hover's follow moved stays where it was for EVERY player here: the frame's hover is no command)
+        std::memcpy(E + E_Camera, cam, 8);
+        std::memcpy(E + E_Viewport, view, 8);
+        std::memcpy(E + E_Zoom, &zoom, 4);
+        E[E_InputOn] = inputOn;
+        ++g_n.framePreviews;
+    }
+    if (cursorLocal && cursorOther) {
+        // a remote player's hover came after the local one's: the local cursor back (the setter is a no-op for the same id)
+        reinterpret_cast<PFN_SetCursor>(kAddrSetCursor)(curId, curArg);
+        *reinterpret_cast<uint16_t*>(0x006C11E2) = cur11E2;
+        *reinterpret_cast<uint16_t*>(0x006C11EC) = cur11EC;
+    }
+}
+
+// the hover's live call (the drawing 0x004D0A7B, between the ticks) in an action's cursor mode: not run (FramePreviews)
+void __fastcall Hook_Hover(uint8_t* E, void* edx, const float* world) {
+    if (g_ok && g_previewOn && OnMainThread() && Context() == Ctx::Live) {
+        const uint8_t* tr = GlobalSlot();
+        uint16_t mode = 0;
+        if (tr) std::memcpy(&mode, tr + TR_Mode, 2);
+        if (mode != 0) { ++g_n.liveHoversSkipped; return; }
+    }
+    o_Hover(E, edx, world);
+}
+
+// the drawing's 0x004C9DA0 in an action's cursor mode: not run between the ticks either (FramePreviews runs it)
+void __fastcall Hook_FrameAim(uint8_t* E, void* edx) {
+    if (g_ok && g_previewOn && OnMainThread() && Context() == Ctx::Live) {
+        const uint8_t* tr = GlobalSlot();
+        uint16_t mode = 0;
+        if (tr) std::memcpy(&mode, tr + TR_Mode, 2);
+        if (mode != 0) { ++g_n.liveHoversSkipped; return; }
+    }
+    o_FrameAim(E, edx);
+}
+
 void Execute(const Item& it, uint8_t* E) {
     ExecInfo x{};
     x.tick = it.frame;
@@ -412,6 +566,7 @@ void Execute(const Item& it, uint8_t* E) {
     {
         ContextScope context(Ctx::Command, it.player);
         PairScope pair(obj);
+        ClickPreview(E, obj, v, it.ev.flags, x);     // WP-31b: an armed action's click - its preview "as one frame"
         o_Translator(obj, nullptr, ev);
     }
     g_exec = nullptr;
@@ -424,12 +579,35 @@ void Execute(const Item& it, uint8_t* E) {
     const bool liveWasThere = std::memcmp(cam, v.camera, 8) == 0;
     if (moved && it.player == LocalPlayer() && liveWasThere) x.camKept = true;
     else std::memcpy(E + E_Camera, cam, 8);
+    if (moved) {
+        // WP-31b (§4.2): a centring of the command itself (category 2 code 19 at the engine's listener -> 0x004C8120) is the
+        // sender's view; a move WITHOUT it came from elsewhere in the command - an order of a sequence the handler ran (a jump,
+        // type 7) or the hover's follow 0x004D90B0. Both stay LOCAL as before (the session camera does not see a move of the
+        // command's camera); counted and noted, so a level that does it shows up (WP-33a)
+        if (x.centre) ++g_n.camCentred;
+        else {
+            NoteLimited(g_n.camOther, 20, "command %u of player %u (category %u code %u) moved the camera without a centring event (an order or the "
+                        "hover's follow) to %.1f,%.1f - %s.", it.seq, it.player, it.ev.cat, it.ev.code, now[0], now[1], x.camKept ? "kept (his own)" : "not here");
+        }
+        ObsNote(it.frame, "C player=%u seq=%u %s cam=%.2f,%.2f %s", it.player, it.seq, x.centre ? "centring" : "other", now[0], now[1],
+                x.camKept ? "kept" : "back");
+    }
     std::memcpy(E + E_Viewport, view, 8);
     std::memcpy(E + E_Zoom, &zoom, 4);
     E[E_InputOn] = inputOn;
     std::memcpy(x.camAfter, E + E_Camera, 8);
     if (it.ev.cat == 0 && it.ev.code == 39) SyncSwitch(obj);     // one switch for the world
     if (it.player == LocalPlayer() && !NewerWaiting(it.player, it.seq)) AlignLive(obj);
+    if (v.cat == 1 && v.hasWorld && it.player < kMaxPlayers) {
+        // WP-31b: the player's pointer as his commands carry it (FramePreviews)
+        PlayerPointer& pp = g_pp[it.player];
+        pp.valid = true;
+        std::memcpy(pp.world, v.world, 8);
+        std::memcpy(pp.camera, v.camera, 8);
+        std::memcpy(pp.viewport, v.viewport, 8);
+        pp.zoom = v.zoom;
+        if (v.code == 1) pp.still = 0;
+    }
     x.done = true;
     x.nSel = ReadSelection(E, x.sel, 8);
     std::memcpy(&x.mode, obj + TR_Mode, 2);
@@ -523,6 +701,7 @@ bool StageCommands(Tick::Info& t) {
     View::Enter(E, View::kWorld);
     if (g_obs && g_obs->phaseStart) g_obs->phaseStart(T, E);
     Valid::NoteParty(E);                    // WP-21c: the party's ids join this level's set (a hero who leaves stays known)
+    FramePreviews(E);                       // WP-31b: the frame's hover of every player with an armed action, in his view
     RunFrame(T, E);                         // the frame of T+D was closed at stage 100 (coop_session, WP-21a)
     // the condition of the Tick block 0x004C7633 per player, in his view (his selection): only players whose button is
     // held (+0x1F of their translator) - see StageTickEnd
@@ -583,6 +762,18 @@ void StageTickEnd(Tick::Info& t) {
     {
         char line[320];
         if (View::ViewsChanged(line, sizeof(line))) ObsNote(T, "V %s", line);
+    }
+    // WP-31b: this machine's player changed (a client that left the session plays on as player 0 of its own epoch - WP-31a's
+    // second crash, 0x0045007C: the live view became player 0's selection while the live translator kept player 1's cursor
+    // mode): the live translator follows the new local player's translator object
+    const int lp = LocalPlayer();
+    if (lp != g_lastLocal) {
+        if (lp >= 0 && lp < kMaxPlayers && g_player[lp]) AlignLive(g_player[lp]);
+        ++g_n.localChanges;
+        Logger::Info("Coop: cmd - tick %u: this machine's player is now %d (was %d) - the live translator follows his translator object "
+                     "(cursor mode %u).", T, lp, g_lastLocal, static_cast<unsigned>(*reinterpret_cast<uint16_t*>(g_live + TR_Mode)));
+        ObsNote(T, "L local player %d (was %d)", lp, g_lastLocal);
+        g_lastLocal = lp;
     }
     // between the ticks: the local player's view (his selection, a working copy of his F) - drawing and live input
     View::Enter(E, View::kLive);
@@ -711,6 +902,9 @@ uint32_t TakeSimulation(uint8_t* tr, uint8_t* ev, uint32_t cat, uint32_t code, u
     if (cat == 1) {
         if (tr[TR_PointerLock] && (code == 1 || code == 3)) send = false;   // the translator drops them itself
         if (!E[E_InputOn]) send = false;     // E+0x6C at the time it was taken is the sender's filter (§3.2)
+        // WP-31b: the pointer had rested for two passes (Run's counter 0x00547280 on the live translator) - what the drawing's
+        // action preview needed for the verdict the click reads (ClickPreview); read before the live translator sees the event
+        if (code == 3 && U32(tr, TR_Still) > 1) c.flags |= F_STILL;
     }
     // the live translator keeps its own state now (the swing's trail, the pointer, the modifiers) - nothing reaches
     // the engine or RHGame. Category 2 does not go there: its translator code writes the simulation itself
@@ -820,6 +1014,7 @@ void NoteListener(int which, const uint8_t* ev) {
     if (which == 0) ++g_n.evEngine; else ++g_n.evGame;
     if (g_exec) {
         if (which == 0) ++g_exec->engineEvents; else ++g_exec->gameEvents;
+        if (which == 0 && cat == 2 && code == 19) g_exec->centre = 1;    // WP-31b: the command's own centring (0x004C8120)
         uint32_t h = g_exec->listenerHash ? g_exec->listenerHash : 2166136261u;
         const uint32_t v[3] = { static_cast<uint32_t>(which), cat, code };
         for (uint32_t w : v) for (int b = 0; b < 4; ++b) { h ^= (w >> (8 * b)) & 0xFFu; h *= 16777619u; }
@@ -926,6 +1121,8 @@ void MakeObjects(uint8_t* game) {
     g_levelStarted = false;
     g_worldIn = false;
     g_seq = 0;
+    g_lastLocal = LocalPlayer();        // WP-31b: the player the live translator follows (a change later: AlignLive)
+    std::memset(g_pp, 0, sizeof(g_pp));  // WP-31b: no pointer known in a new level
     Valid::LevelReset();                // WP-21c: a new RHGame - the set of its party's ids starts anew
     g_ok = ok;
     if (ok) SetLiveTranslator(live);     // LiveTranslator() = the live object for the whole level
@@ -1144,14 +1341,16 @@ void Describe(char* out, size_t size) {
                   "objects=%d live=%08X world=%08X p0=%08X levelTick=%u D=%d open=%d queued=%d captured=%u merged=%u notSent=%u "
                   "local=%u internal=%u block=%u unknown=%u argDrop=%u postInit=%u replayDrop=%u session=%u saves=%u loads=%u "
                   "executed=%u skipped=%u routed=%u hidden=%u injected=%u evEngine=%u evGame=%u liveSimAtListener=%u swings=%u "
-                  "s2w=%u dialogs=%u inPhase=%u tickBlocks=%u(%s) fight=%d anomalies=%u made=%u freed=%u kept0=%u viewRoutes=%u",
+                  "s2w=%u dialogs=%u inPhase=%u tickBlocks=%u(%s) fight=%d anomalies=%u made=%u freed=%u kept0=%u viewRoutes=%u "
+                  "previews=%u/%u(%s) camCentred=%u camOther=%u localChanges=%u framePreviews=%u liveHoversSkipped=%u",
                   g_ok ? 1 : 0, static_cast<unsigned>(reinterpret_cast<uintptr_t>(g_live)),
                   static_cast<unsigned>(reinterpret_cast<uintptr_t>(g_world)), static_cast<unsigned>(reinterpret_cast<uintptr_t>(g_player[0])),
                   g_levelTick, Delay(), g_open.n, queued, g_n.captured, g_n.merged, g_n.notSent, g_n.local, g_n.internal, g_n.block,
                   g_n.unknown, g_n.argDrop, g_n.postInit, g_n.replayDrop, g_n.sessionTaken, g_n.saves, g_n.loads, g_n.executed,
                   g_n.skipped, g_n.routed, g_n.hidden, g_n.injected, g_n.evEngine, g_n.evGame, g_n.liveSimAtListener, g_n.swings,
                   g_n.s2w, g_n.dialogs, g_n.dialogsInPhase, g_n.tickBlocks, g_tickBlockReplay ? "replay" : "skip", g_fightLast ? 1 : 0,
-                  g_n.anomalies, g_n.made, g_n.freed, g_n.kept0, g_n.viewRoutes);
+                  g_n.anomalies, g_n.made, g_n.freed, g_n.kept0, g_n.viewRoutes, g_n.previewsValid, g_n.previews,
+                  ClickPreviewOn() ? "on" : "off", g_n.camCentred, g_n.camOther, g_n.localChanges, g_n.framePreviews, g_n.liveHoversSkipped);
 }
 
 void DescribeTranslators(char* out, size_t size) {
@@ -1233,6 +1432,9 @@ bool SetCamera(float x, float y) {
 
 void SetTickBlockReplay(bool on) { g_tickBlockReplay = on; }
 bool TickBlockReplay() { return g_tickBlockReplay; }
+void SetClickPreview(bool on) { g_previewOn = on; }
+bool ClickPreviewOn() { return g_previewOn && g_hoverOk; }
+uint8_t* GameObject() { return g_ok ? g_game : nullptr; }
 
 bool AddDialogObserver(DialogFn fn) {
     if (!fn) return false;
@@ -1286,6 +1488,21 @@ bool Install() {
         swing = "own hook";
     }
     ClaimDialog(&OnDialogPoint, "coop_cmd");
+    // WP-31b: the hover 0x004DD410 is called (not hooked) for an armed action's click - its first bytes as read from the file
+    g_hoverOk = std::memcmp(reinterpret_cast<const void*>(kAddrHover), kPrologHover, sizeof(kPrologHover)) == 0;
+    if (!g_hoverOk) Logger::Error("Coop: cmd - 0x004DD410 (the hover) does not start with the expected bytes - an armed action's click is NOT previewed "
+                                  "in the command (its +0x471A stays as F left it).");
+    else if (!HookGame(kAddrHover, kPrologHover, sizeof(kPrologHover), reinterpret_cast<void*>(&Hook_Hover), reinterpret_cast<void**>(&o_Hover),
+                       "hover (the drawing's call in an action's mode)", "coop_cmd")) {
+        o_Hover = nullptr;
+        Logger::Error("Coop: cmd - the hover 0x004DD410 could not be hooked - the drawing's hover of an armed action still runs between the ticks "
+                      "(a LOCAL -> SIMULATION channel, docs\\coop\\WP-31b.md).");
+    }
+    if (g_hoverOk && !HookGame(kAddrFrameAim, kPrologFrameAim, sizeof(kPrologFrameAim), reinterpret_cast<void*>(&Hook_FrameAim),
+                               reinterpret_cast<void**>(&o_FrameAim), "action aim 0x004C9DA0 (the drawing's call in an action's mode)", "coop_cmd")) {
+        o_FrameAim = nullptr;
+        Logger::Error("Coop: cmd - 0x004C9DA0 could not be hooked - the drawing's aim of an armed action still runs between the ticks.");
+    }
     if (!Tick::AddStage(Tick::kCommands, "cmd: the commands of T from the lockstep (coop_session), world translator in", &StageCommands, nullptr) ||
         !Tick::AddStage(Tick::kLiveBack, "cmd: live translator back, the Tick block seen", nullptr, &StageTickEnd)) {
         Logger::Error("Coop: cmd - a tick stage of the command core could not be registered - see the line above.");

@@ -116,7 +116,8 @@
 #                                            Enter, click at the middle of the frame - as G0's probe and WP-22's syncrun did
 #   -Actions may hold "co resync" (the host's SYNC now), "co load SLOT" (the host's level change), "co syncbad" (client)
 # WP-31a (docs\coop\WP-31a.md): two players acting
-#   -Pair ... [-PairScenario name]           tools\coop_scn\<name>.pscn: lines "T host|client co ..." - joined to -Actions (each
+#   -Pair ... [-PairScenario name]           tools\coop_scn\<name>.pscn: lines "T host|client co ..." (WP-31b: or "shot NAME",
+#                                            the frame as <mirror>\tools\out\harness\NAME.bmp) - joined to -Actions (each
 #                                            fires when that instance's session tick reaches T); e.g. f2_two.pscn
 #   -Pair ... [-ClientPlay]                  the client replays ITS recording (co play <s2> <tag>: coop_<s2>_cmds.txt in its
 #                                            harness folder) instead of recording - with the host's replay (-Session of a
@@ -1611,7 +1612,8 @@ function Invoke-Pair {
         foreach ($line in @(Get-Content -LiteralPath $scnFile)) {
             $l = ($line -replace '#.*$', '').Trim()
             if (-not $l) { continue }
-            if ($l -notmatch '^(\d+)\s+(host|client)\s+(co [A-Za-z0-9 ._-]+)$') { throw "-PairScenario ${PairScenario}: not 'T host|client co ...': '$line'" }
+            # WP-31b: also "shot NAME" (the harness's frame -> <mirror>\tools\out\harness\NAME.bmp)
+            if ($l -notmatch '^(\d+)\s+(host|client)\s+((?:co|shot) [A-Za-z0-9 ._-]+)$') { throw "-PairScenario ${PairScenario}: not 'T host|client co ...|shot NAME': '$line'" }
             $who = if ($matches[2] -eq 'host') { $hn } else { $cn }
             $actionList += [pscustomobject]@{ At = [int]$matches[1]; Who = $who; Cmd = $matches[3].Trim(); Done = $false; Ms = 0 }
         }

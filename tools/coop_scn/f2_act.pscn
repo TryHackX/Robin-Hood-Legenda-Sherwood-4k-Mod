@@ -1,0 +1,66 @@
+# f2_act.pscn - WP-31b (docs\coop\WP-31b.md): both players use their heroes' ACTIONS on fixture F2 (Nottingham at night,
+# four heroes at world ~980,3310: 1 Robin a=1,2,4; 2 Stuteley a=17,11,18; 3 Sly a=20,13; 4 Merlin a=1,6 - "co acts").
+# The host (player 0) plays Stuteley: slot 0 = id 17, a throw at a point (cursor mode 17, the preview type 9 - its click
+# needs the preview's verdict E+0x471A: ClickPreview in the command). The client (player 1) plays Merlin, slot 1 = id 6 (a
+# two-click action, mode 6) on another hero, then takes Robin and his bow (slot 0, id 1, mode 1, type 5) at the man by the
+# house. Both arm by key in the same ticks (WP-31a: both machines crashed), aim and click in the same ticks, stroke (press,
+# three moves, release - the sword gesture's path; F2 has no fight, so a frame), cancel with the right button, and walk.
+#   tools\coop_lab.ps1 -Pair -Names A,B -Fixture F2 -LoadSlot Continue -HostRec -Session a1 -SessionB a1-c -PairScenario f2_act -Ticks 2600
+30   host   co hero 2
+30   client co hero 4
+60   host   co acts
+60   client co acts
+100  host   co act 0
+100  client co act 1
+140  host   co views
+140  client co views
+200  host   co hclick 2 -80 -60
+200  client co hclick 3 0 -25
+320  host   co acts
+320  client co acts
+340  host   co views
+340  client co views
+400  host   shot wp31b_f2act_host1
+400  client shot wp31b_f2act_client1
+# the client takes Robin and his bow; the host throws again, the other way
+500  client co hero 1
+540  host   co act 0
+540  client co act 0
+580  host   co hclick 2 60 -80
+580  client co wclick 1002 3020
+700  host   co acts
+700  client co acts
+700  host   co views
+700  client co views
+760  host   shot wp31b_f2act_host2
+760  client shot wp31b_f2act_client2
+# strokes by both in the same ticks (press, three moves, release)
+900  host   co hdrag 2 -40 -60 40 -20
+900  client co hdrag 1 40 -60 -40 -20
+1000 host   co views
+1000 client co views
+# armed again, cancelled with the right button
+1100 host   co act 0
+1100 client co act 0
+1140 host   co hclick 2 -30 -60 R
+1140 client co hclick 1 30 -60 R
+1200 host   co acts
+1200 client co acts
+1300 client co hero 4
+1320 host   co hclick 2 20 -90
+1320 client co hclick 4 -20 -90
+# the client's action on the HOST's hero (a target may be anybody's hero, docs\COOP_PLAN.md 5.3)
+1500 host   co act 0
+1500 client co act 1
+1540 host   co hclick 2 -70 40
+1540 client co hclick 2 0 -25
+1700 host   co acts
+1700 client co acts
+1800 host   co views
+1800 client co views
+2100 host   co hclick 2 40 -40
+2100 client co hclick 4 -40 -40
+2300 host   co views
+2300 client co views
+2500 host   co acts
+2500 client co acts

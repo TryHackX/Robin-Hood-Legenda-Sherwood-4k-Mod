@@ -1,0 +1,24 @@
+# f2_act_probe.pscn - WP-31b (docs\coop\WP-31b.md): a short look at the actions on fixture F2 - which action ids the four
+# heroes carry (co acts), both players arm slot 0 by key in the same tick (the run of WP-31a that crashed both machines),
+# per-player action state (co views: act=), then a click each near his hero with the action armed (the preview in the
+# command, R lines pv=) and the frames of both (shot).
+30   host   co hero 2
+30   client co hero 4
+60   host   co acts
+60   client co acts
+100  host   co act 0
+100  client co act 0
+140  host   co acts
+140  client co acts
+140  host   co views
+140  client co views
+180  host   shot wp31b_probe_host
+180  client shot wp31b_probe_client
+240  host   co hclick 2 -80 -60
+240  client co hclick 4 80 -60
+300  host   co acts
+300  client co acts
+300  host   co views
+300  client co views
+360  host   shot wp31b_probe_host2
+360  client shot wp31b_probe_client2

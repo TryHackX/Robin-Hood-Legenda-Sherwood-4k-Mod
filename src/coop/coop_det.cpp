@@ -105,6 +105,7 @@ const char* const kWhereName[W_COUNT] = { "command entry", "tick entry", "before
 uint32_t g_waitBy[W_COUNT] = {};
 bool     g_pathStuck = false;          // a wait timed out: no more waiting until the thread is seen idle again
 volatile LONG g_seqZeroed = 0;          // WP-INT-1: sequence elements whose +0x74 / +0x90 were set to 0 (co det seqZeroed=)
+volatile LONG g_newZeroed = 0;          // WP-31b: blocks of the game's operator new set to 0 (co det newZeroed=)
 uint32_t g_rectValid = 0;              // path steps whose rectangle from the game was valid (+0x10 != 0)
 uint32_t g_stepOutsideTick = 0;
 uint32_t g_noiseSourcesMax = 0;        // the most sound sources hidden from one noise call
@@ -463,7 +464,13 @@ constexpr int kDrawSlot = 0x24;                               // the element's d
 constexpr uintptr_t kDrawPc  = 0x00491570;                    // PC draw: [el+0x12] == 0 -> +0x71 = +0x70 = 0 (0x004917E9)
 constexpr uintptr_t kDrawNpc = 0x00486A80;                    // NPC / soldier draw (3 vtables): the same (0x00486AE9)
 
-struct Vol { uint8_t* el; uint32_t id; uint32_t a0; uint16_t a4; uint8_t f70, f71, b92; };
+// WP-31b: and a hero's AIM (PCs, type 0xC) - the armed action's preview 0x004D9700, run by the DRAWING's hover 0x004DD410 for the local
+// player, turns his first selected hero towards the pointer and poses him (measured on F2 after arming by key: the sprite's
+// facing S+0xD8 and animation S+0x184..0x189, +0x13C, +0x148 - in the light hash - and S+0xDA (the full hash); a remote player's hero was never posed
+// here, the local one only here). Between the ticks that is the local view; the tick must not see it (an action's click
+// poses the hero in the command, ClickPreview in coop_cmd, the same on every machine)
+struct Vol { uint8_t* el; uint32_t id; uint32_t a0; uint16_t a4; uint8_t f70, f71, b92; uint8_t aim; uint8_t face[4]; uint8_t anim[6]; uint8_t f13C, f148; };
+constexpr int EL_Type = 0x04, EL_Sprite = 0x50, EL_Aim13C = 0x13C, EL_Aim148 = 0x148, S_Face = 0xD8, S_Anim = 0x184;
 Vol      g_vol[kVolMax];                 // the snapshot after the last tick
 int      g_volN = 0;
 bool     g_volValid = false;
@@ -519,6 +526,14 @@ int ReadVolatile(Vol* buf) {
             v.b92 = el[EL_Hover];
             v.a0 = *reinterpret_cast<const uint32_t*>(el + EL_HoverA0);
             v.a4 = *reinterpret_cast<const uint16_t*>(el + EL_HoverA4);
+            const uint8_t* S = *reinterpret_cast<uint8_t* const*>(el + EL_Sprite);
+            v.aim = ((*reinterpret_cast<const uint32_t*>(el + EL_Type) & 0xF) == 0xC && S) ? 1 : 0;  // a PC (a hero) with a sprite
+            if (v.aim) {
+                std::memcpy(v.face, S + S_Face, 4);
+                std::memcpy(v.anim, S + S_Anim, 6);
+                v.f13C = el[EL_Aim13C];
+                v.f148 = el[EL_Aim148];
+            }
         }
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return -1;
@@ -527,7 +542,7 @@ int ReadVolatile(Vol* buf) {
 }
 
 // buf back into the elements still there (same address, same id); the counters say what differed
-struct BackCount { uint32_t f70, f71, b92, a0, a4, missing; };
+struct BackCount { uint32_t f70, f71, b92, a0, a4, missing, aim; };
 bool WriteVolatile(const Vol* buf, int n, BackCount& c) {
     __try {
         for (int i = 0; i < n; ++i) {
@@ -539,6 +554,15 @@ bool WriteVolatile(const Vol* buf, int n, BackCount& c) {
             if (el[EL_Hover] != v.b92) { el[EL_Hover] = v.b92; ++c.b92; }
             if (*reinterpret_cast<uint32_t*>(el + EL_HoverA0) != v.a0) { *reinterpret_cast<uint32_t*>(el + EL_HoverA0) = v.a0; ++c.a0; }
             if (*reinterpret_cast<uint16_t*>(el + EL_HoverA4) != v.a4) { *reinterpret_cast<uint16_t*>(el + EL_HoverA4) = v.a4; ++c.a4; }
+            uint8_t* S = *reinterpret_cast<uint8_t**>(el + EL_Sprite);
+            if (v.aim && S) {
+                bool back = false;
+                if (std::memcmp(S + S_Face, v.face, 4) != 0) { std::memcpy(S + S_Face, v.face, 4); back = true; }
+                if (std::memcmp(S + S_Anim, v.anim, 6) != 0) { std::memcpy(S + S_Anim, v.anim, 6); back = true; }
+                if (el[EL_Aim13C] != v.f13C) { el[EL_Aim13C] = v.f13C; back = true; }
+                if (el[EL_Aim148] != v.f148) { el[EL_Aim148] = v.f148; back = true; }
+                if (back) ++c.aim;
+            }
         }
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
@@ -609,6 +633,7 @@ void RestoreVolatile(uint8_t* E) {
     g_volValid = false;     // one use: the next command phase needs the next tick's snapshot
     const int z = FrameEffect(E);
     g_vs.changed70 += c.f70; g_vs.changed71 += c.f71; g_vs.changed92 += c.b92; g_vs.changedA0 += c.a0; g_vs.changedA4 += c.a4;
+    g_vs.changedAim += c.aim;
     g_vs.missing += c.missing;
     g_vs.lastFlags = c.f70 + c.f71;
     g_vs.lastHover = c.b92 + c.a0 + c.a4;
@@ -909,7 +934,7 @@ void Describe(char* out, size_t size) {
                             "shared=c%llu/t%llu/l%llu/p%llu local=sound%llu/render%llu/live%llu otherThreads=%llu srand=%u saveSeeds=%u "
                             "path=steps%u/starts%u/waits%u(cmd%u tick%u before%u after%u start%u api%u)/timeouts%u/avg%.1fus/max%lluus "
                             "rectValid=%u stepOutsideTick=%u zoomTicks=%u zoomByTick=%u noise=%s(phase%u/live%u, sources hidden up to %u) "
-                            "voice=%s(phase%u/live%u) loads=%u liveAfterLoad=%u seqZeroed=%ld x87 entries=%u forced=%u last=%04X",
+                            "voice=%s(phase%u/live%u) loads=%u liveAfterLoad=%u seqZeroed=%ld newZeroed=%ld x87 entries=%u forced=%u last=%04X",
                             g_hRand ? 1 : 0, g_hSrand ? 1 : 0, g_hTime ? 1 : 0, g_hStep ? 1 : 0, g_hStart ? 1 : 0, g_hNoise ? 1 : 0,
                             g_hSay ? 1 : 0, g_seed,
                             SharedState(), static_cast<unsigned long long>(s.shared[0]), static_cast<unsigned long long>(s.shared[1]),
@@ -921,7 +946,7 @@ void Describe(char* out, size_t size) {
                             s.pathWaits ? static_cast<double>(s.pathWaitUs) / s.pathWaits : 0.0, static_cast<unsigned long long>(s.pathWaitMaxUs),
                             g_rectValid, g_stepOutsideTick, s.zoomTicks, s.zoomByTick, g_noiseGame ? "game" : "det", s.noisePhase, s.noiseLive,
                             g_noiseSourcesMax, g_voiceGame ? "game" : "det", s.voicesPhase, s.voicesLive, s.loads, s.liveAfterLoad,
-                            static_cast<long>(g_seqZeroed), s.cwEntries, s.cwForced, s.cwLast);
+                            static_cast<long>(g_seqZeroed), static_cast<long>(g_newZeroed), s.cwEntries, s.cwForced, s.cwLast);
     for (int p = 0; p < P_COUNT && pos > 0 && static_cast<size_t>(pos) < size; ++p) {
         const CwSeen& c = g_cw[p];
         pos += std::snprintf(out + pos, size - static_cast<size_t>(pos), " cw[%d]=", p);
@@ -934,9 +959,9 @@ void Describe(char* out, size_t size) {
     if (pos > 0 && static_cast<size_t>(pos) < size) {
         const VolatileStats& v = g_vs;
         std::snprintf(out + pos, size - static_cast<size_t>(pos),
-                      " volatile=%s(snapshots%u restores%u noSnapshot%u elements%d put-back 70:%u 71:%u 92:%u A0:%u A4:%u frameZeroed%u missing%u "
+                      " volatile=%s(snapshots%u restores%u noSnapshot%u elements%d put-back 70:%u 71:%u 92:%u A0:%u A4:%u aim:%u frameZeroed%u missing%u "
                       "dialogs%u/%u/%u)", g_volOn ? "on" : "off", v.snapshots, v.restores, v.noSnapshot, v.elements, v.changed70, v.changed71,
-                      v.changed92, v.changedA0, v.changedA4, v.frameZeroed, v.missing, v.dialogSaves, v.dialogRestores, v.dialogSkipped);
+                      v.changed92, v.changedA0, v.changedA4, v.changedAim, v.frameZeroed, v.missing, v.dialogSaves, v.dialogRestores, v.dialogSkipped);
     }
     const size_t used = std::strlen(out);
     if (g_probe.on && used < size) {
@@ -953,6 +978,27 @@ void Describe(char* out, size_t size) {
 // its place" (message 0x2D) on one machine and not on the other: SAStart, level tick 504 against 512 - the divergence
 // at 516 of WP-22. In co-op both fields are 0 before every one of those constructors runs (the value fresh memory has;
 // the two that set them still do, the copy 0x005898C3 copies them).
+// WP-31b: and EVERY block of the game's operator new (0x006428B5 = _nh_malloc(size, 1)) starts at 0. The first armed
+// actions in two instances (F2: a bow shot, a thrown stone) made the full hash's core differ with the light hash equal in
+// every tick: the arrow / stone element (el+0x74 Vec3 via 0x005DF510, its sprite +0xF8, +0xFC, +0x11C, +0x190, +0x1CC)
+// and the shot's trajectory held by the hero (a node's u32 at 0x004B777F, the path object 0x00521210 at +0xBC:
+// +0x24 / +0x28 / +0x2C / +0x34 ...) were serialized with what the heap left there - a pointer on one machine, 0x16 on the
+// other. Fresh memory set to 0 is what those constructors leave nothing in, the same everywhere (and reads of such
+// fields by the logic - the AI's +0x90 above - see the same value); a block that is filled anyway costs a memset.
+constexpr uintptr_t kAddrNew = 0x006428B5;
+const uint8_t kPrologNew[] = { 0x6A, 0x01, 0xFF, 0x74, 0x24, 0x08 };
+using PFN_New = void*(__cdecl*)(uint32_t size);
+PFN_New o_new = nullptr;
+bool g_hNew = false;
+void* __cdecl Hook_New(uint32_t size) {
+    void* p = o_new(size);
+    if (p && size) {
+        std::memset(p, 0, size);
+        InterlockedIncrement(&g_newZeroed);
+    }
+    return p;
+}
+
 struct SeqCtorDef { uintptr_t addr; uint8_t h0, h1; int args; };
 constexpr SeqCtorDef kSeqCtors[] = {
     { 0x00588270, 0x38, 0xC3, 0 }, { 0x00588310, 0x58, 0xC3, 3 }, { 0x005883A0, 0x83, 0xC3, 8 }, { 0x00588460, 0x98, 0xC3, 7 },
@@ -1022,6 +1068,9 @@ bool Install() {
                         reinterpret_cast<void**>(&o_noise), "NPC ambient noise", "coop_det");
     g_hSay   = HookGame(kAddrSay, kPrologSay, sizeof(kPrologSay), reinterpret_cast<void*>(&Hook_Say),
                         reinterpret_cast<void**>(&o_say), "voice line with an owner", "coop_det");
+    g_hNew   = HookGame(kAddrNew, kPrologNew, sizeof(kPrologNew), reinterpret_cast<void*>(&Hook_New),
+                        reinterpret_cast<void**>(&o_new), "operator new (fresh blocks at 0, WP-31b)", "coop_det");
+    if (!g_hNew) Logger::Warn("Coop: det - operator new 0x006428B5 not hooked: fresh game objects keep the heap's bytes (the full hash may differ).");
     const int seqHooks = InstallSeqCtors();   // WP-INT-1
     if (seqHooks != kSeqCtorCount) Logger::Warn("Coop: det - only %d of %d sequence element constructors hooked: +0x74 / +0x90 may hold heap garbage.", seqHooks, kSeqCtorCount);
     Tick::AddStage(Tick::kCommands, "det: x87 word, path thread idle (before the command phase)", &StageCmdEntry, nullptr);

@@ -77,6 +77,8 @@ namespace Coop::Cmd {
         uint8_t  sw17;             // and the switch +0x17 (category 0 code 39)
         bool     camKept;          // the command moved the camera and the change stayed (the local player's centring)
         float    camAfter[2];
+        uint8_t  centre;           // WP-31b: category 2 code 19 (centring on a hero) reached the engine's listener
+        uint8_t  preview;          // WP-31b: an armed action's click previewed first (ClickPreview): 0 no, 1 verdict 0, 2 verdict 1
     };
     struct Observer {
         void (*frameClosed)(const Item* items, int n, uint32_t frame);   // the local player's frame closed (n may be 0)
@@ -127,6 +129,9 @@ namespace Coop::Cmd {
     bool  SetCamera(float x, float y);          // 0x004DB7F0 with the point inside the map; game thread
     void  SetTickBlockReplay(bool on);          // the Tick block 0x004C7633 replayed per player after the tick, in his
     bool  TickBlockReplay();                    // view - on by default since WP-31a (§12 default 8); co tickblock skip = off
+    void  SetClickPreview(bool on);             // WP-31b: an armed action's click previewed in the command (default on)
+    bool  ClickPreviewOn();
+    uint8_t* GameObject();                      // the RHGame the translator objects belong to (nullptr outside a level)
 
     // ---- for later modules: the dialog loop opened inside a phase (§3.3; det / cam / view put their part aside) ----
     using DialogFn = void (*)(bool entering, Ctx phase);

@@ -28,8 +28,9 @@ const uint8_t kStartProlog[] = { 0x53, 0x56, 0x8B, 0xF1, 0x33, 0xDB, 0x38, 0x9E,
 constexpr DWORD kArmCode = 0xE0C0DB57;               // our software exception (method B): the pending registers in
 constexpr int kStageArm = 390, kStageEngine = 599, kStageEngineOver = 1, kStageDisarm = 999, kPassPriority = 600;
 
-enum Base : uint8_t { B_E = 0, B_L, B_W, B_P, B_H, B_A, B_S };
-const char kBaseChar[] = "ELWPHAS";     // S[n] = the sprite object of hero n ([hero+0x50]: position, animation)
+enum Base : uint8_t { B_E = 0, B_L, B_W, B_P, B_H, B_A, B_S, B_O };
+const char kBaseChar[] = "ELWPHASO";    // S[n] = the sprite object of hero n ([hero+0x50]: position, animation);
+                                         // O = the armed action's object [E+0x4724] (WP-31b)
 
 struct Known { const char* name; uint8_t base; uint32_t off; uint8_t len; const char* what; };
 const Known kKnown[] = {
@@ -545,6 +546,9 @@ uintptr_t Resolve(const Field& f, uint8_t* E) {
             if (!hero || !ReadMem(hero + 0x50, &b, sizeof(b))) return 0;
             break;
         }
+        case B_O:
+            if (!E || !ReadMem(reinterpret_cast<uintptr_t>(E) + 0x4724, &b, sizeof(b))) return 0;
+            break;
         default: return 0;
     }
     if (!b) return 0;

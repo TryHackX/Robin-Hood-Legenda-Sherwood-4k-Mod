@@ -75,6 +75,8 @@ volatile bool g_wander = false;
 uint32_t g_wanderSeed = 1;
 uint32_t g_wanderPass = 0;
 volatile uint32_t g_requestsDone = 0, g_requestsFailed = 0;
+float    g_camTrace[2] = {};               // WP-31b: the local camera last written as a "K" line
+bool     g_camTraceValid = false;
 
 uint8_t* Engine() { return *reinterpret_cast<uint8_t* const volatile*>(kAddrEnginePtr); }
 
@@ -281,6 +283,7 @@ void StartSession(bool play, uint32_t T, uint8_t* E) {
                      play ? (g_camRec ? ", cam=rec" : ", cam=local") : "");
     }
     g_mode = play ? M_PLAY : M_REC;
+    g_camTraceValid = false;
     Logger::Warn("Coop: test - %s session '%s'%s%s started at level tick %u (engine tick %u, D=%d)%s.", play ? "replay" : "record", g_name,
                  play ? " tag " : "", play ? g_tag : "", T, engineTick, Cmd::Delay(),
                  play ? (g_camRec ? " - the camera follows the recording" : " - the camera stays this instance's") : "");
@@ -367,15 +370,27 @@ void OnExecuted(const ExecInfo& x) {
     pos += std::snprintf(line + pos, sizeof(line) - pos, " ev=%d/%d/%08X rt=%d sel=", x.engineEvents, x.gameEvents, x.listenerHash, x.routed);
     for (int i = 0; i < x.nSel && i < 8; ++i) pos += std::snprintf(line + pos, sizeof(line) - pos, "%s%u", i ? "," : "", x.sel[i]);
     if (x.nSel == 0) pos += std::snprintf(line + pos, sizeof(line) - pos, "-");
-    std::snprintf(line + pos, sizeof(line) - pos, " mode=%u sw17=%u cam=%s", x.mode, x.sw17, x.camKept ? "kept" : "back");
+    pos += std::snprintf(line + pos, sizeof(line) - pos, " mode=%u sw17=%u cam=%s", x.mode, x.sw17, x.camKept ? "kept" : "back");
+    if (x.preview) std::snprintf(line + pos, sizeof(line) - pos, " pv=%u", x.preview - 1u);    // WP-31b: an armed action's click
     WriteCompared('R', line);
     ++g_written;
 }
 
-void OnTickDone(uint32_t T, uint8_t*) {
+void OnTickDone(uint32_t T, uint8_t* E) {
     Lock lock;
     if (g_mode != M_REC && g_mode != M_PLAY) return;
     g_ticks = T - g_tick0 + 1;
+    if (E && g_exec) {
+        // WP-31b, the camera trace (A3.3): the LOCAL camera between the ticks (stage 600 put the local view back), a line
+        // when it changed - a remote player's command must not move it, only this instance's own input or the session's targets
+        float cam[2];
+        std::memcpy(cam, E + 0x4738, 8);
+        if (!g_camTraceValid || std::memcmp(cam, g_camTrace, 8) != 0) {
+            std::fprintf(g_exec, "N %u K cam=%.2f,%.2f\n", T - g_tick0, cam[0], cam[1]);
+            std::memcpy(g_camTrace, cam, 8);
+            g_camTraceValid = true;
+        }
+    }
     if ((g_ticks % 25) == 0) {
         if (g_exec) std::fflush(g_exec);
         if (g_cmds) std::fflush(g_cmds);
@@ -503,7 +518,8 @@ bool Verbs(const char* verb, const char* args, char* out, size_t size) {
     if (!std::strcmp(verb, "testhelp")) {
         std::snprintf(out, size, "ok co rec NAME | co play NAME [TAG] [cam=rec|local] | co stop | co session | co wclick X Y [R] | "
                                  "co cam X Y | co hero N [add] | co hclick N DX DY [R] | co act SLOT | co drag X0 Y0 X1 Y1 | "
-                                 "co hdrag N DX0 DY0 DX1 DY1 | co wander on|off [SEED] | co tr | co tickblock replay|skip | co views");
+                                 "co hdrag N DX0 DY0 DX1 DY1 | co wander on|off [SEED] | co tr | co tickblock replay|skip | co views | "
+                                 "co acts | co preview on|off");
         return true;
     }
     if (!std::strcmp(verb, "rec") || !std::strcmp(verb, "play")) {
@@ -611,6 +627,47 @@ bool Verbs(const char* verb, const char* args, char* out, size_t size) {
         r.kind = R_ACT; r.a = static_cast<uint32_t>(slot);
         if (!AddRequest(r)) { std::snprintf(out, size, "err too many requests waiting"); return true; }
         std::snprintf(out, size, "ok the action key of slot %d at the end of this loop pass", slot);
+        return true;
+    }
+    if (!std::strcmp(verb, "acts")) {
+        // WP-31b: the party's actions - per hero: element id, the action ids of slots 0..2 ([[pc+0x5FC]+0x48+4s]), the HUD
+        // panel's enabled buttons ([pc+0x4EC] +0x348 / +0x430 / +0x518, 0x005D9A20), the panel in RHGame's strip (+0xCA9),
+        // the armed action [pc+0x500], the slot flags [pc+0x508..0x50D]; the cursor mode of each player's translator
+        size_t pos = static_cast<size_t>(std::snprintf(out, size, "ok acts"));
+        for (int i = 0; i < 8 && pos < size; ++i) {
+            const uint32_t h = ReadHero(i);
+            if (!h) break;
+            uint32_t id = 0, panel = 0, tab = 0, act[3] = {}, armed = 0;
+            uint8_t en[4] = {}, shown = 0, fl[6] = {};
+            ReadMem(h + 0x0C, &id, 4);
+            ReadMem(h + 0x4EC, &panel, 4);
+            ReadMem(h + 0x5FC, &tab, 4);
+            if (tab) ReadMem(tab + 0x48, act, 12);
+            ReadMem(h + 0x500, &armed, 4);
+            ReadMem(h + 0x508, fl, 6);
+            if (panel) { ReadMem(panel + 0x348, &en[0], 1); ReadMem(panel + 0x430, &en[1], 1); ReadMem(panel + 0x518, &en[2], 1);
+                         ReadMem(panel + 0xCA8, &en[3], 1); ReadMem(panel + 0xCA9, &shown, 1); }
+            pos += static_cast<size_t>(std::snprintf(out + pos, size - pos, " h%d=%u[a=%u,%u,%u en=%u%u%u/%u strip=%u arm=%u fl=%u%u%u%u%u%u]", i + 1, id, act[0], act[1],
+                                                     act[2], en[0], en[1], en[2], en[3], shown, armed, fl[0], fl[1], fl[2], fl[3], fl[4], fl[5]));
+        }
+        for (int p = 0; p < Cmd::kMaxPlayers && pos < size; ++p) {
+            uint16_t mode = 0;
+            const uint8_t* o = Cmd::PlayerObject(p);
+            if (o) ReadMem(reinterpret_cast<uintptr_t>(o) + 0xA2, &mode, 2);
+            pos += static_cast<size_t>(std::snprintf(out + pos, size - pos, "%sp%d:%u", p ? "," : " mode=", p, mode));
+        }
+        if (pos < size) {
+            uint16_t mode = 0;
+            if (const uint8_t* o = Cmd::LiveObject()) ReadMem(reinterpret_cast<uintptr_t>(o) + 0xA2, &mode, 2);
+            std::snprintf(out + pos, size - pos, ",live:%u preview=%s", mode, Cmd::ClickPreviewOn() ? "on" : "off");
+        }
+        return true;
+    }
+    if (!std::strcmp(verb, "preview")) {
+        char a[8] = {};
+        if (std::sscanf(args, "%7s", a) != 1 || (std::strcmp(a, "on") && std::strcmp(a, "off"))) { std::snprintf(out, size, "err usage: co preview on|off"); return true; }
+        Cmd::SetClickPreview(a[1] == 'n');
+        std::snprintf(out, size, "ok an armed action's click previewed in the command: %s", Cmd::ClickPreviewOn() ? "on" : "off");
         return true;
     }
     if (!std::strcmp(verb, "drag")) {

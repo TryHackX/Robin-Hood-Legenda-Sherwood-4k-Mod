@@ -132,5 +132,9 @@ namespace Coop::Sync {
     void RestoreProfile();
 
     void Describe(char* out, size_t size);          // "co sync"
+
+    // WP-LAN-1 (coop_lan): the game's main menu is up (its object alive; a dialog of it may be open) and no level runs.
+    // Game thread.
+    bool MainMenuUp();
 }
 #endif

@@ -1,0 +1,38 @@
+SherwoodCoopLAN – pierwsza próba wspólnej gry (co-op) w sieci domowej
+=====================================================================
+
+Dwa komputery w tej samej sieci domowej, na obu gra „Robin Hood: Legenda Sherwood” z GOG.
+PC = gospodarz (otwiera sesję), laptop = klient (dołącza). Pełna instrukcja krok po kroku:
+docs\coop\TEST_LAN_PL.md w folderze gry na PC.
+
+PC (gospodarz)
+  1. Dwuklik URUCHOM_HOST.cmd (bez „Uruchom jako administrator”).
+  2. Okno pokaże ADRES (np. 192.168.1.10), HASŁO i port 28100 – przepisz je na laptopie.
+  3. Gra uruchomi się z Twoimi ustawieniami (także HD). Wczytaj zapis MISJI
+     (Graj → Kontynuuj albo Wczytaj; nie obóz Sherwood). Po wczytaniu kliknij „Kontynuuj” w menu pauzy.
+  4. Na górze ekranu: „CO-OP: CZEKAM NA GRACZA”. Świat stoi, dopóki laptop nie dołączy.
+  5. Windows może zapytać o Zaporę dla Game.exe: zaznacz „Sieci prywatne” i kliknij „Zezwól na dostęp”.
+     Jeśli sieć na PC jest ustawiona jako „Publiczna”, laptop się nie połączy – przełącz ją na
+     „Prywatna” (Ustawienia → Sieć i Internet → Ethernet/Wi-Fi → Typ profilu sieci).
+
+Laptop (klient)
+  1. Dwuklik URUCHOM_KLIENT.cmd, wpisz adres i hasło z okna na PC.
+  2. Skrypt skopiuje grę do swojego folderu (gra w Program Files nie jest zmieniana), uruchomi ją.
+  3. W menu głównym NIC NIE KLIKAJ: napis „CO-OP: ŁĄCZENIE…”, potem „SYNCHRONIZACJA” –
+     gra sama wczyta stan gospodarza. Jeśli pojawi się menu pauzy, kliknij „Kontynuuj”.
+  4. Napis „CO-OP: GRA – D=3, PING … MS” = gracie razem.
+
+W grze
+  – każdy zaznacza SWOICH bohaterów; bohatera trzymanego przez drugiego nie da się zaznaczyć,
+    dopóki ten go nie odznaczy;
+  – na razie unikajcie: menu Esc i okien (zatrzymują obu), Alt+Tab (zatrzymuje drugiego),
+    klawiszy „cała drużyna”, przycisku panelu bohatera, obozu Sherwood.
+
+Koniec
+  Wyjdźcie z gry normalnie (Esc → Wyjdź). Okno skryptu samo przywróci pliki gry i zrobi plik
+  WYNIK_LAN_HOST_….zip / WYNIK_LAN_KLIENT_….zip (logi bez nazwy użytkownika i ścieżek).
+  Oba pliki skopiuj na PC do folderu gry, do release\coop\wyniki\.
+  Gdy okno skryptu zamknęło się za wcześnie: PRZYWROC.cmd przywróci wszystko.
+
+Twoje zapisy (DATA\Savegame) są tylko czytane – gra w co-op zapisuje do osobnego folderu
+Data\Savegame_coop, który po próbie trafia do _robocze\zapisy_coop_… w tej paczce.

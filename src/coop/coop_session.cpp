@@ -307,6 +307,12 @@ uint32_t  g_waitSig = 0;                // the host's "waiting for ..." line: lo
 bool      g_stopReq = false;            // the transport ended for good (Fatal, REJECT, JoinFailed, Left): stop it in the pulse
 char      g_stopWhy[160] = {};
 char      g_netEnd[200] = "-";          // the last reason the network ended (co net)
+// WP-LAN-1: how the network ended last (coop_lan's status line and its retry rule) - the events set the "next" pair, NetStop
+// moves it into the last end
+int       g_endKindNext = 4, g_endKind = 0;
+unsigned  g_endReasonNext = 0, g_endReason = 0, g_netEnds = 0;
+bool      g_holdForPlayer = false;      // host: the first epoch waits for a client (SetHoldForPlayer)
+uint32_t  g_holdLogged = 0;             // the load whose hold was logged
 double    g_lastNetPoll = 0.0, g_lastNetDesc = 0.0;
 NetCount  g_nc;
 Ident     g_id;
@@ -1443,6 +1449,12 @@ bool HostTryStart(Tick::Info& t) {
             Logger::Info("Coop: session - the host holds level tick %u: no H0 of a load yet (last load %u) - an epoch begins only from a load.",
                          Cmd::LevelTick(), li.serial);
         }
+        // WP-LAN-1: the first level of this process began without a load (a mission started, not loaded): the SYNC's own
+        // save and its load in place make that load (docs\COOP_PLAN.md §5.2 - CoopSync instead of Restart)
+        if (!have) {
+            if (g_hs.resyncAsked && !Sync::ResyncPending() && now - g_hs.askedMs > 15000.0) g_hs.resyncAsked = false;
+            if (!g_hs.resyncAsked) AskResync(SR_START, "the level began without a load");
+        }
         return false;
     }
     // never twice from one load (§3.5: never from the live state) - a new save and its load first
@@ -1462,6 +1474,16 @@ bool HostTryStart(Tick::Info& t) {
         }
         const uint8_t reason = g_hs.reason ? g_hs.reason : SR_START;
         if (!g_hs.askedMs) g_hs.askedMs = li.doneMs;
+        if (welcomed == 0 && g_holdForPlayer) {
+            // WP-LAN-1: the host waits at tick 0 of its load for the first client - his WELCOME brings the offer here
+            if (g_holdLogged != li.serial) {
+                g_holdLogged = li.serial;
+                Logger::Info("Coop: session - the host holds level tick %u (load %u '%s', H0 taken) for the first player - the SYNC of this "
+                             "load goes to him when he is welcomed.", Cmd::LevelTick(), li.serial, li.file);
+                LsLine("E hold-for-player load=%u\n", li.serial);
+            }
+            return false;
+        }
         if (welcomed == 0) {
             EpochPlan plan{};
             plan.epoch = NextEpochNumber(1);
@@ -1575,6 +1597,10 @@ bool HostTryStart(Tick::Info& t) {
     plan.deep = static_cast<uint16_t>(g_deepEvery < 0 ? 0 : (g_deepEvery > 0xFFFF ? 0xFFFF : g_deepEvery));
     Coop::Lock::RestoreSaved(t.engine, li.serial);            // WP-32: the SYNC save's lock table, when this load read that file
     if (!BeginEpochNow(t.game, &plan)) return false;    // the window is set inside, before SYNC_GO goes out
+    if (members != 1 && g_holdForPlayer) {
+        g_holdForPlayer = false;                            // WP-LAN-1: the first epoch with a client began
+        Logger::Info("Coop: session - the first epoch with a client began - the host no longer waits for a player at its loads.");
+    }
     const uint32_t seed = Det::SharedState();
     uint8_t lockTable[Coop::Lock::kTableBytes];
     Coop::Lock::Encode(t.engine, lockTable);                  // WP-32: the table of the epoch's start (non-members already free)
@@ -1984,6 +2010,8 @@ void ClientEvent(const NetEvent& ev) {
         case NetEventKind::Left: {
             if (ev.kind == NetEventKind::JoinFailed) ++g_nc.joinFails;
             const NetReason r = static_cast<NetReason>(ev.a);
+            g_endKindNext = ev.kind == NetEventKind::JoinFailed ? 1 : 2;
+            g_endReasonNext = ev.a;
             std::snprintf(g_stopWhy, sizeof(g_stopWhy), "%s: %s/%u%s", ev.kind == NetEventKind::JoinFailed ? "joining failed" : "left the session",
                           Net::ReasonText(r), ev.b, r == NetReason::AuthFailed ? " - zle haslo albo gospodarz odrzuca polaczenia" : "");
             g_stopReq = true;
@@ -2005,6 +2033,7 @@ void ClientEvent(const NetEvent& ev) {
                                  static_cast<unsigned>(Get16(m)), static_cast<unsigned>(ev.data.size()), m[W_PLAYER], kSessionProto, g_me);
                     std::snprintf(g_stopWhy, sizeof(g_stopWhy), "Inna wersja protokolu sesji u gospodarza (%u, tu %u) - zainstaluj te sama wersje moda.",
                                   static_cast<unsigned>(Get16(m)), kSessionProto);
+                    g_endKindNext = 3;
                     g_stopReq = true;
                     break;
                 }
@@ -2016,6 +2045,7 @@ void ClientEvent(const NetEvent& ev) {
                                  static_cast<unsigned long long>(g_id.digest));
                     std::snprintf(g_stopWhy, sizeof(g_stopWhy), "Gospodarz ma inna gre, dane albo ustawienia (tozsamosc %016llX, tu %016llX).",
                                   static_cast<unsigned long long>(hd), static_cast<unsigned long long>(g_id.digest));
+                    g_endKindNext = 3;
                     g_stopReq = true;
                     break;
                 }
@@ -2031,6 +2061,8 @@ void ClientEvent(const NetEvent& ev) {
                 char text[204];
                 CopyName(text, sizeof(text), ev.data.data() + 2, ev.data.size() - 2);
                 std::snprintf(g_stopWhy, sizeof(g_stopWhy), "REJECT %u: %.140s", ev.data[0], text);
+                g_endKindNext = 3;
+                g_endReasonNext = ev.data[0];
                 g_stopReq = true;
                 Logger::Warn("Coop: session - the host REFUSED this machine (%u): %s", ev.data[0], text);
             } else if (ev.type == T_SYNC_GO && ev.data.size() == kSyncGoLen) {
@@ -2103,6 +2135,11 @@ void NetStop(const char* why) {
                  "passwords %u.", why, RoleName(g_role), g_nc.polled, g_nc.msgs, g_nc.inputs, static_cast<unsigned long long>(s.bytesIn),
                  static_cast<unsigned long long>(s.bytesOut), s.authOk, s.authBadMac);
     std::snprintf(g_netEnd, sizeof(g_netEnd), "%s", why);
+    g_endKind = g_endKindNext;
+    g_endReason = g_endReasonNext;
+    g_endKindNext = 4;
+    g_endReasonNext = 0;
+    ++g_netEnds;
     g_role = NR_OFF;
     g_me = 0;
     g_joined = g_welcomed = false;
@@ -2180,8 +2217,13 @@ void NetStart(LONG req) {
         g_role = NR_OFF;
         std::snprintf(g_netEnd, sizeof(g_netEnd), "co %s refused: %s", host ? "host" : "join", Net::ResultText(r));
         Logger::Warn("Coop: session - %s.", g_netEnd);
+        g_endKind = 3;                          // WP-LAN-1: refused here (no password, an elevated process ...) - no retry
+        g_endReason = static_cast<unsigned>(r);
+        ++g_netEnds;
         return;
     }
+    g_endKindNext = 4;
+    g_endReasonNext = 0;
     std::snprintf(g_netEnd, sizeof(g_netEnd), "-");
     Logger::Info("Coop: session - the network starts as the %s: %s %s:%u, up to %d players, password %s, %s; D0=%u, the core every %ld ticks%s.",
                  host ? "HOST" : "CLIENT", host ? "listening on" : "joining", host ? (nc.bind[0] ? nc.bind : "*") : addr,
@@ -2984,6 +3026,54 @@ void Shutdown(const char* why) {
     if (!g_installed || !Coop::OnMainThread()) return;
     NetStop(why && why[0] ? why : "the session ends");
 }
+
+// ---- WP-LAN-1 (coop_lan) --------------------------------------------------------------------------------------------
+void GetLanState(LanState& o) {
+    o = LanState{};
+    if (!g_installed || !g_ls) return;
+    o.role = g_role == NR_HOST ? 1 : (g_role == NR_CLIENT ? 2 : 0);
+    o.inEpoch = g_ls->InEpoch();
+    if (o.inEpoch) {
+        for (uint8_t m = g_ls->Members(); m; m &= static_cast<uint8_t>(m - 1)) ++o.members;
+        o.delay = static_cast<int>(g_ls->Delay());
+        if (static_cast<LsGate>(g_gateKind) == LsGate::Wait) o.waitMs = g_gateWaitMs;
+    }
+    if (g_role == NR_HOST) {
+        o.listening = g_listening;
+        for (int s = 1; s < kMaxPlayers; ++s) {
+            const Peer& p = g_peer[s];
+            if (p.st == PS_AUTHED) ++o.authed;
+            else if (p.st == PS_WELCOMED) ++o.welcomed;
+            else if (p.st == PS_LOST) ++o.lost;
+            if (g_ps[s].offered && !g_ps[s].decided) o.syncing = true;
+            NetPeerStats ps{};
+            if (p.st == PS_WELCOMED && g_net && g_net->GetPeerStats(s, ps) && ps.rttAvgMs > o.rttMs) o.rttMs = ps.rttAvgMs;
+        }
+        if (g_hs.resyncAsked) o.syncing = true;
+    } else if (g_role == NR_CLIENT) {
+        o.welcomed = g_welcomed ? 1 : 0;
+        o.lost = (!g_joined && g_everLost) ? 1 : 0;
+        o.syncing = g_cs.pending;
+        NetPeerStats ps{};
+        if (g_net && g_net->GetPeerStats(0, ps)) o.rttMs = ps.rttAvgMs;
+    }
+    o.ends = g_netEnds;
+    o.endKind = g_netEnds ? g_endKind : 0;
+    o.endReason = g_endReason;
+    std::snprintf(o.endText, sizeof(o.endText), "%s", g_netEnd);
+}
+
+bool StartNet(bool host) {
+    if (!g_installed || !g_ls || g_role != NR_OFF || !Coop::OnMainThread()) return false;
+    {
+        Lock lock;
+        g_reqAddr[0] = 0;                       // a client joins [Coop] Address (test mode without one: 127.0.0.1)
+    }
+    NetStart(host ? REQ_HOST : REQ_JOIN);
+    return g_role != NR_OFF;
+}
+
+void SetHoldForPlayer(bool on) { g_holdForPlayer = on; }
 
 bool Install() {
     if (g_installed) return true;

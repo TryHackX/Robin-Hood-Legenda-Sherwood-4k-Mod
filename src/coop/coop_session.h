@@ -103,5 +103,31 @@ namespace Coop::Session {
     // WP-21c: coop_cmd's command stage refused a command at its execution (Valid::OnExecute -> Refuse: a protocol error of
     // its sender). The host drops that client in the next pulse; a client leaves a host that sent it. Game thread.
     void RefuseSender(int player, uint8_t reason, const char* why);
+
+    // WP-LAN-1 (coop_lan, docs\coop\WP-LAN-1.md): the session without the harness. Game thread only.
+    struct LanState {
+        int      role;          // 0 off, 1 host, 2 client
+        bool     listening;     // host: the listener is open
+        int      authed;        // host: clients in the handshake (before WELCOME)
+        int      welcomed;      // host: clients welcomed; client: 1 after WELCOME
+        int      lost;          // host: places waiting for a return; client: 1 while the link is lost
+        bool     inEpoch;
+        int      members;       // players of the running epoch
+        int      delay;         // D of the running epoch
+        unsigned rttMs;         // client: to the host; host: the largest of its clients
+        bool     syncing;       // host: a SYNC offered and not decided / asked; client: SYNC_BEGIN came, its epoch not begun
+        unsigned waitMs;        // the gate has waited this long for the others' frames (0 = it runs)
+        unsigned ends;          // the network ended this many times in this process
+        int      endKind;       // the last end: 0 none, 1 joining failed, 2 left the session, 3 refused (REJECT, protocol,
+                                // identity), 4 other
+        unsigned endReason;     // its NetReason (1, 2) / the REJECT's code (3)
+        char     endText[160];  // its text (REJECT: the host's reason, Polish ASCII)
+    };
+    void GetLanState(LanState& out);
+    // As "co host" / "co join" now ([Coop] and the test variables; a client joins [Coop] Address). false = the network
+    // runs already or did not start (the log says why).
+    bool StartNet(bool host);
+    // Host: an epoch waits at its load for the first client (no epoch of the host alone) until an epoch with a client began.
+    void SetHoldForPlayer(bool on);
 }
 #endif

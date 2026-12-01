@@ -86,6 +86,9 @@ namespace Coop {
         bool allowElevated;             // diagnostics only: network in a process with administrator rights
         unsigned tickMs;                // test mode: SHERWOODFIX_TICKMS (0 = the game's 40 ms)
         char enabledBy[16];             // "ini" / "env" / "default" (the log, "co stat")
+        // WP-LAN-1 (coop_lan): [Coop] AutoSession - the session without the harness: the host opens it at its first level,
+        // a client joins from the main menu (default 1; in test mode 0 unless the INI or SHERWOODFIX_COOP_AUTO=1 says so)
+        bool autoSession;
     };
     const Settings& Config();
     bool OnMainThread();                // the game's thread (the one DllMain ran on)

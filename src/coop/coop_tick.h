@@ -22,6 +22,7 @@ namespace Coop::Tick {
         kCloseFrame  = 100,   // session: the first attempt of T closes the frame T+D (Lockstep::Attempt), INPUT out (WP-21a)
         kGate        = 200,   // session: frames of T from every player? else the tick is skipped (WP-21a); test: co stall
         kLoadGate    = 250,   // sync: PostInitialize before tick 0, co load ... hold until co go; H0 (WP-13)
+        kLanStart    = 255,   // lan: [Coop] AutoSession - the host's network starts before the first epoch (WP-LAN-1)
         kEpochStart  = 260,   // session: no epoch and the load gate let the attempt through - an epoch begins (WP-21a)
         kGateLast    = 299,   // barrier: the hash before the next phase (test, WP-12)
         // ---- before o_EngineTick: the command phase, players in rotated order (context Command, set by coop_cmd)
@@ -72,6 +73,7 @@ namespace Coop::Tick {
         kPulseSession = 200,  // session states, epochs, frames passed on (WP-21a/b)
         kPulseSync    = 300,  // SYNC: file transfer, load without the menu (WP-13, WP-22)
         kPulseModal   = 400,  // background without the focus, modal windows, statuses (WP-40)
+        kPulseLan     = 450,  // [Coop] AutoSession: the host opens, the client joins and retries; the status line (WP-LAN-1)
         kPulseUi      = 500,  // overlay, panel page (WP-50)
     };
     using PulseFn = void (*)();

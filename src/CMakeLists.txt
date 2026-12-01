@@ -110,6 +110,7 @@ if(SHERWOODFIX_COOP)
         coop/coop_saveroot.cpp
         coop/coop_lockstep.cpp
         coop/coop_session.cpp
+        coop/coop_lan.cpp
         coop/coop_valid.cpp
         coop/coop_net.cpp
     )

@@ -1,0 +1,245 @@
+#include "coop_lan.h"
+
+#if SHERWOODFIX_COOP
+#include "coop_tick.h"
+#include "coop_cmd.h"
+#include "coop_sync.h"
+#include "coop_session.h"
+#include "coop_net.h"
+#include "../logger.h"
+#include "../settings_menu.h"
+
+#include <windows.h>
+#include <cstdarg>
+#include <cstdio>
+#include <cstring>
+
+// See coop_lan.h. Nothing here is made before DllMain (plain arrays only).
+namespace Coop::Lan {
+namespace {
+constexpr unsigned kRetryMs = 3000;         // a client's next attempt after a failed one
+constexpr unsigned kWaitShownMs = 600;      // the gate's wait shown in the line from this long on
+
+bool     g_installed = false;
+bool     g_auto = false;                    // [Coop] AutoSession
+bool     g_host = true;
+bool     g_hostTried = false;               // host: the network started (or refused) once - a new session = a new start of the game
+uint64_t g_nextTry = 0;                     // client: GetTickCount64 of the next attempt
+unsigned g_tries = 0;                       // client: attempts made
+unsigned g_seenEnds = 0;                    // the network's ends already classified
+bool     g_stopped = false;                 // client: no more attempts (a refusal that would not change by itself)
+char     g_stopWhy[160] = {};
+uint64_t g_lastBuild = 0;
+
+SRWLOCK  g_textLock = SRWLOCK_INIT;         // g_text: the game thread writes, the harness's thread reads ("co lan")
+char     g_text[200] = {};                  // the status line ("" = none)
+uint16_t g_colour = 0;
+int      g_lastKey = -1;                    // the line's kind last logged
+
+constexpr uint16_t kYellow = 0xFEEC, kGreen = 0x9FF3, kRed = 0xFB2C, kWhite = 0xDEFA;
+
+// a REJECT's / an end's text without the protocol's prefixes, kept printable for the panel's letters (ASCII)
+void Clean(const char* in, char* out, size_t size) {
+    size_t n = 0;
+    for (const char* p = in; *p && n + 1 < size; ++p) {
+        const unsigned char c = static_cast<unsigned char>(*p);
+        out[n++] = (c >= 32 && c < 127) ? static_cast<char>(c) : ' ';
+    }
+    out[n] = 0;
+}
+
+// client: does this end of the network stop the attempts? (a first join that failed, or the session left)
+bool Final(const Session::LanState& s) {
+    if (s.endKind == 3) return true;                            // REJECT, another protocol / game / data, refused here
+    if (s.endKind != 1) return false;                           // a session that ended: join again from the menu
+    switch (static_cast<NetReason>(s.endReason)) {
+        case NetReason::AuthFailed:                             // a wrong password (or the host bans this address)
+        case NetReason::HostAuthFailed:
+        case NetReason::Version:
+        case NetReason::Format:
+        case NetReason::NotCoop:
+        case NetReason::NotLoopback:
+        case NetReason::PasswordRequired:
+            return true;
+        default:
+            return false;                                       // not listening yet, a timeout, full, closed ...
+    }
+}
+
+void StartHost(const char* where) {
+    if (g_hostTried) return;
+    g_hostTried = true;
+    if (Session::StartNet(true)) {
+        Session::SetHoldForPlayer(true);
+        Logger::Info("Coop: lan - the host's session opened (%s): the network listens, the first epoch waits for a player.", where);
+    } else {
+        Logger::Warn("Coop: lan - the host's session did not open (%s) - see the session's line above; a new start of the game tries again.", where);
+    }
+}
+
+// stage 255 (before): the host's network at the latest here - stage 260 would begin an epoch of the host alone otherwise
+bool StageStart(Tick::Info&) {
+    if (g_auto && g_host && !g_hostTried && Cmd::LevelActive()) {
+        Session::LanState s;
+        Session::GetLanState(s);
+        if (s.role == 0) StartHost("tick stage 255");
+    }
+    return true;
+}
+
+void SetText(int key, uint16_t colour, const char* fmt, ...) {
+    char buf[sizeof(g_text)];
+    va_list ap;
+    va_start(ap, fmt);
+    std::vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    AcquireSRWLockExclusive(&g_textLock);
+    std::memcpy(g_text, buf, sizeof(g_text));
+    g_colour = colour;
+    ReleaseSRWLockExclusive(&g_textLock);
+    if (key != g_lastKey) {
+        g_lastKey = key;
+        Logger::Info("Coop: lan - status: %s", buf);
+    }
+}
+
+void BuildText(const Session::LanState& s) {
+    const Settings& c = Config();
+    if (s.inEpoch && s.members > 1) {
+        if (s.waitMs >= kWaitShownMs) {
+            SetText(1, kYellow, "CO-OP: CZEKAM NA DRUGIEGO GRACZA (%u S)", (s.waitMs + 500u) / 1000u);
+            return;
+        }
+        SetText(2, kGreen, "CO-OP: GRA - D=%d, PING %u MS", s.delay, s.rttMs);
+        return;
+    }
+    if (g_host) {
+        if (s.role == 1) {
+            if (s.lost > 0) SetText(10, kYellow, "CO-OP: GRACZ ROZLACZONY - CZEKAM NA JEGO POWROT");
+            else if (s.syncing) SetText(11, kYellow, "CO-OP: SYNCHRONIZACJA...");
+            else if (s.authed > 0) SetText(12, kYellow, "CO-OP: GRACZ SIE LACZY...");
+            else if (s.welcomed > 0 && Cmd::LevelActive()) SetText(18, kYellow, "CO-OP: GRACZ POLACZONY - ZAMKNIJ MENU PAUZY (KONTYNUUJ)");
+            else if (s.welcomed > 0) SetText(13, kYellow, "CO-OP: GRACZ POLACZONY - WCZYTAJ ZAPIS MISJI");
+            else if (s.inEpoch) SetText(14, kWhite, "CO-OP: GRASZ SAM - PORT %d", c.port);
+            else SetText(15, kYellow, "CO-OP: CZEKAM NA GRACZA - PORT %d", c.port);
+            return;
+        }
+        if (s.ends > 0) {
+            char why[120];
+            Clean(s.endText, why, sizeof(why));
+            SetText(16, kRed, "CO-OP: SESJA ZAKONCZONA - %s", why);
+            return;
+        }
+        SetText(17, kWhite, "CO-OP GOSPODARZ: WCZYTAJ ZAPIS MISJI - SESJA OTWORZY SIE SAMA");
+        return;
+    }
+    // client
+    if (g_stopped) {
+        SetText(20, kRed, "CO-OP: %s", g_stopWhy);
+        return;
+    }
+    if (s.role == 2) {
+        if (s.lost) SetText(21, kYellow, "CO-OP: POLACZENIE UTRACONE - PROBUJE WROCIC");
+        else if (s.syncing && Cmd::LevelActive()) SetText(29, kYellow, "CO-OP: SYNCHRONIZACJA - W MENU PAUZY KLIKNIJ KONTYNUUJ");
+        else if (s.syncing) SetText(22, kYellow, "CO-OP: SYNCHRONIZACJA - WCZYTUJE STAN GOSPODARZA");
+        else if (s.inEpoch) SetText(23, kWhite, "CO-OP: GRA - GOSPODARZ SAM");
+        else if (s.welcomed) SetText(24, kYellow, "CO-OP: POLACZONO - CZEKAM NA GOSPODARZA");
+        else SetText(25, kYellow, "CO-OP: LACZENIE Z %s:%d (PROBA %u)", c.address[0] ? c.address : "127.0.0.1", c.port, g_tries);
+        return;
+    }
+    if (Sync::MainMenuUp()) {
+        const bool notYet = s.endKind == 1 && static_cast<NetReason>(s.endReason) == NetReason::ConnectFailed;
+        SetText(26, kYellow, "CO-OP: LACZENIE Z %s:%d (PROBA %u)%s", c.address[0] ? c.address : "127.0.0.1", c.port, g_tries,
+                notYet ? " - GOSPODARZ JESZCZE NIE CZEKA" : "");
+        return;
+    }
+    if (s.ends > 0) SetText(27, kRed, "CO-OP: ROZLACZONO - WYJDZ DO MENU GLOWNEGO, BY POLACZYC PONOWNIE");
+    else SetText(28, kWhite, "CO-OP: POLACZE SIE Z MENU GLOWNEGO");
+}
+
+// pulse 450: the host's start, the client's attempts, the status line (every 100 ms)
+void Pulse() {
+    if (!g_auto) return;
+    const uint64_t now = GetTickCount64();
+    if (now - g_lastBuild < 100) return;
+    g_lastBuild = now;
+    Session::LanState s;
+    Session::GetLanState(s);
+    if (s.ends != g_seenEnds) {
+        g_seenEnds = s.ends;
+        if (!g_host) {
+            if (Final(s)) {
+                g_stopped = true;
+                char why[120];
+                Clean(s.endText, why, sizeof(why));
+                if (s.endKind == 1 && static_cast<NetReason>(s.endReason) == NetReason::AuthFailed) {
+                    std::snprintf(g_stopWhy, sizeof(g_stopWhy), "ZLE HASLO ALBO GOSPODARZ ODRZUCA POLACZENIA - SPRAWDZ HASLO I URUCHOM PONOWNIE");
+                } else {
+                    std::snprintf(g_stopWhy, sizeof(g_stopWhy), "ODRZUCONO - %s", why);
+                }
+                Logger::Warn("Coop: lan - the client stops its attempts: %s (the network's end: %s).", g_stopWhy, s.endText);
+            }
+            g_nextTry = now + kRetryMs;
+        }
+    }
+    if (g_host) {
+        if (!g_hostTried && s.role == 0 && Cmd::LevelActive() && Context() == Ctx::Live) StartHost("the level is there");
+    } else if (!g_stopped && s.role == 0 && now >= g_nextTry && Sync::MainMenuUp()) {
+        ++g_tries;
+        g_nextTry = now + kRetryMs;
+        if (!Session::StartNet(false)) Logger::Warn("Coop: lan - attempt %u to join did not start (see the session's line above).", g_tries);
+        else if (g_tries == 1 || (g_tries % 20) == 0) Logger::Info("Coop: lan - joining the host from the main menu (attempt %u).", g_tries);
+        Session::GetLanState(s);
+    }
+    BuildText(s);
+}
+
+// the facade's DrawOverlay (presenter, main thread): the line into the presented picture - write only
+void Overlay(uint8_t* dst, long pitch, bool dst8888, int w, int h) {
+    if (!g_auto || !dst || w < 320 || h < 200) return;
+    char text[sizeof(g_text)];
+    uint16_t colour;
+    AcquireSRWLockShared(&g_textLock);
+    std::memcpy(text, g_text, sizeof(text));
+    colour = g_colour;
+    ReleaseSRWLockShared(&g_textLock);
+    if (!text[0]) return;
+    const int scale = h >= 1000 ? 2 : 1;
+    // below the FPS line of [Debug] ShowFPSOverlay (top centre, render_ddraw's overlay) - both stay readable
+    SettingsMenu::DrawLabel(dst, static_cast<LONG>(pitch), dst8888, w, h, w / 2, 28 * scale, text, scale, colour);
+}
+
+bool Verbs(const char* verb, const char*, char* out, size_t size) {
+    if (std::strcmp(verb, "lan") != 0) return false;
+    char text[sizeof(g_text)];
+    AcquireSRWLockShared(&g_textLock);
+    std::memcpy(text, g_text, sizeof(text));
+    ReleaseSRWLockShared(&g_textLock);
+    std::snprintf(out, size, "ok lan auto=%d role=%s hostTried=%d tries=%u stopped=%d ends=%u line='%s'", g_auto ? 1 : 0, g_host ? "host" : "join",
+                  g_hostTried ? 1 : 0, g_tries, g_stopped ? 1 : 0, g_seenEnds, text);
+    return true;
+}
+} // namespace
+
+bool Install() {
+    if (g_installed) return true;
+    const Settings& c = Config();
+    g_auto = c.autoSession;
+    g_host = c.host;
+    AddCommands("coop_lan", &Verbs);
+    g_installed = true;
+    if (!g_auto) {
+        Logger::Info("Coop: lan - AutoSession off: the session starts on \"co host\" / \"co join\" only; no status line.");
+        return true;
+    }
+    bool ok = Tick::AddStage(Tick::kLanStart, "lan: the host's network before the first epoch ([Coop] AutoSession)", &StageStart, nullptr);
+    ok = Tick::AddPulse(Tick::kPulseLan, "lan: the host opens, the client joins and retries; the status line", &Pulse) && ok;
+    ok = ClaimOverlay(&Overlay, "coop_lan") && ok;
+    Logger::Info("Coop: lan - AutoSession on as the %s: %s%s.", g_host ? "HOST" : "CLIENT",
+                 g_host ? "the session opens when a level runs here, the first epoch waits for the player"
+                        : "joins from the main menu, again every 3 s after a failed attempt",
+                 ok ? "" : " - NOT every stage / pulse / point could be registered (see above)");
+    return true;
+}
+} // namespace Coop::Lan
+#endif

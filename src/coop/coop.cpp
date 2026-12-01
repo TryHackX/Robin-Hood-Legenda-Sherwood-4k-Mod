@@ -13,6 +13,7 @@
 #include "coop_sync.h"
 #include "coop_saveroot.h"
 #include "coop_session.h"
+#include "coop_lan.h"
 #include "../config.h"
 #include "../logger.h"
 #include "../test_harness.h"
@@ -95,6 +96,10 @@ namespace {
         ReadText("Address", "", c.address, sizeof(c.address), ini);
         c.port = static_cast<int>(GetPrivateProfileIntA("Coop", "Port", 28100, ini));
         ReadText("Bind", "", c.bind, sizeof(c.bind), ini);
+        if (!c.bind[0]) ReadText("BindAddress", "", c.bind, sizeof(c.bind), ini);    // WP-LAN-1: the name of the LAN package
+        if (!std::strcmp(c.bind, "*")) c.bind[0] = 0;                                 // "*" = every address (appendix C)
+        // WP-LAN-1: the session without the harness (coop_lan); the laboratory's instances drive theirs with "co host / join"
+        c.autoSession = GetPrivateProfileIntA("Coop", "AutoSession", TestHarness::Enabled() ? 0 : 1, ini) != 0;
         ReadText("Password", "", c.password, sizeof(c.password), ini);
         c.maxPlayers = static_cast<int>(GetPrivateProfileIntA("Coop", "MaxPlayers", 2, ini));
         ReadText("Name", "", c.name, sizeof(c.name), ini);
@@ -118,6 +123,7 @@ namespace {
             // (a test value; never logged, the buffer wiped)
             if (Env("SHERWOODFIX_COOP_ROLE", v, sizeof(v))) c.host = _stricmp(v, "join") != 0;
             if (Env("SHERWOODFIX_COOP_MAXPLAYERS", v, sizeof(v))) c.maxPlayers = std::atoi(v);   // WP-21c (WP-INT): the A2.5 attacker's place
+            if (Env("SHERWOODFIX_COOP_AUTO", v, sizeof(v))) c.autoSession = v[0] == '1';     // WP-LAN-1: the INI flow in the laboratory
             if (Env("SHERWOODFIX_COOP_PASSWORD", v, sizeof(v))) {
                 std::snprintf(c.password, sizeof(c.password), "%s", v);
                 SecureZeroMemory(v, sizeof(v));
@@ -210,9 +216,12 @@ void EarlyInit() {
         return;
     }
     Logger::Warn("Coop: co-op ON ([Coop] Enabled=1, %s) - role %s, port %d%s%s, input delay %d ticks, up to %d players, "
-                 "save folder %s, password %s; the network starts on command only.",
+                 "save folder %s, password %s; %s.",
                  g_cfg.enabledBy, g_cfg.host ? "host" : "join", g_cfg.port, g_cfg.address[0] ? ", host address " : "",
-                 g_cfg.address, g_cfg.inputDelay, g_cfg.maxPlayers, g_cfg.saveRoot, g_cfg.password[0] ? "set" : "none");
+                 g_cfg.address, g_cfg.inputDelay, g_cfg.maxPlayers, g_cfg.saveRoot, g_cfg.password[0] ? "set" : "none",
+                 g_cfg.autoSession ? (g_cfg.host ? "AutoSession: the session opens at the host's first level (coop_lan)"
+                                                 : "AutoSession: this client joins from the main menu (coop_lan)")
+                                   : "the network starts on command only");
     if (g_cfg.tickMs) {
         Logger::Warn("Coop: TEST MODE: the engine's tick every %u ms (SHERWOODFIX_TICKMS) instead of 40 ms.", g_cfg.tickMs);
     }
@@ -244,6 +253,7 @@ void Install() {
     Cmd::Install();                 // WP-10a (WP-INT): the command core and its test verbs (coop_cmd, coop_test)
     Session::Install();             // WP-21a (WP-INT): the lockstep core in place of the local queue, epochs (coop_session) - after cmd;
                                     // WP-21b: its transport (coop_net) starts on co host / co join only
+    Lan::Install();                 // WP-LAN-1: [Coop] AutoSession - the session without the harness, the status line (coop_lan) - after session
     Logger::Info("Coop: installed - %d hooks.", g_hooks.load());
 }
 

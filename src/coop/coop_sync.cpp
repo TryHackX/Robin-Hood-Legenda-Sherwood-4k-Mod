@@ -958,6 +958,13 @@ void Pulse() {
     GameFn<PFN_MenuEnd>(kFnMenuEnd)(m, nullptr);
 }
 
+// WP-LAN-1: the main menu's object is alive (its vtable still the one its constructor left) and no level runs
+bool MenuAlive() {
+    uint8_t* m = g_menu;
+    uint32_t vt = 0;
+    return m && !Cmd::LevelActive() && ReadMem(reinterpret_cast<uintptr_t>(m), &vt, 4) && vt == g_menuVtbl;
+}
+
 // ---- profile fields --------------------------------------------------------------------------------------------------------
 bool ParseFields(const char* s, ProfileFields& f) {
     f = ProfileFields{};
@@ -1264,6 +1271,8 @@ void Describe(char* out, size_t size) {
                   g_n.resyncs, g_n.resyncs + g_n.resyncFails, g_n.zoomBack, g_n.zoomKept, g_n.profSwaps, g_n.profSaves, g_last.zoomBefore,
                   g_last.zoomAfter, SaveRoot::Active() ? SaveRoot::Root() : "(the game's)");
 }
+
+bool MainMenuUp() { return MenuAlive(); }
 
 bool Install() {
     if (g_installed) return true;

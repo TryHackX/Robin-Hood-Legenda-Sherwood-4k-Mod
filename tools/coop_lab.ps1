@@ -124,6 +124,12 @@
 #                                            harness folder) instead of recording - with the host's replay (-Session of a
 #                                            -HostRec run) the run is the replay of a two-player recording; its files
 #                                            coop_<s2>_<tag>_*
+# WP-LAN-1 (docs\coop\WP-LAN-1.md): the session without the harness's network commands
+#   -Pair ... -Auto                          both with SHERWOODFIX_COOP_AUTO=1 ([Coop] AutoSession, coop_lan): no "co host",
+#                                            no "co join", no "hold" / "co go" - the host loads -LoadSlot ("co load <slot>",
+#                                            the game's own load from the main menu), its network starts at that level and its
+#                                            first epoch waits for the client, which joins from its main menu by itself
+#                                            (attempts every 3 s); the lines "co lan" of both go into the report
 # Entering the mission (Enter-FromMenu): after the load the tick counter has to STAND (the pause menu) before
 # "Kontynuuj" is clicked, and to grow after it (WP-00 section 8 item 1: once in ~15 entries the first tick fell
 # between two reads and the instance stayed in the menu).
@@ -144,7 +150,7 @@ param(
     [switch]$KillClient, [string]$HostEnv = '', [string]$ClientEnv = '',
     [string]$Actions = '', [string]$Attack = '', [int]$AttackAt = 300, [string]$CorruptClient = '', [switch]$Handshake, [string]$Cases = '',
     [switch]$HostRec, [int]$JoinAt = 0, [int]$RestartClientAt = 0, [switch]$ExpectDivergence, [switch]$CloseDialog,
-    [switch]$ClientPlay, [string]$PairScenario = ''
+    [switch]$ClientPlay, [string]$PairScenario = '', [switch]$Auto
 )
 $dumpEveryGiven = $PSBoundParameters.ContainsKey('DumpEvery')
 # -Coop 1: the instances run with co-op on - the probe is not installed (WP-00), -Run records and replays through the
@@ -1590,6 +1596,10 @@ function Invoke-Pair {
     $script:Coop = '1'; $script:CoopMode = $true
     $hostVars = @{ 'SHERWOODFIX_COOP_ROLE' = 'host'; 'SHERWOODFIX_COOP_PORT' = "$port"; 'SHERWOODFIX_COOP_PASSWORD' = $pw; 'SHERWOODFIX_COOP_ADDR' = $null }
     $clientVars = @{ 'SHERWOODFIX_COOP_ROLE' = 'join'; 'SHERWOODFIX_COOP_PORT' = "$port"; 'SHERWOODFIX_COOP_PASSWORD' = $pw; 'SHERWOODFIX_COOP_ADDR' = '127.0.0.1' }
+    # WP-LAN-1: [Coop] AutoSession of both (coop_lan) - the harness sends no network command
+    $autoVal = $(if ($Auto) { '1' } else { $null })
+    $hostVars['SHERWOODFIX_COOP_AUTO'] = $autoVal; $clientVars['SHERWOODFIX_COOP_AUTO'] = $autoVal
+    if ($Auto -and ($BadPassword -or $JoinAt -gt 0 -or $RestartClientAt -gt 0 -or $Attack)) { throw '-Auto: not with -BadPassword, -JoinAt, -RestartClientAt or -Attack' }
     $he = ConvertTo-EnvTable $HostEnv; foreach ($k in $he.Keys) { $hostVars[$k] = $he[$k] }
     $ce = ConvertTo-EnvTable $ClientEnv; foreach ($k in $ce.Keys) { $clientVars[$k] = $ce[$k] }
     $script:InstanceEnv[$hn] = $hostVars
@@ -1615,7 +1625,8 @@ function Invoke-Pair {
             if (-not $l) { continue }
             # WP-31b: also "shot NAME" (the harness's frame -> <mirror>\tools\out\harness\NAME.bmp); WP-32: "moveto X Y" and "click"
             # (the harness's pointer in frame pixels - a portrait of the HUD)
-            if ($l -notmatch '^(\d+)\s+(host|client)\s+((?:co|shot) [A-Za-z0-9 ._-]+|moveto \d+ \d+|click)$') { throw "-PairScenario ${PairScenario}: not 'T host|client co ...|shot NAME|moveto X Y|click': '$line'" }
+            # WP-LAN-1: or "shotout NAME" (the PRESENTED picture - with the co-op status line)
+            if ($l -notmatch '^(\d+)\s+(host|client)\s+((?:co|shot|shotout) [A-Za-z0-9 ._-]+|moveto \d+ \d+|click)$') { throw "-PairScenario ${PairScenario}: not 'T host|client co ...|shot(out) NAME|moveto X Y|click': '$line'" }
             $who = if ($matches[2] -eq 'host') { $hn } else { $cn }
             $actionList += [pscustomobject]@{ At = [int]$matches[1]; Who = $who; Cmd = $matches[3].Trim(); Done = $false; Ms = 0 }
         }
@@ -1672,6 +1683,15 @@ function Invoke-Pair {
         $a = if ($ClientPlay) { Send-Lab $cn "co play $sessC $Tag" } else { Send-Lab $cn "co rec $sessC" }
         $report.Add("$cn $a"); if ($a -notmatch '^ok armed') { throw "the client's session did not arm: $a" }
         # the network
+        if ($Auto) {
+            # WP-LAN-1: nobody listens before the host's level - the client's attempts fail meanwhile and go on
+            $report.Add("$hn co lan: $(Send-Lab $hn 'co lan')")
+            $report.Add("$cn co lan: $(Send-Lab $cn 'co lan')")
+            Start-Sleep -Seconds 4
+            $report.Add("$cn co lan (before the host's level): $(Send-Lab $cn 'co lan')")
+            $report.Add("$cn co net: $(Send-Lab $cn 'co net')")
+            $checks['noListenBeforeLevel'] = (@(Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue).Count -eq 0)
+        } else {
         $report.Add("$hn $(Send-Lab $hn 'co host')")
         $w = Wait-Answer $hn 'co net' { param($t) (Get-CoField $t 'state') -eq 'listening' } 20
         $report.Add("$hn co net: $($w.Text)")
@@ -1679,6 +1699,7 @@ function Invoke-Pair {
         $listen = @(Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue | ForEach-Object { "$($_.LocalAddress):$($_.LocalPort) PID $($_.OwningProcess)" })
         $report.Add("listening sockets on port ${port}: $($listen -join ', ')")
         $checks['listen127'] = ($listen.Count -ge 1 -and @($listen | Where-Object { $_ -notlike '127.0.0.1:*' }).Count -eq 0)
+        }
         if ($BadPassword) {
             $report.Add("$cn $(Send-Lab $cn 'co join badpass')")
             $w = Wait-Answer $cn 'co net' { param($t) $t -match "role=off state=ended .*end='joining failed" } 25
@@ -1695,11 +1716,12 @@ function Invoke-Pair {
             if (-not $w.Ok) { throw 'the client was not welcomed' }
             $report.Add("$hn co net: $(Send-Lab $hn 'co net')")
         }
-        if ($JoinAt -le 0) { & $joinClient $cn }
+        if ($JoinAt -le 0 -and -not $Auto) { & $joinClient $cn }
         # WP-22: only the host loads; the client gets the file by the SYNC (SYNC_BEGIN + FILE_*), loads it from its main menu
         $loaders = @($hn)
+        $holdWord = $(if ($Auto) { '' } else { ' hold' })
         foreach ($n in $loaders) {
-            $r = Send-Lab $n "co load $LoadSlot hold"; $report.Add("$n co load $LoadSlot hold: $r")
+            $r = Send-Lab $n "co load $LoadSlot$holdWord"; $report.Add("$n co load $LoadSlot${holdWord}: $r")
             if ($r -notmatch '^ok') { throw "co load at ${n}: $r" }
         }
         foreach ($n in $loaders) {
@@ -1720,7 +1742,7 @@ function Invoke-Pair {
         Start-Sleep -Milliseconds 2000
         if ($pauseClick) { foreach ($n in $loaders) { $report.Add("$n the pause menu's 'Kontynuuj': $(& $clickPause $n)") } }
         Start-Sleep -Milliseconds 500
-        foreach ($n in $loaders) { $report.Add("$n co go: $(Send-Lab $n 'co go')") }
+        if (-not $Auto) { foreach ($n in $loaders) { $report.Add("$n co go: $(Send-Lab $n 'co go')") } }
         # H0 is taken when the load gate opens (after co go and the pause menu); one more click where it does not come
         foreach ($n in $loaders) {
             $w = Wait-Answer $n 'co sync' { param($t) $t -match ' h0=1 ' } 12
@@ -1730,6 +1752,26 @@ function Invoke-Pair {
             }
             $report.Add("$n H0: $($w.Text)")
             if (-not $w.Ok) { throw "${n}: no H0 (the load gate did not open)" }
+        }
+        if ($Auto) {
+            # WP-LAN-1: the host's level opened its session (listening, 127.0.0.1 in test mode); the client joins by itself
+            $w = Wait-Answer $hn 'co net' { param($t) (Get-CoField $t 'role') -eq 'host' } 20
+            $report.Add("$hn co net (its level is there): $($w.Text)")
+            if (-not $w.Ok) { throw 'AutoSession: the host did not open its session at its level' }
+            Start-Sleep -Milliseconds 500
+            $listen = @(Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue | ForEach-Object { "$($_.LocalAddress):$($_.LocalPort) PID $($_.OwningProcess)" })
+            $report.Add("listening sockets on port ${port}: $($listen -join ', ')")
+            # the client may have taken the only place already (the listener closes: SessionFull) - the host's log names the address
+            $startLine = @(Read-MirrorLog $hn | Where-Object { $_ -match 'the network starts as the HOST: listening on' } | Select-Object -Last 1)
+            $report.Add("$hn log: $($startLine -join '')")
+            $checks['listen127'] = ($startLine.Count -eq 1 -and $startLine[0] -match 'listening on 127\.0\.0\.1:' -and @($listen | Where-Object { $_ -notlike '127.0.0.1:*' }).Count -eq 0)
+            $report.Add("$hn co lan: $(Send-Lab $hn 'co lan')")
+            $report.Add("$hn co ls (held for the player): $(Send-Lab $hn 'co ls')")
+            $w = Wait-Answer $cn 'co net' { param($t) (Get-CoField $t 'state') -eq 'welcomed' } 40
+            $report.Add("$cn co net (joined by itself): $($w.Text)")
+            $report.Add("$cn co lan: $(Send-Lab $cn 'co lan')")
+            if (-not $w.Ok) { throw 'AutoSession: the client did not join by itself' }
+            $checks['autoJoin'] = $true
         }
         # WP-INT-1: the F1 Continue point opens the pause menu at the CLIENT too (it loads the host's file by the SYNC):
         # "Kontynuuj" clicked there until its H0 is taken (its SYNC_READY needs it) - A2.1 with N1 replayed by the host
@@ -1862,6 +1904,13 @@ function Invoke-Pair {
             } elseif ($mis -ne '0') { $state[$n].Fail += "the lockstep reports $mis differing hashes (first $(Get-CoField $state[$n].End 'firstDiv'))" }
             $report.Add("$n end co sync: $(Send-Lab $n 'co sync' 5000)")
         }
+        if ($Auto) {
+            # WP-LAN-1: the status line of both and the presented picture with it (<mirror>\tools\out\harness\lan_<stamp>_<n>.bmp)
+            foreach ($n in @($hn, $cn)) {
+                $report.Add("$n end co lan: $(Send-Lab $n 'co lan' 5000)")
+                $report.Add("$n shotout: $(Send-Lab $n "shotout lan_${stamp}_$n" 8000)")
+            }
+        }
         foreach ($n in @($hn, $cn)) {
             # silence (docs\COOP_PLAN.md section 9.4): checked while both run, never muted
             $audio = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'audio_check.ps1') -ProcessId $state[$n].Pid -Seconds 2 | Out-String).Trim()
@@ -1914,7 +1963,7 @@ function Invoke-Pair {
             $hits = @($log | Where-Object { $_ -match $pattern })
             if ($hits.Count -gt 0) { $state[$n].Fail += "log: $($hits.Count) x '$pattern' (first: $($hits[0]))" }
         }
-        foreach ($l in @($log | Where-Object { $_ -match 'Coop: (session - (HELLO|WELCOME|SYNC|PARK|TEST|the file of SYNC|no SYNC|the host (holds|listens|REFUSED|broke)|epoch \d+ (begins|ends)|player \d+ (joined|LOST|REFUSED|left|DROPPED)|joined the host|joining failed|the network (starts|ends)|the link|this machine|H0 of|a command of player|a frame of player|TEST:)|net - |valid - the data|test - (record|replay) session)' } | Select-Object -First 160)) { $report.Add("  $n| $l") }
+        foreach ($l in @($log | Where-Object { $_ -match 'Coop: (session - (HELLO|WELCOME|SYNC|PARK|TEST|the file of SYNC|no SYNC|the host (holds|listens|REFUSED|broke)|epoch \d+ (begins|ends)|player \d+ (joined|LOST|REFUSED|left|DROPPED)|joined the host|joining failed|the network (starts|ends)|the link|this machine|H0 of|a command of player|a frame of player|TEST:)|net - |valid - the data|test - (record|replay) session|lan - )' } | Select-Object -First 160)) { $report.Add("  $n| $l") }
         Copy-Item -LiteralPath (Join-Path (Get-MirrorDir $n) 'SherwoodFix.log') -Destination (Join-Path $labOut "pair_${stamp}_$n.log") -Force -ErrorAction SilentlyContinue
     }
     # WP-21c: the gate's waits of every tick (A2.2: late > 40 ms; per stall / freeze: who stood, when, and the catching up)

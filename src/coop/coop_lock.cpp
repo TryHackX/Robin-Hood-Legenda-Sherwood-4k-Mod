@@ -4,9 +4,11 @@
 #include "coop_cmd.h"
 #include "coop_tick.h"
 #include "coop_view.h"
+#include "coop_marks.h"
 #include "../logger.h"
 
 #include <windows.h>
+#include <intrin.h>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
@@ -20,6 +22,9 @@ constexpr uintptr_t kAddrEnginePtr  = 0x006C0FA8;   // RHEngine*
 constexpr uintptr_t kAddrPair       = 0x006C0C4C;   // the translator the game sends to (the pair with E+0x68, WP-30a §1.3)
 constexpr uintptr_t kAddrCanSelect  = 0x00493A80;   // "can the hero be selected", thiscall(pc) -> eax 0 / 1, ret (WP-30a §6.2)
 const uint8_t kPrologCanSelect[] = { 0x56, 0x8B, 0xF1, 0x8A, 0x46, 0x12, 0x84, 0xC0, 0x75, 0x14 };
+constexpr uintptr_t kRetPortraitTest = 0x005D8295;  // WP-50a: after "call 0x00493A80" of the portrait's click (0x005D8290)
+constexpr uintptr_t kRetSelectTest   = 0x004C7F59;  // WP-50a: ... of 0x004C7F50 (SelectPC 0x004DBFA5 / 0x004DC022, the translator's
+                                                    // click 0x00546540 / 0x005466F5) - not RHGame's look or the strip's loop
 constexpr uintptr_t kAddrEvent0Code = 0x005490F0;   // category 0 event, thiscall(ev, code), ret 4 (the script's 0x004CA465)
 constexpr uintptr_t kAddrTranslator = 0x005460C0;   // HandleEvent, thiscall(tr, Event*), ret 4 (coop_cmd's hook)
 constexpr int E_TeamBegin = 0x493C, E_TeamEnd = 0x4940;
@@ -94,6 +99,7 @@ int Acting() {
 
 // ---- the filter ---------------------------------------------------------------------------------------------------
 uint32_t __fastcall Hook_CanSelect(uint8_t* pc, void* edx) {
+    const uintptr_t from = reinterpret_cast<uintptr_t>(_ReturnAddress());
     const uint32_t r = o_CanSelect(pc, edx);
     if (!(r & 0xFF) || !g_filter || !OnMainThread()) return r;
     uint8_t* E = Engine();
@@ -105,7 +111,14 @@ uint32_t __fastcall Hook_CanSelect(uint8_t* pc, void* edx) {
     const Ctx c = Context();
     if (c == Ctx::Live) {
         ++g_n.refusedLive;              // the drawing's cursor test, the HUD's live input: local, counted only
+        // WP-50a: the live test of a portrait click (0x005D8290, a collapsed panel: refused -> the camera centres on him)
+        // - this player sees the panel flash in the holder's colour (local drawing only)
+        if (from == kRetPortraitTest) Marks::NoteRefused(reinterpret_cast<uintptr_t>(pc), holder);
     } else {
+        // WP-50a: this machine's player's own selection refused in his command (the face of an expanded panel sends 14
+        // without the live test, a key or a click on a held hero) - the same hint, shown by him only; the checks of
+        // RHGame's selection look and of the strip's loop (other callers) are no attempt of his
+        if (c == Ctx::Command && from == kRetSelectTest && acting == Cmd::LocalPlayer()) Marks::NoteRefused(reinterpret_cast<uintptr_t>(pc), holder);
         if (c == Ctx::Command) ++g_n.refusedCmd; else ++g_n.refusedOther;
         const uint32_t id = IdOf(static_cast<uint32_t>(reinterpret_cast<uintptr_t>(pc)));
         std::snprintf(g_lastRefusal, sizeof(g_lastRefusal), "hero %u for %s%d (held by %d, %s)", id, acting == kActNobody ? "nobody " : "player ",

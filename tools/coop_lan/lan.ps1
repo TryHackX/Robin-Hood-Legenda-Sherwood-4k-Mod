@@ -28,6 +28,9 @@ param(
     [string]$Adres = '',
     [string]$Haslo = '',
     [int]$Port = 28100,
+    [string]$Imie = '',
+    [ValidateSet('', '0', '1')][string]$Znaczniki = '',
+    [ValidateSet('', '0', '1')][string]$ImieZnacznika = '',
     [switch]$TylkoPrzywroc,
     [switch]$ProbaNaSucho,
     [int]$ProbaTakty = 300
@@ -294,6 +297,22 @@ function Read-Ini([string]$f) {
     $latin = [Text.Encoding]::GetEncoding(28591)
     return @{ Enc = $latin; Text = $latin.GetString($bytes) }
 }
+# WP-50a: a key of the [Coop] section of an INI ('' when none) - the player's own Name / Markers / MarkerName are kept
+function Get-CoopValue([string]$f, [string]$key) {
+    if (-not (Test-Path -LiteralPath $f)) { return '' }
+    $sec = ''
+    foreach ($l in @((Read-Ini $f).Text -split "`r?`n")) {
+        if ($l -match '^\s*\[(.+?)\]\s*$') { $sec = $matches[1].Trim(); continue }
+        if ($sec -ieq 'Coop' -and $l -match "^\s*$key\s*=\s*(.*?)\s*$") { return $matches[1] }
+    }
+    return ''
+}
+# WP-50a: a player's name - letters, digits, space, '-', '_' (ASCII: the game's overlay has no Polish letters), at most 15
+function Get-CleanName([string]$n) {
+    $c = (($n -replace '[^A-Za-z0-9 _\-]', '') -replace '\s+', ' ').Trim()
+    if ($c.Length -gt 15) { $c = $c.Substring(0, 15).Trim() }
+    return $c
+}
 # The INI of the run: the settings of $source (the game folder's own INI, or the package's) without any [Coop] section,
 # Renderer=1 (the handshake's condition), then [Coop]
 function Write-CoopIni([string]$source, [string]$target, $coop) {
@@ -316,7 +335,7 @@ function Write-CoopIni([string]$source, [string]$target, $coop) {
     while ($out.Count -and $out[$out.Count - 1] -eq '') { $out.RemoveAt($out.Count - 1) }
     $out.Add('')
     $out.Add('[Coop]')
-    foreach ($k in $coop.Keys) { $out.Add("$k=$($coop[$k])") }
+    foreach ($k in $coop.Keys) { if ($k.StartsWith(';')) { $out.Add($k) } else { $out.Add("$k=$($coop[$k])") } }   # WP-50a: ';' = a comment line
     $out.Add('')
     $bytes = $ini.Enc.GetPreamble() + $ini.Enc.GetBytes(($out -join "`r`n"))
     [IO.File]::WriteAllBytes($target, $bytes)
@@ -575,6 +594,19 @@ if ($Rola -eq 'host') {
     Say "Gospodarz: ${address}:$Port"
 }
 if ($password -match '[\r\n=;]') { Say 'Haslo nie moze zawierac znakow = ; ani konca linii.' 'Red'; exit 2 }
+# WP-50a: the player's name shown to the other one (beside his heroes' diamonds, on the HUD strip) - asked once; Enter = the
+# name of the game folder's own INI ([Coop] Name) or the default "Gracz 1" (PC) / "Gracz 2" (laptop); never taken from Windows
+$ownIni = Join-Path $game 'SherwoodFix.ini'
+$name = Get-CleanName $(if ($Imie) { $Imie } else { Get-CoopValue $ownIni 'Name' })
+if ($interactive -and -not $Imie) {
+    $def = if ($name) { $name } elseif ($Rola -eq 'host') { 'Gracz 1' } else { 'Gracz 2' }
+    $typed = (Read-Host "Twoje imie w grze (bez polskich znakow, do 15) - Enter = $def").Trim()
+    if ($typed) { $name = Get-CleanName $typed }
+}
+$markers = if ($Znaczniki) { $Znaczniki } elseif ((Get-CoopValue $ownIni 'Markers') -eq '0') { '0' } else { '1' }
+$markerName = if ($ImieZnacznika) { $ImieZnacznika } elseif ((Get-CoopValue $ownIni 'MarkerName') -eq '0') { '0' } else { '1' }
+Say ("Imie w grze: {0}; znaczniki: {1}; imie przy rombie: {2}." -f $(if ($name) { $name } else { 'domyslne (Gracz 1 / Gracz 2)' }),
+     $(if ($markers -eq '1') { 'tak' } else { 'nie' }), $(if ($markerName -eq '1') { 'tak' } else { 'nie' }))
 
 $running = @(Get-VisibleGames)
 if ($running.Count) { Say 'Gra jest uruchomiona (Game.exe z oknem). Zamknij ja i uruchom jeszcze raz.' 'Red'; if ($interactive) { Read-Host 'Nacisnij Enter, aby zamknac' | Out-Null }; exit 2 }
@@ -670,6 +702,13 @@ for ($attempt = 1; $attempt -le 2; $attempt++) {
         if ($mode -eq 'miejsce' -and (Test-Path -LiteralPath $own)) { $src = Join-Path $work 'kopia\SherwoodFix.ini' }
         $coop = [ordered]@{ Enabled = '1'; Role = $(if ($Rola -eq 'host') { 'host' } else { 'join' }); AutoSession = '1'; Port = "$Port"; Password = $password; SaveRoot = $saveRoot }
         if ($Rola -eq 'host') { $coop['Bind'] = $(if ($ProbaNaSucho) { '127.0.0.1' } else { '' }) } else { $coop['Address'] = $address }
+        # WP-50a: this computer's own choices - the name goes to the other player, the markers are never sent
+        $coop['; Name - twoje imie u drugiego gracza (ASCII, do 15 znakow; puste = Gracz 1 na PC / Gracz 2 na laptopie)'] = ''
+        $coop['Name'] = $name
+        $coop['; Markers=1 - romb w kolorze gracza nad trzymanymi postaciami i ramki na pasku postaci na dole; 0 = bez znacznikow'] = ''
+        $coop['Markers'] = $markers
+        $coop['; MarkerName=1 - przy rombie postaci drugiego gracza jego imie; 0 = sam romb'] = ''
+        $coop['MarkerName'] = $markerName
         Write-CoopIni $src (Join-Path $root 'SherwoodFix.ini') $coop
         Say ("Ustawienia: {0} + sekcja [Coop] (rola {1}, port {2}, zapisy {3})." -f $(if ($src -like "$pliki*") { 'INI paczki' } else { 'wlasne INI gry' }), $coop.Role, $Port, $saveRoot)
         # ---- the game
@@ -687,7 +726,7 @@ for ($attempt = 1; $attempt -le 2; $attempt++) {
         if (Test-Path -LiteralPath $sf) { Copy-Item -LiteralPath $sf -Destination (Join-Path $resDir 'coop_sync.txt') -Force }
         $shot = Join-Path $root "tools\out\harness\proba_$Rola.bmp"
         if (Test-Path -LiteralPath $shot) { Copy-Item -LiteralPath $shot -Destination (Join-Path $resDir "proba_$Rola.bmp") -Force }
-        $iniLines = @(Get-Content -LiteralPath (Join-Path $root 'SherwoodFix.ini') | Where-Object { $_ -match '^\s*\[|^(Width|Height|Renderer|FullHeightView|UIScale|HDView|WindowWidth|WindowHeight|Enabled|Role|AutoSession|Port|Bind|Address|SaveRoot)\s*=' })
+        $iniLines = @(Get-Content -LiteralPath (Join-Path $root 'SherwoodFix.ini') | Where-Object { $_ -match '^\s*\[|^(Width|Height|Renderer|FullHeightView|UIScale|HDView|WindowWidth|WindowHeight|Enabled|Role|AutoSession|Port|Bind|Address|SaveRoot|Markers|MarkerName)\s*=' })
         Set-Content -LiteralPath (Join-Path $resDir 'ustawienia.txt') -Value $iniLines -Encoding UTF8
     } catch {
         $m = $_.Exception.Message

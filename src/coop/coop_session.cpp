@@ -1137,11 +1137,29 @@ void ComputeIdentity() {
     }
 }
 
+// WP-50a: a player's name as shown and sent - printable ASCII only (the panel's letters; never a Windows user name: it
+// comes from [Coop] Name or the peer's HELLO / WELCOME only), spaces trimmed, at most 15 characters; "" = not known
+void CleanName(const char* in, char* out, size_t size) {
+    size_t n = 0;
+    const size_t cap = size < 16 ? size : 16;
+    for (const char* p = in; p && *p && n + 1 < cap; ++p) {
+        const unsigned char c = static_cast<unsigned char>(*p);
+        if (c < 32 || c > 126 || (c == ' ' && (n == 0 || out[n - 1] == ' '))) continue;
+        out[n++] = static_cast<char>(c);
+    }
+    while (n && out[n - 1] == ' ') --n;
+    if (size) out[n] = 0;
+}
+
 void MyName(char* out, size_t size) {
     const Settings& c = Config();
-    if (c.name[0]) { std::snprintf(out, size, "%s", c.name); return; }
+    char clean[16];
+    CleanName(c.name, clean, sizeof(clean));
+    if (clean[0]) { std::snprintf(out, size, "%s", clean); return; }
     const char* lab = g_test ? TestHarness::LabName() : nullptr;
-    std::snprintf(out, size, "%s", (lab && lab[0]) ? lab : (g_role == NR_HOST ? "gospodarz" : "gracz"));
+    if (lab && lab[0]) { std::snprintf(out, size, "%s", lab); return; }
+    // WP-50a: "Gracz 1" at the host, "Gracz <n+1>" at client n (HELLO goes after AUTH_OK: the number is known)
+    std::snprintf(out, size, "Gracz %d", (g_role == NR_CLIENT ? static_cast<int>(g_me) : 0) + 1);
 }
 
 bool SendMsg(int slot, uint8_t type, const uint8_t* p, size_t n, const char* what) {
@@ -3121,6 +3139,18 @@ void Describe(char* out, size_t size) {
 }
 
 int LocalPlayer() { return (g_role == NR_CLIENT && g_joined) ? g_me : 0; }
+
+void PlayerName(int player, char* out, size_t size) {
+    if (!out || !size) return;
+    char raw[64] = {};
+    if (player == LocalPlayer()) MyName(raw, sizeof(raw));
+    else if (g_role == NR_CLIENT && player == 0) std::snprintf(raw, sizeof(raw), "%s", g_hostName);
+    else if (g_role == NR_HOST && player > 0 && player < kMaxPlayers && g_peer[player].st != PS_REJECTED) std::snprintf(raw, sizeof(raw), "%s", g_peer[player].name);
+    char clean[16];
+    CleanName(raw, clean, sizeof(clean));
+    if (clean[0]) std::snprintf(out, size, "%s", clean);
+    else std::snprintf(out, size, "Gracz %d", player + 1);
+}
 
 void RefuseSender(int player, uint8_t reason, const char* why) {
     if (g_role == NR_HOST && player >= 1 && player < kMaxPlayers) {

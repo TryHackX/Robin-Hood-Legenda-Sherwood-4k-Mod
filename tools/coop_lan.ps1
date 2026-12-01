@@ -134,8 +134,9 @@ $dirsH = @(Get-Entries $hostDir)
 Add-Rep ("before: host {0} rows, client's game {1} rows; host folder: {2}" -f $beforeH.Count, $beforeC.Count, ($dirsH -join ','))
 $pw = 'proba-' + (Get-Random -Minimum 1000 -Maximum 9999) + '-lan'
 $logH = Join-Path $wout "proba_${pstamp}_host.txt"; $logC = Join-Path $wout "proba_${pstamp}_client.txt"
-$argsH = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $hostDir 'SherwoodCoopLAN\pliki\lan.ps1'), '-Rola', 'host', '-ProbaNaSucho', '-Haslo', $pw, '-ProbaTakty', "$ProbaTakty")
-$argsC = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $cliDir 'SherwoodCoopLAN\pliki\lan.ps1'), '-Rola', 'klient', '-Gra', $cliGame, '-Tryb', 'kopia', '-ProbaNaSucho', '-Adres', '127.0.0.1', '-Haslo', $pw, '-ProbaTakty', "$ProbaTakty")
+# WP-50a: the names of the dry run's players (-Imie) - they show in the [Coop] INI line and in HELLO / WELCOME
+$argsH = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $hostDir 'SherwoodCoopLAN\pliki\lan.ps1'), '-Rola', 'host', '-ProbaNaSucho', '-Haslo', $pw, '-ProbaTakty', "$ProbaTakty", '-Imie', 'PC')
+$argsC = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $cliDir 'SherwoodCoopLAN\pliki\lan.ps1'), '-Rola', 'klient', '-Gra', $cliGame, '-Tryb', 'kopia', '-ProbaNaSucho', '-Adres', '127.0.0.1', '-Haslo', $pw, '-ProbaTakty', "$ProbaTakty", '-Imie', 'Laptop')
 function Join-Args([string[]]$a) { return (($a | ForEach-Object { if ($_ -match '[\s"]') { '"' + $_.Replace('"', '\"') + '"' } else { $_ } }) -join ' ') }
 $ph = Start-Process -FilePath powershell.exe -ArgumentList (Join-Args $argsH) -RedirectStandardOutput $logH -RedirectStandardError "$logH.err" -WindowStyle Hidden -PassThru
 $null = $ph.Handle       # keeps the exit code readable after the process has ended
@@ -165,7 +166,7 @@ while ((-not $ph.HasExited -or -not $pc.HasExited) -and $sw.Elapsed.TotalMinutes
 foreach ($p in @($ph, $pc)) { if (-not $p.HasExited) { Add-Rep "script PID $($p.Id) still runs after 15 min - ended"; Stop-Process -Id $p.Id -Force } }
 $ph.WaitForExit(); $pc.WaitForExit()
 Add-Rep "host script exit $($ph.ExitCode), client script exit $($pc.ExitCode)"
-foreach ($f in @($logH, $logC)) { foreach ($l in @(Get-Content -LiteralPath $f | Where-Object { $_ -match 'proba|BLAD|PASS|FAIL|Przywrac|przywroc|Tryb|Ustawienia|Gra zakon|WYNIK|Gotowe|Kopia|zapisy sesji' })) { Add-Rep "  $(Split-Path -Leaf $f)| $l" } }
+foreach ($f in @($logH, $logC)) { foreach ($l in @(Get-Content -LiteralPath $f | Where-Object { $_ -match 'proba|BLAD|PASS|FAIL|Przywrac|przywroc|Tryb|Ustawienia|Gra zakon|WYNIK|Gotowe|Kopia|zapisy sesji|Imie w grze' })) { Add-Rep "  $(Split-Path -Leaf $f)| $l" } }
 # the files after
 $afterH = @(Get-Digest $hostDir $tracked)
 $afterC = @(Get-Digest $cliGame ($tracked + @('Data\Savegame_coop')))

@@ -101,6 +101,13 @@ namespace {
     std::vector<Piece> g_pieces[2];
     int g_piecesCur = 0;            // being filled now; the other one is the last complete frame
     int g_lastPiece = -1;           // main thread: the piece the last Transform added (NoteSource), -1 = none
+#if SHERWOODFIX_COOP
+    // co-op (WP-50a, docs\coop\WP-50a.md): the anchor and factor each window's pictures got - indexed like g_pieces (this
+    // frame / the last complete one); WindowAnchor gives the presenter's overlay where a window of the HUD strip lies
+    struct WinAnchor { const void* win; float ax, ay, f; };
+    WinAnchor g_winAnchors[2][48];
+    int g_winAnchorN[2] = {};
+#endif
 
     // The opened map's own size ([Display] MapScale, 2026-11-18, user: "an option to choose the minimap's size"):
     // its window is enlarged by this factor instead of the interface's 2 (main thread).
@@ -497,6 +504,9 @@ namespace {
             ++g_drawDepth;
             g_pieces[g_piecesCur].clear();
             g_drawn[g_piecesCur].clear();
+#if SHERWOODFIX_COOP
+            g_winAnchorN[g_piecesCur] = 0;
+#endif
             g_mapSeen = false;
             CollectWindows(static_cast<const uint8_t*>(wm));
         } else if (from == 0x00510618 && InMission()) {
@@ -1616,6 +1626,16 @@ namespace {
         } else {
             Anchor((l + r) * 0.5f, (t + b) * 0.5f, w, h, ax, ay);
         }
+#if SHERWOODFIX_COOP
+        if (win) {
+            WinAnchor* list = g_winAnchors[g_piecesCur];
+            int& n = g_winAnchorN[g_piecesCur];
+            int i = 0;
+            while (i < n && list[i].win != win) ++i;
+            if (i == n && n < static_cast<int>(std::size(g_winAnchors[0]))) ++n;
+            if (i < n) list[i] = WinAnchor{ win, ax, ay, fw };
+        }
+#endif
         l = ax + (l - ax) * fw;
         r = ax + (r - ax) * fw;
         t = ay + (t - ay) * fw;
@@ -1930,6 +1950,18 @@ int DescribePointer(float x, float y, char* out, int size) {
                          p->l, p->t, p->r, p->b, p->ax, p->ay, p->f, p->keyed ? 1 : 0, p->src, p->sl, p->st, p->sr, p->sb, m.ox, m.oy,
                          OnMissionWindow(m.ox, m.oy) ? 1 : 0, m.block ? 1 : 0, SeeThrough(*p, x, y) ? 1 : 0, skipped);
 }
+
+#if SHERWOODFIX_COOP
+bool WindowAnchor(const void* win, float& ax, float& ay, float& f) {
+    if (!win || g_factor <= 1) return false;
+    const int last = g_piecesCur ^ 1;
+    for (int i = 0; i < g_winAnchorN[last]; ++i) {
+        const WinAnchor& a = g_winAnchors[last][i];
+        if (a.win == win) { ax = a.ax; ay = a.ay; f = a.f; return true; }
+    }
+    return false;
+}
+#endif
 
 int DescribeWindows(char* out, int size) {
     if (!out || size < 64) return 0;

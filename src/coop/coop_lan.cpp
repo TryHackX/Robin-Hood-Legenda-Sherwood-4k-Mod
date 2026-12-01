@@ -6,6 +6,7 @@
 #include "coop_sync.h"
 #include "coop_session.h"
 #include "coop_net.h"
+#include "coop_marks.h"
 #include "../logger.h"
 #include "../settings_menu.h"
 
@@ -198,6 +199,7 @@ void Pulse() {
 
 // the facade's DrawOverlay (presenter, main thread): the line into the presented picture - write only
 void Overlay(uint8_t* dst, long pitch, bool dst8888, int w, int h) {
+    Marks::Draw(dst, pitch, dst8888, w, h);         // WP-50a: who holds which hero (first: the status line stays on top)
     if (!g_auto || !dst || w < 320 || h < 200) return;
     char text[sizeof(g_text)];
     uint16_t colour;
@@ -230,13 +232,16 @@ bool Install() {
     g_host = c.host;
     AddCommands("coop_lan", &Verbs);
     g_installed = true;
+    // WP-50a: the facade's overlay is this module's also without AutoSession - the markers (coop_marks) draw through it
+    const bool overlay = ClaimOverlay(&Overlay, "coop_lan");
+    Marks::Install();
     if (!g_auto) {
         Logger::Info("Coop: lan - AutoSession off: the session starts on \"co host\" / \"co join\" only; no status line.");
         return true;
     }
     bool ok = Tick::AddStage(Tick::kLanStart, "lan: the host's network before the first epoch ([Coop] AutoSession)", &StageStart, nullptr);
     ok = Tick::AddPulse(Tick::kPulseLan, "lan: the host opens, the client joins and retries; the status line", &Pulse) && ok;
-    ok = ClaimOverlay(&Overlay, "coop_lan") && ok;
+    ok = overlay && ok;
     Logger::Info("Coop: lan - AutoSession on as the %s: %s%s.", g_host ? "HOST" : "CLIENT",
                  g_host ? "the session opens when a level runs here, the first epoch waits for the player"
                         : "joins from the main menu, again every 3 s after a failed attempt",

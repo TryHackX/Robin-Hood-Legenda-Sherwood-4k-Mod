@@ -1,0 +1,33 @@
+# f2_marks.pscn - WP-50a (docs\coop\WP-50a.md): who holds which hero, drawn locally - the diamonds above the held heroes, the
+# holders' frames on the HUD strip (another player's panels dimmed with his name), the hint of a refused portrait click.
+# F2 (party 1..4 = ids 271 Robin, 272 Stuteley, 273 Merlin, 274 Sly). Panels at 1280x720 (WP-32 section 3): an expanded
+# panel's face at about l+33, 640; a collapsed one's at l+32, 660 (271 l=97, 272 l=340, 274 l=583, 273 l=826).
+#   tools\coop_lab.ps1 -Pair -Names A,B -Fixture F2 -LoadSlot Continue -HostRec -Session m1 -PairScenario f2_marks -Ticks 640
+# (The first lines fire late - about tick 120.)
+30   host   co hero 1
+30   client co hero 3
+50   host   co hero 2 add
+200  host   co marks
+200  client co marks
+210  host   shotout wp50a_host_a
+210  client shotout wp50a_client_a
+# the host clicks the face of 273's expanded panel (the client holds him): 14 without the live test -> refused when it runs
+# (D = 3 ticks later) -> the hint at the host only (shown 2 s = 50 ticks; the shot about 25 ticks after the click)
+260  host   moveto 858 640
+262  host   click
+290  host   shotout wp50a_host_hint
+290  host   co marks
+# the client clicks the collapsed portrait of the free 274: the live test passes -> 14(274) -> the client holds 274 instead of 273
+340  client moveto 615 660
+342  client click
+410  host   co marks
+410  client co marks
+420  host   shotout wp50a_host_b
+420  client shotout wp50a_client_b
+# the client clicks the face of 271's expanded panel (the host's): refused -> the hint at the client
+480  client moveto 130 640
+482  client click
+505  client shotout wp50a_client_hint
+505  client co marks
+560  host   co locks
+560  client co locks

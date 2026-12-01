@@ -89,6 +89,11 @@ namespace Coop {
         // WP-LAN-1 (coop_lan): [Coop] AutoSession - the session without the harness: the host opens it at its first level,
         // a client joins from the main menu (default 1; in test mode 0 unless the INI or SHERWOODFIX_COOP_AUTO=1 says so)
         bool autoSession;
+        // WP-50a (coop_marks): [Coop] Markers - the diamonds above held heroes and the holders' frames on the HUD strip
+        // (default 1); MarkerName - another player's name beside his diamond (default 1). This machine's display only:
+        // read here, never sent
+        bool markers;
+        bool markerName;
     };
     const Settings& Config();
     bool OnMainThread();                // the game's thread (the one DllMain ran on)

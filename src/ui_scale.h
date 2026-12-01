@@ -90,4 +90,9 @@ bool EngineAlive();           // the mission engine object exists (it also stays
 
     // test harness: the mission's windows (object, vtable, rectangle, what each drew last frame)
     int DescribeWindows(char* out, int size);
+#if SHERWOODFIX_COOP
+    // co-op (WP-50a): the anchor and factor the pictures of window `win` (the mission's manager) got in the last frame
+    // drawn - a point p of the window lies at a + (p - a) * f on the screen; false: no interface scale, or not drawn
+    bool WindowAnchor(const void* win, float& ax, float& ay, float& f);
+#endif
 }

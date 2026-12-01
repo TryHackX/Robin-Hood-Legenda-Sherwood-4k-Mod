@@ -108,6 +108,8 @@ namespace {
         ReadText("SaveRoot", "Data\\Savegame_coop", c.saveRoot, sizeof(c.saveRoot), ini);
         c.backgroundRun = GetPrivateProfileIntA("Coop", "BackgroundRun", 1, ini) != 0;
         c.allowElevated = GetPrivateProfileIntA("Coop", "AllowElevated", 0, ini) != 0;
+        c.markers = GetPrivateProfileIntA("Coop", "Markers", 1, ini) != 0;            // WP-50a: local display only
+        c.markerName = GetPrivateProfileIntA("Coop", "MarkerName", 1, ini) != 0;
         c.tickMs = 0;
 
         // test mode (SHERWOODFIX_TEST=1): the laboratory switches an instance without editing its INI
@@ -124,6 +126,9 @@ namespace {
             if (Env("SHERWOODFIX_COOP_ROLE", v, sizeof(v))) c.host = _stricmp(v, "join") != 0;
             if (Env("SHERWOODFIX_COOP_MAXPLAYERS", v, sizeof(v))) c.maxPlayers = std::atoi(v);   // WP-21c (WP-INT): the A2.5 attacker's place
             if (Env("SHERWOODFIX_COOP_AUTO", v, sizeof(v))) c.autoSession = v[0] == '1';     // WP-LAN-1: the INI flow in the laboratory
+            if (Env("SHERWOODFIX_COOP_NAME", v, sizeof(v))) std::snprintf(c.name, sizeof(c.name), "%s", v);   // WP-50a: [Coop] Name
+            if (Env("SHERWOODFIX_COOP_MARKERS", v, sizeof(v))) c.markers = v[0] == '1';                      // WP-50a: [Coop] Markers
+            if (Env("SHERWOODFIX_COOP_MARKERNAME", v, sizeof(v))) c.markerName = v[0] == '1';                // WP-50a: [Coop] MarkerName
             if (Env("SHERWOODFIX_COOP_PASSWORD", v, sizeof(v))) {
                 std::snprintf(c.password, sizeof(c.password), "%s", v);
                 SecureZeroMemory(v, sizeof(v));

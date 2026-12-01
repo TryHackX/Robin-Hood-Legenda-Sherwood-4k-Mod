@@ -92,6 +92,10 @@ namespace Coop::Session {
     // WP-21b
     int  LocalPlayer();                             // this machine's player: 0 alone and at the host, a client's number
                                                     // from AUTH_OK (Cmd::LocalPlayer)
+    // WP-50a: player `player`'s name to show (game / presenter thread): this machine's [Coop] Name, the host's from
+    // WELCOME, a client's from his HELLO (at the host) - printable ASCII, at most 15 characters; "Gracz <player+1>" when
+    // not known (a third player at a client, no name sent)
+    void PlayerName(int player, char* out, size_t size);
     // The network session ends now: BYE, the queue flushed (200 ms), the network thread stopped; the epoch ends. Game
     // thread only, never from DllMain (docs\COOP_PLAN.md §3.6). "co leave" asks for it; the game's exit calls it from
     // watchdog's ExitProcess hook (WP-21c, a WP-INT line) - the other side sees BYE(Leaving), not a lost link.

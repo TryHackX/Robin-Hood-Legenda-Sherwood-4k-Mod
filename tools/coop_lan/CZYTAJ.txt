@@ -22,6 +22,18 @@ Laptop (klient)
      gra sama wczyta stan gospodarza. Jeśli pojawi się menu pauzy, kliknij „Kontynuuj”.
   4. Napis „CO-OP: GRA – D=3, PING … MS” = gracie razem.
 
+Imię i znaczniki
+  – na początku skrypt pyta o imię w grze (bez polskich liter, do 15 znaków); Enter = „Gracz 1” na PC,
+    „Gracz 2” na laptopie. Imię widzi drugi gracz – nigdy nie jest brane z Windows;
+  – nad postacią trzymaną przez gracza wisi romb w jego kolorze (PC – bursztynowy, laptop – niebieski),
+    przy postaciach drugiego gracza z jego imieniem; Twoje mają mniejszy romb z białą obwódką;
+  – na pasku postaci na dole: ramka w kolorze trzymającego; panele drugiego gracza są przyciemnione
+    i podpisane jego imieniem – jasne zostają tylko Twoje. Klik w portret wolnej postaci ją zaznacza,
+    w portret postaci drugiego gracza – odmowa: panel mignie jego kolorem i napis „TRZYMA: imię”;
+  – w SherwoodFix.ini w sekcji [Coop] (tylko na tym komputerze): Markers=0 wyłącza znaczniki,
+    MarkerName=0 zostawia sam romb bez imienia. Można też uruchomić skrypt z -Znaczniki 0
+    albo -ImieZnacznika 0, a imię podać jako -Imie.
+
 W grze
   – każdy zaznacza SWOICH bohaterów; bohatera trzymanego przez drugiego nie da się zaznaczyć,
     dopóki ten go nie odznaczy;

@@ -1,0 +1,27 @@
+# f2_marks_hd.pscn - WP-50a (docs\coop\WP-50a.md): the markers at 2560x1440 with the interface scale 2 and the smooth zoom
+# ("lupa"): the mirrors' INI tools\out\coop\wp50a\hd_A.ini / hd_B.ini (-Deploy -Ini). F2 as f2_marks.pscn; no clicks (the
+# panels' places differ at 2560) - the hint from a key on a held hero instead.
+#   tools\coop_lab.ps1 -Pair -Names A,B -Fixture F2 -LoadSlot Continue -HostRec -Session m2 -PairScenario f2_marks_hd -Ticks 520
+30   host   co hero 1
+30   client co hero 3
+50   host   co hero 2 add
+# the heroes into both views (each machine's own camera - local; at 2560 the fixture's camera shows the village above them)
+150  host   co cam 342 2880
+150  client co cam 342 2880
+200  host   co marks
+200  client co marks
+210  host   shotout wp50a_hd_host_a
+210  client shotout wp50a_hd_client_a
+# the smooth zoom: an effective zoom of 3 at both (the engine at 2.0, the world magnified 1.5x)
+260  host   lupa 3
+260  client lupa 3
+320  host   co marks
+320  client co marks
+330  host   shotout wp50a_hd_host_zoom
+330  client shotout wp50a_hd_client_zoom
+# the client's key on the host's 271: refused in his command -> the hint at the client (the label beside the diamond, the panel blinks)
+380  client co hero 1
+405  client shotout wp50a_hd_client_hint
+405  client co marks
+440  host   co locks
+440  client co locks

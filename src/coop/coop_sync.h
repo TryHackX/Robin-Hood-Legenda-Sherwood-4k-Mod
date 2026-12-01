@@ -86,6 +86,9 @@ namespace Coop::Sync {
     // The quick save (name == nullptr) or the profile's slot `name`, now, at the command stage of level tick `tick`,
     // as `player` (the host). Game thread, a level running. false = not done (the reason is in the log).
     bool SavePoint(const char* name, uint32_t tick, int player);
+    // WP-40 (test, "co modal menusave KEY"): the game's save of the profile's slot `key` as the Esc menu's "Save" calls it
+    // (0x00511340 with the menu's return address) - everything after the menu's click. Game thread, a level running.
+    bool MenuSaveTest(const char* key, char* err, size_t errSize);
 
     // ---- loads (SYNC, WP-22) ---------------------------------------------------------------------------------------
     enum class Where { Level, Menu };

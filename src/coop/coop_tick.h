@@ -78,6 +78,9 @@ namespace Coop::Tick {
     };
     using PulseFn = void (*)();
     bool AddPulse(int priority, const char* name, PulseFn fn);
+    // WP-40: fn(arg) from a pulse function with the guard against re-entry lifted - coop_modal ticks the level from its pulse
+    // (the Esc menu), and a window that tick opens must get its pulses as under RHGame::Run (net, session, sync, the line)
+    void RunNested(void (*fn)(void*), void* arg);
 
     // The end of every pass of RHGame::Run (Coop::OnLoopPass from timing.cpp, the paused passes too), before the
     // pacer asks for its hint.

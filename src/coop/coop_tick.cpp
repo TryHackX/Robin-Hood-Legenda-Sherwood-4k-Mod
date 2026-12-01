@@ -169,6 +169,13 @@ bool AddPulse(int priority, const char* name, PulseFn fn) {
     return Insert(g_pulses, g_pulseCount, kMaxPulses, Pulse{ priority, name ? name : "?", fn }, "pulse");
 }
 
+void RunNested(void (*fn)(void*), void* arg) {
+    const bool was = g_inPulse;
+    g_inPulse = false;
+    fn(arg);
+    g_inPulse = was;
+}
+
 bool AddPass(int priority, const char* name, PassFn fn) {
     if (!fn) return false;
     return Insert(g_passes, g_passCount, kMaxPasses, Pass{ priority, name ? name : "?", fn }, "loop pass");

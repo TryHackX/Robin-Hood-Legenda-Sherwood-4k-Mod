@@ -14,6 +14,7 @@
 #include "coop_saveroot.h"
 #include "coop_session.h"
 #include "coop_lan.h"
+#include "coop_modal.h"
 #include "../config.h"
 #include "../logger.h"
 #include "../test_harness.h"
@@ -263,6 +264,7 @@ void Install() {
     Session::Install();             // WP-21a (WP-INT): the lockstep core in place of the local queue, epochs (coop_session) - after cmd;
                                     // WP-21b: its transport (coop_net) starts on co host / co join only
     Lan::Install();                 // WP-LAN-1: [Coop] AutoSession - the session without the harness, the status line (coop_lan) - after session
+    Modal::Install();               // WP-40: the background without the focus, the level ticking under the Esc menu (coop_modal) - after lan
     Logger::Info("Coop: installed - %d hooks.", g_hooks.load());
 }
 

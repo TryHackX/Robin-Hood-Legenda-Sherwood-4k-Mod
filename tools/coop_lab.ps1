@@ -1629,7 +1629,8 @@ function Invoke-Pair {
             # (the harness's pointer in frame pixels - a portrait of the HUD)
             # WP-LAN-1: or "shotout NAME" (the PRESENTED picture - with the co-op status line); WP-50a: or "lupa Z" (the smooth
             # zoom's effective zoom Z - the harness's "lupa")
-            if ($l -notmatch '^(\d+)\s+(host|client)\s+((?:co|shot|shotout|lupa) [A-Za-z0-9 ._-]+|moveto \d+ \d+|click)$') { throw "-PairScenario ${PairScenario}: not 'T host|client co ...|shot(out) NAME|lupa Z|moveto X Y|click': '$line'" }
+            # WP-40: or "key 0xNN [MS]" (the harness's key, DirectInput scan code - 0x01 Esc opens the game's Esc menu)
+            if ($l -notmatch '^(\d+)\s+(host|client)\s+((?:co|shot|shotout|lupa) [A-Za-z0-9 ._-]+|moveto \d+ \d+|click|key 0x[0-9A-Fa-f]{1,2}(?: \d+)?)$') { throw "-PairScenario ${PairScenario}: not 'T host|client co ...|shot(out) NAME|lupa Z|moveto X Y|click|key 0xNN [MS]': '$line'" }
             $who = if ($matches[2] -eq 'host') { $hn } else { $cn }
             $actionList += [pscustomobject]@{ At = [int]$matches[1]; Who = $who; Cmd = $matches[3].Trim(); Done = $false; Ms = 0 }
         }

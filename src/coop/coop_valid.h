@@ -265,7 +265,7 @@ inline uint8_t CheckCtl(uint8_t kind, const uint8_t* data, size_t len, bool from
         if (len != 1 || data[0] > LockProto::kMaxDelay) { Why(why, whySize, "SET_DELAY of a wrong size or value"); return V_CTL; }
         return V_OK;
     }
-    if (kind == LockProto::C_SAVE_POINT) {
+    if (kind == LockProto::C_SAVE_POINT || kind == LockProto::C_SAVE_NAMED) {
         if (len != 0) { Why(why, whySize, "SAVE_POINT with a payload"); return V_CTL; }
         return V_OK;
     }

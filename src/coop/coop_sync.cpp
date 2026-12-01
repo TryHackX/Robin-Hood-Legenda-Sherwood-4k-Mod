@@ -9,6 +9,7 @@
 #include "coop_view.h"
 #include "coop_lock.h"
 #include "coop_saveroot.h"
+#include "coop_modal.h"
 #include "../logger.h"
 #include "../test_harness.h"
 
@@ -39,6 +40,7 @@ constexpr uintptr_t kAddrPathState   = 0x006C0D40;   // the path thread (byte): 
 constexpr uintptr_t kAddrGridIdCounter = 0x006C0BCC;
 
 constexpr uintptr_t kAddrSaveLoad  = 0x00511340;     // RHGame::SaveLoad thiscall(pGame, level, save, bool), ret 0xC -> al
+constexpr uintptr_t kRetMenuSave   = 0x005124B8;     // WP-40: its call in the Esc menu 0x00512310 (state 8, 0x005124B3)
 constexpr uintptr_t kAddrContinue  = 0x0050F1A0;     // copy onto "Continue" + Profiles, thiscall(pGame, save), ret 4
 constexpr uintptr_t kAddrPostInit  = 0x00404570;     // the level script's PostInitialize, thiscall(E+0x64), ret
 constexpr uintptr_t kAddrMenuCtor  = 0x0052E1B0;     // the main menu's constructor, thiscall(menu, wm), ret 4
@@ -658,16 +660,23 @@ uint8_t DoLoad(uint8_t* game, void* edx, uint32_t level, uint8_t* save, uint32_t
     return r;
 }
 
-uint8_t DoSave(uint8_t* game, void* edx, uint32_t level, uint8_t* save, uint32_t isSave) {
+uint8_t DoSave(uint8_t* game, void* edx, uint32_t level, uint8_t* save, uint32_t isSave, uintptr_t from) {
     if (g_spActive) {
         // a SAVE_POINT: the context, the world's translator and the gate's fields are this module's already
         return o_SaveLoad(game, edx, level, save, isSave);
     }
     char key[64];
     KeyOf(save, key, sizeof(key));
+    if (from == kRetMenuSave) {
+        // WP-40: "Save" of the Esc menu (0x00512310, state 8) - in a session the host's becomes C_SAVE_NAMED, a client's is
+        // refused (coop_modal); outside a session as the game does
+        const int how = Modal::MenuSave(key);
+        if (how == Modal::kMenuSaveQueued) { FileLine("save-menu-queued file=%s", key); return 1; }
+        if (how == Modal::kMenuSaveRefused) { FileLine("save-menu-refused file=%s", key); return 0; }
+    }
     ++g_n.foreignSaves;
     Note(g_notes, 40, "a save of the game outside SAVE_POINT: '%s' from %08X (%s context) - as the game does (in a session WP-41 / WP-60).", key,
-         static_cast<unsigned>(reinterpret_cast<uintptr_t>(_ReturnAddress())), Context() == Ctx::Live ? "live" : "a phase's");
+         static_cast<unsigned>(from), Context() == Ctx::Live ? "live" : "a phase's");
     FileLine("save-foreign file=%s", key);
     View::Scope worldView(Engine(), View::kWorld);   // WP-31a: the session's selection (the union) and the world's F into the file
     return o_SaveLoad(game, edx, level, save, isSave);
@@ -675,7 +684,7 @@ uint8_t DoSave(uint8_t* game, void* edx, uint32_t level, uint8_t* save, uint32_t
 
 uint8_t __fastcall Hook_SaveLoad(uint8_t* game, void* edx, uint32_t level, uint8_t* save, uint32_t isSave) {
     if (!OnMainThread() || !game || !save || !g_fnOk) return o_SaveLoad(game, edx, level, save, isSave);
-    if ((isSave & 0xFF) != 0) return DoSave(game, edx, level, save, isSave);
+    if ((isSave & 0xFF) != 0) return DoSave(game, edx, level, save, isSave, reinterpret_cast<uintptr_t>(_ReturnAddress()));
     return DoLoad(game, edx, level, save, isSave);
 }
 
@@ -1104,6 +1113,17 @@ bool Verbs(const char* verb, const char* args, char* out, size_t size) {
 } // namespace
 
 // ---- public ------------------------------------------------------------------------------------------------------------------
+bool MenuSaveTest(const char* key, char* err, size_t errSize) {
+    uint8_t* game = Game();
+    if (!g_installed || !g_fnOk || !OnMainThread() || !game || !Cmd::LevelActive()) {
+        std::snprintf(err, errSize, "no level, or the module's calls not recognised");
+        return false;
+    }
+    uint8_t* save = SlotFor(key, true, err, errSize);
+    if (!save) return false;
+    return DoSave(game, nullptr, LevelNow(), save, 1, kRetMenuSave) != 0;
+}
+
 bool SavePoint(const char* name, uint32_t tick, int player) {
     uint8_t* E = Engine();
     uint8_t* game = Game();

@@ -77,9 +77,21 @@ namespace WindowManager {
                     }
                     break;
                 case WM_ACTIVATEAPP:
-                    // background test, and co-op when its module says so (coop.h; always false without co-op): the
-                    // game must keep running without the foreground
-                    if ((TestHarness::Enabled() || Coop::KeepRunningInBackground()) && wParam == FALSE) {
+#if SHERWOODFIX_COOP
+                    // co-op (WP-40, docs\COOP_PLAN.md §5.6; coop_modal says so - never without co-op): the game lets go
+                    // of DirectInput, shows the pointer and pauses its sound as always, but its "active" flag goes back
+                    // to 1 at once - RHGame::Run would otherwise block in GetMessage (0x005101DB) and stop the lockstep
+                    // of every player. The pointer stays free: coop_modal swallows SetCursorPos without the foreground.
+                    if (wParam == FALSE && Coop::KeepRunningInBackground()) {
+                        const LRESULT r = CallWindowProcA(g_origWndProc, hWnd, msg, wParam, lParam);
+                        *reinterpret_cast<volatile uint8_t*>(0x006A6D27) = 1;
+                        g_isAppActive = false;
+                        Logger::Info("WindowManager: game window deactivated - co-op: the input let go, the game runs on in the background.");
+                        return r;
+                    }
+#endif
+                    // background test: the game must keep running without the foreground
+                    if (TestHarness::Enabled() && wParam == FALSE) {
                         return 0;
                     }
                     g_isAppActive = (wParam != FALSE);

@@ -30,6 +30,8 @@ unsigned g_tries = 0;                       // client: attempts made
 unsigned g_seenEnds = 0;                    // the network's ends already classified
 bool     g_stopped = false;                 // client: no more attempts (a refusal that would not change by itself)
 char     g_stopWhy[160] = {};
+char     g_notice[120] = {};                // WP-40: a short notice (game thread), shown until g_noticeUntil (GetTickCount64)
+uint64_t g_noticeUntil = 0;
 uint64_t g_lastBuild = 0;
 
 SRWLOCK  g_textLock = SRWLOCK_INIT;         // g_text: the game thread writes, the harness's thread reads ("co lan")
@@ -106,6 +108,11 @@ void SetText(int key, uint16_t colour, const char* fmt, ...) {
 
 void BuildText(const Session::LanState& s) {
     const Settings& c = Config();
+    if (g_noticeUntil && GetTickCount64() < g_noticeUntil) {        // WP-40: a short notice of coop_modal (the Esc menu)
+        SetText(40, kYellow, "CO-OP: %s", g_notice);
+        return;
+    }
+    g_noticeUntil = 0;
     if (s.inEpoch && s.members > 1) {
         if (s.waitMs >= kWaitShownMs) {
             SetText(1, kYellow, "CO-OP: CZEKAM NA DRUGIEGO GRACZA (%u S)", (s.waitMs + 500u) / 1000u);
@@ -224,6 +231,22 @@ bool Verbs(const char* verb, const char*, char* out, size_t size) {
     return true;
 }
 } // namespace
+
+void Notice(const char* text, unsigned ms) {
+    if (!OnMainThread() || !text) return;
+    std::snprintf(g_notice, sizeof(g_notice), "%s", text);
+    g_noticeUntil = GetTickCount64() + ms;
+    g_lastBuild = 0;                                // the line at the next pulse
+    Logger::Info("Coop: lan - notice: %s", text);
+}
+
+void StopJoining(const char* why) {
+    if (!OnMainThread() || g_host) return;
+    g_stopped = true;
+    std::snprintf(g_stopWhy, sizeof(g_stopWhy), "%s", why ? why : "");
+    g_lastBuild = 0;
+    Logger::Info("Coop: lan - the client stops joining: %s", g_stopWhy);
+}
 
 bool Install() {
     if (g_installed) return true;

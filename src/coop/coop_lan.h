@@ -22,5 +22,9 @@
 // Tick stage 255 kLanStart (before), pulse 450 kPulseLan. Verb: "co lan" (the state and the line). Log: "Coop: lan - ...".
 namespace Coop::Lan {
     bool Install();     // from Coop::Install(), after Session::Install
+    // WP-40 (coop_modal): a short notice in place of the status line for `ms` (the Esc menu's refusals); game thread
+    void Notice(const char* text, unsigned ms);
+    // WP-40: the client left the session through the Esc menu - no more joining from the main menu (the line says why)
+    void StopJoining(const char* why);
 }
 #endif

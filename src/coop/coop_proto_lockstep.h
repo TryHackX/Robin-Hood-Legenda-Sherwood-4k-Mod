@@ -104,6 +104,7 @@ enum : uint8_t {
     C_DESELECT_ALL = 0x41,   // -
     C_SAVE_POINT   = 0x42,   // session-defined
     C_TEST_CHEAT   = 0x43,   // session-defined
+    C_SAVE_NAMED   = 0x44,   // WP-40: "Save" of the host's Esc menu - a named save on every machine, no payload
     C_LAST_SESSION = 0x7F,
 };
 

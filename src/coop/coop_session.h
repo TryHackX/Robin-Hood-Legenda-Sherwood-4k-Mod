@@ -101,6 +101,12 @@ namespace Coop::Session {
     // watchdog's ExitProcess hook (WP-21c, a WP-INT line) - the other side sees BYE(Leaving), not a lost link.
     void Shutdown(const char* why);
 
+    // WP-40 (coop_modal): RHGame::Run waits in a modal window of this machine (the Esc menu, context Live, no simulation
+    // phase on the stack). tick: the level's tick as Run makes it (Run's conditions, the engine's tick through the
+    // pipeline), the result into RHGame's state; then the loop pass (Tick::OnLoopPass: frames out, catch-up, the sync's
+    // loads). 0 = no tick (none asked, no epoch, Run would not tick), 1 = ticked, 2 = held by a gate. Game thread.
+    int  ModalPass(void* pGame, bool tick);
+
     // WP-INT-1 ("co stat"): the running epoch's number and its next tick; false outside an epoch
     bool EpochTick(uint32_t& epoch, uint32_t& next);
 

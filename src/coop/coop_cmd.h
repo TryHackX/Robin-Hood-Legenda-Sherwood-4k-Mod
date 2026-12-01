@@ -140,5 +140,12 @@ namespace Coop::Cmd {
     // ---- for later modules: the dialog loop opened inside a phase (§3.3; det / cam / view put their part aside) ----
     using DialogFn = void (*)(bool entering, Ctx phase);
     bool AddDialogObserver(DialogFn fn);
+    // WP-40 (coop_modal): the dialog loops open now (backdrops included); *inPhase = one of them was opened inside a
+    // simulation phase (a tick, a command, a load, PostInitialize is on the stack below it); *top = the innermost loop's
+    // window manager (this of 0x0053C390; nullptr when none is kept). Game thread.
+    int  OpenDialogs(bool* inPhase, void** top = nullptr);
+    // WP-40: a session command of the host (coop_proto_lockstep.h C_SAVE_NAMED ...) into the next frame closed - once per
+    // frame; false = not the host / no level / one is there already. Game thread, context Live.
+    bool QueueSessionCommand(uint8_t ctl);
 }
 #endif

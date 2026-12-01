@@ -1,0 +1,45 @@
+# f2_esc.pscn - WP-40 (docs\coop\WP-40.md): the Esc menu, the focus and the menu's save / load in a session, fixture F2
+# (Nottingham at night, heroes together at world ~980,3310: 1 Robin, 2 Stuteley, 3 Sly, 4 Merlin).
+#   tools\coop_lab.ps1 -Pair -Names A,B -Fixture F2 -LoadSlot Continue -HostRec -Session w40 -PairScenario f2_esc -Ticks 1500
+# The pause menu's "Kontynuuj" is 236 px right of and 14 px below the frame's centre (876,374 at 1280x720, as Enter-FromMenu).
+30   host   co hero 1
+30   client co hero 3
+60   client co modal
+# 1. the CLIENT's Esc menu for ~15 s (390 ticks at 25/s) while the host acts: the client's level ticks on under it
+80   client key 0x01
+110  client co modal
+120  client shot wp40_menu_client
+130  host   co hclick 1 -130 -40
+230  host   co hclick 1 130 40
+330  host   co hero 2
+340  host   co hclick 2 -40 -100
+420  client co modal
+470  client moveto 876 374
+471  client click
+500  client co modal
+520  client co hclick 3 130 -40
+# 2. the client loses the focus (WM_ACTIVATEAPP FALSE, as a real Alt+Tab) for ~8 s and gets it back
+600  client co focus off
+620  client co modal
+640  host   co hclick 1 -40 -100
+700  client co hclick 3 -30 60
+780  client co modal
+800  client co focus on
+830  client co modal
+# 3. the HOST's Esc menu: its "Save" (everything after the click) -> SAVE_NAMED on both; the client's -> refused
+860  host   key 0x01
+880  host   co modal
+890  host   co modal menusave Wp40Host
+900  client co modal menusave Wp40Cli
+910  client co hclick 3 30 -60
+1000 host   co modal
+1010 host   moveto 876 374
+1011 host   click
+1030 host   co modal
+1040 client co modal
+1060 host   co sync
+1070 client co sync
+# 4. the host's load while its Esc menu is open (the menu's "Load" = state 7 + the save) -> the session's SYNC
+1100 host   key 0x01
+1130 host   co modal
+1140 host   co load Wp40Host

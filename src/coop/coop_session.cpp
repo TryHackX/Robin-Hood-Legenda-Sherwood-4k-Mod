@@ -3107,6 +3107,26 @@ int TickItems(uint32_t levelTick, Cmd::Item* out, int max) {
 
 bool InEpoch() { return g_ls && g_ls->InEpoch(); }
 
+// WP-40: RHGame::Run waits in a modal window of this machine (the Esc menu) - the level's tick as Run would make it (its own
+// conditions, the engine's tick through the pipeline: the gate decides), the result into the state as Run does
+// (0x0050FEEB), then the loop pass (frames out, catch-up). Not a frame of Run: the pass does not count as one drawn.
+int ModalPass(void* pGameV, bool tick) {
+    auto* pGame = static_cast<uint8_t*>(pGameV);
+    if (!pGame || !OnMainThread() || Context() != Ctx::Live) return 0;
+    int how = 0;
+    if (tick && g_ls && g_ls->InEpoch() && CanTickNow(pGame)) {
+        uint8_t* E = *reinterpret_cast<uint8_t**>(pGame + G_Engine);
+        const uint32_t before = g_st.ticks;
+        const int r = reinterpret_cast<PFN_EngineTick>(kAddrEngineTick)(E, nullptr);
+        *reinterpret_cast<int*>(pGame + G_State) = r;
+        how = g_st.ticks != before ? 1 : 2;
+    }
+    const bool framed = g_framedSinceTick;
+    Tick::OnLoopPass(pGame);
+    g_framedSinceTick = framed;                        // no frame of Run was drawn after this tick
+    return how;
+}
+
 bool EpochTick(uint32_t& epoch, uint32_t& next) {
     epoch = g_epochNo;
     next = 0;

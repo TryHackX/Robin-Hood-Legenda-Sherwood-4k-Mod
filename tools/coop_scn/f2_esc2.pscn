@@ -1,0 +1,27 @@
+# f2_esc2.pscn - WP-40 (docs\coop\WP-40.md): the Esc menu's other choices in a session, fixture F2.
+#   tools\coop_lab.ps1 -Pair -Names A,B -Fixture F2 -LoadSlot Continue -HostRec -Session w40b -PairScenario f2_esc2 -Ticks 800
+# The pause menu's buttons at 1280x720 (x 876): Kontynuuj 374, Wczytaj 414, Zapisz 456, Opcje 496, Powtorz misje 538, Wyjdz 580.
+30   host   co hero 1
+30   client co hero 3
+# 1. the CLIENT clicks "Powtorz misje" in his Esc menu -> refused, the session goes on (a question first? Enter, then a shot)
+60   client key 0x01
+90   client moveto 876 538
+91   client click
+120  client shot wp40_client_restart
+130  client co modal
+150  host   co hclick 1 -130 -40
+180  client co modal
+190  client shot wp40_client_restart2
+# 2. the client's "Wczytaj" as the menu returns it (state 7, co modal force) -> refused
+260  client co modal force 7
+270  client key 0x01
+300  client moveto 876 374
+301  client click
+330  client co modal
+340  client co hclick 3 130 -40
+# 3. the HOST's "Powtorz misje" as the menu returns it (state 5) -> the mission's Restart, the session's SYNC
+400  host   co modal force 5
+410  host   key 0x01
+440  host   moveto 876 374
+441  host   click
+470  host   co modal

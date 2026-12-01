@@ -9,6 +9,7 @@
 #include "coop_session.h"
 #include "coop_valid.h"
 #include "coop_view.h"
+#include "coop_modal.h"
 #include "../logger.h"
 
 #include <windows.h>
@@ -156,6 +157,7 @@ uint32_t  g_seq = 0;
 DialogFn  g_dialogObs[16] = {};
 int       g_dialogObsCount = 0;
 struct DialogFrame {
+    void*    dlg;                      // the loop's window manager (this of 0x0053C390); kBackdropDialog for a backdrop
     bool     phase;                    // the loop opened inside a simulation phase
     Ctx      ctx;
     uint8_t* pair;                     // the phase's translator in [0x006C0C4C] / E+0x68
@@ -647,6 +649,13 @@ void ExecuteSession(const Item& it, uint8_t* E) {
         ++g_n.saves;
         Logger::Info("Coop: cmd - SAVE_POINT (the host's quick save) executed at tick %u through the world's translator.", it.frame);
         ObsNote(it.frame, "S save-point player=%u seq=%u", it.player, it.seq);
+        return;
+    }
+    if (it.ctl == LockProto::C_SAVE_NAMED) {
+        // WP-40: "Save" of the host's Esc menu - the same named save on every machine at this tick (coop_modal: the host's
+        // slot at the host, the slot "CoopGospodarz" of the co-op folder at the others)
+        if (Modal::ExecuteMenuSave(it.frame, it.player)) ++g_n.saves;
+        ObsNote(it.frame, "S save-named player=%u seq=%u", it.player, it.seq);
         return;
     }
     NoteLimited(g_n.anomalies, 20, "session command 0x%02X at tick %u: not executed by this build.", it.ctl, it.frame);
@@ -1194,6 +1203,7 @@ void OnDialogPoint(void* dlg, bool entering) {
         const int i = g_dialogDepth++;
         if (i >= static_cast<int>(sizeof(g_dialog) / sizeof(g_dialog[0]))) return;
         DialogFrame& f = g_dialog[i];
+        f.dlg = dlg;
         f.depth = g_depth;
         f.s2wArmed = g_s2wArmed;
         f.exec = g_exec;
@@ -1457,6 +1467,27 @@ bool AddDialogObserver(DialogFn fn) {
         return false;
     }
     g_dialogObs[g_dialogObsCount++] = fn;
+    return true;
+}
+
+int OpenDialogs(bool* inPhase, void** top) {
+    bool phase = false;
+    const int cap = static_cast<int>(sizeof(g_dialog) / sizeof(g_dialog[0]));
+    const int n = g_dialogDepth < cap ? g_dialogDepth : cap;
+    for (int i = 0; i < n; ++i) phase = phase || g_dialog[i].phase;
+    if (g_dialogDepth > n) phase = true;                 // deeper than the frames kept: count it as a phase (never tick there)
+    if (inPhase) *inPhase = phase;
+    if (top) *top = (n > 0 && g_dialogDepth == n) ? g_dialog[n - 1].dlg : nullptr;
+    return g_dialogDepth;
+}
+
+bool QueueSessionCommand(uint8_t ctl) {
+    if (!OnMainThread() || !g_ok || !g_host || g_dropLive || !LockProto::IsSessionKind(ctl)) return false;
+    for (int k = 0; k < g_open.n; ++k) if (g_open.item[k].ctl == ctl) return false;
+    CmdEvent none{};
+    AddOpen(none, ctl);
+    Logger::Info("Coop: cmd - session command 0x%02X goes into the next frame closed (about level tick %u).", ctl,
+                 g_levelTick + static_cast<uint32_t>(Delay()));
     return true;
 }
 

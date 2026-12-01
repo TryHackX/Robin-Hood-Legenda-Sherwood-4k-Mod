@@ -68,17 +68,30 @@ Napisy moda na ekranie są bez polskich liter (czcionka panelu ich nie ma), np. 
 4. **Chodzenie**: klikajcie w ziemię jednocześnie, w różne miejsca.
 5. **Walka**: podejdźcie do strażników i spróbujcie gestów miecza.
 6. **Akcje bohaterów** (ikony akcji): łuk, rzut, leczenie. Celem może być także bohater drugiego gracza.
-7. Patrzcie na napis u góry. „CO-OP: CZEKAM NA DRUGIEGO GRACZA (n S)” znaczy, że drugi komputer stoi (menu, Alt+Tab).
-8. Na koniec, jeśli wszystko gra: wczytaj na PC inny zapis misji (Esc → Wczytaj). Obaj powinniście przejść do niego
-   po krótkiej synchronizacji.
+7. Patrzcie na napis u góry. „CO-OP: CZEKAM NA DRUGIEGO GRACZA (n S)” znaczy, że drugi komputer stoi (okno rozmowy
+   albo tekstu misji, które tamten jeszcze czyta, albo zawieszenie).
+8. **Menu Esc (WP-40)**: niech jeden z was otworzy menu Esc na 15–20 s, a drugi w tym czasie chodzi i walczy. Drugi
+   NIE powinien stanąć; świat u gracza w menu idzie dalej (po zamknięciu menu zobaczy, co się zmieniło).
+9. **Alt+Tab (WP-40)**: jeden przełącza się na inne okno (np. Notatnik) na 15–20 s i coś tam pisze. Gra drugiego idzie
+   dalej, kursor Windows jest wolny, tekst z Notatnika nie trafia do gry. Po powrocie (klik w grę albo Alt+Tab) mysz i
+   klawiatura działają od razu.
+10. **Zapis z menu Esc na PC** (Esc → Zapisz, nazwa): po chwili napis „ZAPIS SESJI”, zapis jest u obu (laptop dostaje
+    kopię „CoopGospodarz”). Na laptopie Esc → Zapisz / Wczytaj / Powtórz misję: napis, że robi to tylko gospodarz,
+    gra idzie dalej.
+11. Na koniec, jeśli wszystko gra: wczytaj na PC inny zapis misji (Esc → Wczytaj). Obaj powinniście przejść do niego
+    po krótkiej synchronizacji.
 
 Zapisuj, co działało, a co nie, z godziną. Logi i tak zbiorą się same.
 
 ## 4. Czego na razie unikać (znane braki)
 
-- **Menu Esc i okna** (rozmowy, odprawy, pytania) zatrzymują **obu** graczy. Drugi zobaczy „CZEKAM NA DRUGIEGO
-  GRACZA”. Wolno ich używać, ale krótko.
-- **Alt+Tab** albo kliknięcie poza grą na jednym komputerze zatrzymuje grę **u drugiego**, bo gra bez fokusu staje.
+- **Menu Esc i Alt+Tab już nie zatrzymują drugiego gracza** (WP-40): gra idzie dalej w tle i pod menu. Gracz w menu albo
+  bez fokusu po prostu nic nie robi.
+- **Okna rozmów i tekstów misji** (otwiera je skrypt misji u obu naraz) nadal zatrzymują: każdy zamyka swoje, a ten,
+  kto zamknie pierwszy, czeka na drugiego („CZEKAM NA DRUGIEGO GRACZA”). Na starcie misji (i po „Powtórz misję”) PC
+  musi najpierw zamknąć tekst misji, dopiero potem laptop dostaje synchronizację.
+- **Zapis / wczytanie / „Powtórz misję” z menu Esc** ma tylko PC. Laptop dostaje napis i gra dalej. „Wyjdź” na laptopie
+  kończy jego udział w sesji (PC gra dalej sam; laptop dołączy znowu dopiero po ponownym uruchomieniu skryptu).
 - **Klawisze „cała drużyna”** (zaznacz wszystkich, rozkaz dla całej drużyny) ruszają także bohaterów drugiego gracza.
 - **Przycisk panelu bohatera** (rozwijany panel przy portrecie) zmienia stan tylko u klikającego, co daje rozjazd.
 - **Obóz Sherwood**: synchronizacja przez obóz i start misji z mapy kampanii (V) działają (laptop dostaje misję sam),
@@ -114,7 +127,7 @@ Zapisuj, co działało, a co nie, z godziną. Logi i tak zbiorą się same.
 | Laptop: „ODRZUCONO - …” | Inna wersja gry, danych albo moda; tekst mówi, co się różni. Zrób zdjęcie. |
 | PC: „GRASZ SAM”, a laptop: „POLACZONO - CZEKAM NA GOSPODARZA” | Laptop nie zdążył w 90 s (menu pauzy). Na PC wczytaj zapis jeszcze raz (Esc → Wczytaj). Laptop dostanie go sam. |
 | PC: „GRACZ POLACZONY - ZAMKNIJ MENU PAUZY (KONTYNUUJ)” | Na PC kliknij „Kontynuuj” w menu pauzy. Synchronizacja ruszy dopiero wtedy. |
-| „CO-OP: CZEKAM NA DRUGIEGO GRACZA” długo | Drugi komputer jest w menu, nie ma fokusu albo się zawiesił. |
+| „CO-OP: CZEKAM NA DRUGIEGO GRACZA” długo | Drugi komputer ma otwarte okno rozmowy / tekstu misji albo się zawiesił (menu Esc i Alt+Tab już nie zatrzymują). |
 | PC: „GRACZ ROZLACZONY - CZEKAM NA JEGO POWROT” | Połączenie zerwane. Laptop przez 2 minuty sam próbuje wrócić. Jeśli nie wróci, wyjdźcie z gry i zacznijcie od początku. |
 | Laptop: „ROZLACZONO - WYJDZ DO MENU GLOWNEGO…” | Wyjdź do menu głównego, a laptop połączy się sam, gdy PC znowu czeka. |
 | PC: „SESJA ZAKONCZONA - …” albo „SESJA NIE RUSZYLA” | Zrób zdjęcie napisu i wyjdź z gry. Log trafi do WYNIK. |

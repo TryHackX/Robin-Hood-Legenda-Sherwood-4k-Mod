@@ -37,8 +37,13 @@ Imię i znaczniki
 W grze
   – każdy zaznacza SWOICH bohaterów; bohatera trzymanego przez drugiego nie da się zaznaczyć,
     dopóki ten go nie odznaczy;
-  – na razie unikajcie: menu Esc i okien (zatrzymują obu), Alt+Tab (zatrzymuje drugiego),
-    klawiszy „cała drużyna”, przycisku panelu bohatera, gry w obozie Sherwood.
+  – menu Esc i Alt+Tab już NIE zatrzymują drugiego: świat gra dalej (także w tle i pod menu),
+    gracz w menu po prostu nic nie robi. Zapis, wczytanie i „Powtórz misję” z menu Esc ma tylko PC
+    (zapis trafia wtedy do obu, wczytanie przenosi obu); na laptopie te pozycje dają krótki napis.
+    „Wyjdź” na laptopie = laptop opuszcza sesję (PC gra dalej sam).
+  – nadal zatrzymują: rozmowy i teksty misji (każdy zamyka swoje, szybszy czeka na wolniejszego)
+    oraz okno „cele wykonane”. Na razie unikajcie też: klawiszy „cała drużyna”, przycisku panelu
+    bohatera, gry w obozie Sherwood.
   – napis „CO-OP: SYNC NIEUDANY – powód” (na obu ekranach): synchronizacja się nie udała, PC gra sam.
     Na PC wczytaj zapis jeszcze raz (Esc → Wczytaj) – laptop spróbuje sam. Zróbcie zdjęcie napisu.
 

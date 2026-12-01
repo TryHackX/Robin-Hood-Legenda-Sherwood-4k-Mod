@@ -312,7 +312,10 @@ enum : uint8_t {
 // WP-22: protocol 3 - the SYNC with the host's save file (docs\COOP_PLAN.md §3.5, appendix B). HELLO / WELCOME as in 2.
 // WP-INT-1: protocol 4 - HELLO's layout as in 2 / 3, but the HUD band (+116) is no hard condition and out of the identity
 // digest: the simulation's camera limits use the canonical band on every machine (widescreen_patch SetCoopSimBand)
-inline constexpr uint16_t kSessionProto = 4;
+// WP-32: protocol 5 - SYNC_GO carries the lock table (+48, 16 bytes): the owners of the selection by party index (a nibble
+// each, index 0 in the low nibble of byte 0: 0..3 a player, 0xF none) in bytes 0..7, the owners a cutscene noted (its code 28)
+// in bytes 8..15 the same way; HELLO / WELCOME as in 4
+inline constexpr uint16_t kSessionProto = 5;
 // the file of a SYNC: FILE_* kind 1, host -> client, a save of the game ("GSHR", version 0x30), at most 8 MB; tag0 = the
 // SYNC's id, tag1 = the level id of the header (+8)
 inline constexpr uint8_t  kFileSave = 0x01;
@@ -327,7 +330,7 @@ inline constexpr uint8_t  kSaveMagic[8] = { 'G', 'S', 'H', 'R', 0x30, 0, 0, 0 };
 // SYNC_GO (64 B): +0 u16 epoch | +2 u8 members | +3 u8 D0 | +4 u16 N | +6 u16 flags (bit 0: profile fields) | +8 u32 seed
 //   (the shared generator at the epoch's start; 0 = none) | +12 u64 the host's H0 core | +20 u64 its camera | +28 u32 its file
 //   CRC | +32 u32 its size | +36 u32 sync id | +40 u32 profile +0x1C | +44 u8 +0x53 | +45 u8 0 | +46 u16 0 | +48 u8 the lock
-//   table [16] (WP-32; today all zero)
+//   table [16] (WP-32, protocol 5: see kSessionProto)
 // SYNC_ABORT (28 B): +0 u8 reason (1 = H0 differs, 2 = the client failed, 3 = timeout) | +1 u8 1 = a new SYNC follows
 //   | +2 u16 0 | +4 u32 the host's file CRC | +8 u64 its core | +16 u64 its camera | +24 u32 sync id
 // PARK (4 B): +0 u16 the epoch begun without you | +2 u16 0

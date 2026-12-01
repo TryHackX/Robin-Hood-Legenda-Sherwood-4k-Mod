@@ -5,6 +5,7 @@
 #include "coop_hash.h"
 #include "coop_det.h"
 #include "coop_sync.h"
+#include "coop_lock.h"
 #include "coop_lockstep.h"
 #include "coop_net.h"
 #include "coop_proto_lockstep.h"
@@ -40,6 +41,7 @@ using Cmd::Item;
 // contexts, the engine's tick, the "after" parts), exactly what RHGame::Run's call 0x0050FEE6 does.
 constexpr uintptr_t kAddrEngineTick = 0x004C6EF0;
 constexpr uintptr_t kAddrGame = 0x006C0B3C;     // RHGame*
+constexpr uintptr_t kAddrEngine = 0x006C0FA8;   // RHEngine* (WP-32: the lock table at an epoch's start)
 constexpr int G_Engine = 0x18;      // RHGame: the engine (Run: mov ecx, [ebp+0x18] before the call)
 constexpr int G_State = 0x3550;     // RHGame::Run's state; the tick's result goes here (0x0050FEEB)
 constexpr int G_MsgBox = 0x29A8;    // the message box made from the tick; [box+0xC8] = its animation runs (0x0050FEBF)
@@ -932,6 +934,9 @@ bool BeginEpochNow(uint8_t* game, const EpochPlan* plan) {
     }
     // input taken outside an epoch is dropped (docs\COOP_PLAN.md §3.5)
     Cmd::ResetQueue("an epoch begins - input from before it is dropped");
+    // WP-32 (§5.3): the heroes of players outside the epoch go free (a disconnect: the next epoch is without him); without the
+    // network this machine's former player's heroes go to its new number
+    Coop::Lock::EpochBegins(*reinterpret_cast<uint8_t* const volatile*>(kAddrEngine), e.members, e.localPlayer, plan != nullptr);
     char players[16];
     MaskText(e.members, players, sizeof(players));
     if (plan) {
@@ -1464,6 +1469,7 @@ bool HostTryStart(Tick::Info& t) {
             plan.local = 0;
             plan.d0 = g_lastD ? g_lastD : g_d0;
             plan.deep = static_cast<uint16_t>(g_deepEvery < 0 ? 0 : (g_deepEvery > 0xFFFF ? 0xFFFF : g_deepEvery));
+            Coop::Lock::RestoreSaved(t.engine, li.serial);      // WP-32: the SYNC save's lock table, when this load read that file
             if (!BeginEpochNow(t.game, &plan)) return false;
             g_hs.serial = g_hs.usedSerial = li.serial;
             g_hs.reason = 0;
@@ -1567,8 +1573,11 @@ bool HostTryStart(Tick::Info& t) {
     plan.local = 0;
     plan.d0 = g_lastD ? g_lastD : g_d0;
     plan.deep = static_cast<uint16_t>(g_deepEvery < 0 ? 0 : (g_deepEvery > 0xFFFF ? 0xFFFF : g_deepEvery));
+    Coop::Lock::RestoreSaved(t.engine, li.serial);            // WP-32: the SYNC save's lock table, when this load read that file
     if (!BeginEpochNow(t.game, &plan)) return false;    // the window is set inside, before SYNC_GO goes out
     const uint32_t seed = Det::SharedState();
+    uint8_t lockTable[Coop::Lock::kTableBytes];
+    Coop::Lock::Encode(t.engine, lockTable);                  // WP-32: the table of the epoch's start (non-members already free)
     uint32_t v1C = 0;
     uint8_t v51 = 0, v53 = 0;
     ProfileFields(v1C, v51, v53);
@@ -1590,11 +1599,14 @@ bool HostTryStart(Tick::Info& t) {
             Put32(go + 36, g_ps[s].id);
             Put32(go + 40, v1C);
             go[44] = v53;
+            std::memcpy(go + 48, lockTable, Coop::Lock::kTableBytes);   // WP-32: protocol 5
             p.ready = false;
             if (SendMsg(s, T_SYNC_GO, go, sizeof(go), "SYNC_GO")) {
                 ++g_nc.gos;
-                Logger::Info("Coop: session - SYNC_GO to player %d '%s' (SYNC %u): epoch %u, players 0x%X, D0=%u, N=%u, seed %08X.", s, p.name, g_ps[s].id,
-                             plan.epoch, plan.members, plan.d0, plan.deep, seed);
+                Logger::Info("Coop: session - SYNC_GO to player %d '%s' (SYNC %u): epoch %u, players 0x%X, D0=%u, N=%u, seed %08X, lock table "
+                             "%02X%02X%02X%02X%02X%02X%02X%02X/%02X%02X%02X%02X%02X%02X%02X%02X.", s, p.name, g_ps[s].id, plan.epoch, plan.members, plan.d0,
+                             plan.deep, seed, lockTable[0], lockTable[1], lockTable[2], lockTable[3], lockTable[4], lockTable[5], lockTable[6], lockTable[7],
+                             lockTable[8], lockTable[9], lockTable[10], lockTable[11], lockTable[12], lockTable[13], lockTable[14], lockTable[15]);
             }
         } else if (p.st == PS_WELCOMED) {
             uint8_t park[kParkLen] = {};
@@ -1788,6 +1800,12 @@ bool ClientApplyGo() {
         if (f.v1C != g_cs.v1C || f.v53 != g_cs.v53) Sync::InsertProfile(f);
     }
     if (seed) Det::SetSessionSeed(seed);        // the shared generator at the epoch's start = the host's
+    {
+        // WP-32 (protocol 5): the host's lock table - the owners of the selection H0 covered, each hero to his player again
+        char lw[96] = {};
+        if (!Coop::Lock::Apply(*reinterpret_cast<uint8_t* const volatile*>(kAddrEngine), m + 48, plan.members, lw, sizeof(lw)))
+            Logger::Warn("Coop: session - SYNC_GO (SYNC %u): the host's lock table does not fit this machine's state: %s - what fits is applied.", id, lw);
+    }
     if (g_ls->InEpoch()) EndEpochNow("the host began a new epoch");
     if (!BeginEpochNow(game, &plan)) return true;
     g_cs.pending = false;
@@ -2352,6 +2370,9 @@ void StageAfter(Tick::Info& t) {
             ++g_st.deepFail;
         }
     }
+    // WP-32 (§5.3): the lock table is shared state - with the network its digest (the owners after this tick, coop_lock's stage
+    // 650) goes into the hash every tick; the recorded light hash (coop_hash's files) stays without it
+    if (g_role != NR_OFF) h ^= Coop::Lock::TickDigest() * 0xC2B2AE3D27D4EB4Full;
     const LsResult r = g_ls->Complete(h);
     if (r != LsResult::Ok) NoteLimited(g_st.anomalies, 10, "Complete(epoch tick %u) -> %s.", T, Lockstep::ResultText(r));
     g_runPending = false;

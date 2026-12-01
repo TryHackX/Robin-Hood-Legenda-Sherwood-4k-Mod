@@ -133,6 +133,10 @@ namespace Coop::Cmd {
     bool  ClickPreviewOn();
     uint8_t* GameObject();                      // the RHGame the translator objects belong to (nullptr outside a level)
 
+    // WP-32: a line for the execution log of a test session (coop_test "N T text") - T the tick of the phase that runs
+    // (between the ticks: the next one)
+    void Note(const char* text);
+
     // ---- for later modules: the dialog loop opened inside a phase (§3.3; det / cam / view put their part aside) ----
     using DialogFn = void (*)(bool entering, Ctx phase);
     bool AddDialogObserver(DialogFn fn);

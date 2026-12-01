@@ -61,7 +61,9 @@ int      g_firstMisX = -1, g_firstMisR = -1;
 uint32_t g_playSkipped = 0;
 
 // requests of the verbs, applied on the game's thread
-struct Request { int kind; float x, y; uint32_t a; bool right; float x1, y1; };
+// WP-32: `at` >= 0 - the request waits for the loop pass after session tick at-1 (its command lands in the same frame on
+// every instance that asked for the same tick: two players' commands in one tick, the lock's tie)
+struct Request { int kind; float x, y; uint32_t a; bool right; float x1, y1; int32_t at = -1; };
 enum : int { R_WCLICK = 1, R_HERO = 2, R_HCLICK = 3, R_ACT = 4, R_DRAG = 5 };
 Request  g_req[16];
 int      g_reqCount = 0;
@@ -417,6 +419,8 @@ uint32_t NextRandom() {
     return (g_wanderSeed >> 8) & 0xFFFFFF;
 }
 
+bool AddRequest(const Request& r);
+
 void OnPass(void*) {
     Request req[16];
     int n = 0;
@@ -430,6 +434,10 @@ void OnPass(void*) {
     for (int i = 0; i < n; ++i) {
         const Request& r = req[i];
         bool ok = false;
+        if (r.at >= 0 && g_ticks < static_cast<uint32_t>(r.at)) {     // WP-32: not its session tick yet
+            AddRequest(r);
+            continue;
+        }
         if (E && Cmd::LevelActive()) {
             if (r.kind == R_WCLICK) {
                 // the pointer from ScreenToWorld reversed: (world - camera) * zoom (0x004DEE70), then held and released
@@ -503,6 +511,14 @@ bool AddRequest(const Request& r) {
     if (g_reqCount >= 16) return false;
     g_req[g_reqCount++] = r;
     return true;
+}
+
+// WP-32: "... at S" in the arguments - the session tick the request waits for (-1: none)
+int32_t AtTick(const char* args) {
+    const char* p = std::strstr(args, " at ");
+    if (!p) return -1;
+    int s = -1;
+    return (std::sscanf(p + 4, "%d", &s) == 1 && s >= 0) ? s : -1;
 }
 
 // the party, read from the harness's thread (guarded reads)
@@ -616,8 +632,10 @@ bool Verbs(const char* verb, const char* args, char* out, size_t size) {
         if (!h) { std::snprintf(out, size, "err no hero %d in the party", n); return true; }
         Request r{};
         r.kind = R_HCLICK; r.a = h; r.x = dx; r.y = dy; r.right = got > 3 && (b[0] == 'R' || b[0] == 'r');
+        r.at = AtTick(args);
         if (!AddRequest(r)) { std::snprintf(out, size, "err too many requests waiting"); return true; }
-        std::snprintf(out, size, "ok %s click at hero %d id=%u + %.1f,%.1f at the end of this loop pass", r.right ? "right" : "left", n, Cmd::ElementId(h), dx, dy);
+        std::snprintf(out, size, "ok %s click at hero %d id=%u + %.1f,%.1f at the end of %s %d", r.right ? "right" : "left", n, Cmd::ElementId(h), dx, dy,
+                      r.at >= 0 ? "the loop pass of session tick" : "this loop pass", r.at);
         return true;
     }
     if (!std::strcmp(verb, "act")) {
@@ -712,9 +730,10 @@ bool Verbs(const char* verb, const char* args, char* out, size_t size) {
         const bool pos = Cmd::HeroPosition(h, xy);
         Request r{};
         r.kind = R_HERO; r.a = h; r.right = got > 1 && !std::strcmp(addw, "add");
+        r.at = AtTick(args);
         if (!AddRequest(r)) { std::snprintf(out, size, "err too many requests waiting"); return true; }
-        std::snprintf(out, size, "ok hero %d id=%u pos=%s%.2f,%.2f (selected D=%d ticks after this loop pass)", n, Cmd::ElementId(h), pos ? "" : "?",
-                      xy[0], xy[1], Cmd::Delay());
+        std::snprintf(out, size, "ok hero %d id=%u pos=%s%.2f,%.2f (selected D=%d ticks after %s %d)", n, Cmd::ElementId(h), pos ? "" : "?",
+                      xy[0], xy[1], Cmd::Delay(), r.at >= 0 ? "the loop pass of session tick" : "this loop pass", r.at);
         return true;
     }
     if (!std::strcmp(verb, "wander")) {

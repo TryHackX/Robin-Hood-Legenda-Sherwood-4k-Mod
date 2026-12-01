@@ -102,6 +102,7 @@ if(SHERWOODFIX_COOP)
         coop/coop_hash.cpp
         coop/coop_trap.cpp
         coop/coop_view.cpp
+        coop/coop_lock.cpp
         coop/coop_cam.cpp
         coop/coop_barrier.cpp
         coop/coop_contest.cpp

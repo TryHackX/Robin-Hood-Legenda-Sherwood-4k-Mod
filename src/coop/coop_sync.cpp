@@ -7,6 +7,7 @@
 #include "coop_hash.h"
 #include "coop_cam.h"
 #include "coop_view.h"
+#include "coop_lock.h"
 #include "coop_saveroot.h"
 #include "../logger.h"
 #include "../test_harness.h"
@@ -630,6 +631,7 @@ uint8_t DoLoad(uint8_t* game, void* edx, uint32_t level, uint8_t* save, uint32_t
     g_last.doneMs = static_cast<double>(t1.QuadPart) * 1000.0 / static_cast<double>(fq.QuadPart);
     g_h0Pending = r != 0;
     g_h0Game = game;
+    Lock::NoteLoad(g_last.serial, mine && !_stricmp(key, kSyncSlot));   // WP-32: the SYNC save's table belongs to this load or none
     if (mine && g_myLoadHold) { g_hold = true; g_myLoadHold = false; }
     const uint8_t postInit = game[G_PostInitDone];
     Logger::Info("Coop: sync - load %u: '%s' (%s, %u bytes, CRC %08X, header %s, level %08X) %s%s -> %u: shared generator %08X -> CRC -> %08X "
@@ -1117,6 +1119,8 @@ bool SavePoint(const char* name, uint32_t tick, int player) {
             g_inMine = true;
             ok = o_SaveLoad(game, nullptr, LevelNow(), save, 1) != 0;
             g_inMine = false;
+            // WP-32: the SYNC's file - the lock table of this state, back after the host loads it (coop_lock)
+            if (ok && !_stricmp(name, kSyncSlot)) Lock::NoteSyncSave(E);
         } else {
             // the game's quick save (0x00512CB0: its two slots, the picture, the save, the profile) through the world's
             // translator - category 0 code 11, as the input would send it; the gate 0x004C7C90 inside sees "no animation"

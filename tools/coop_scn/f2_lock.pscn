@@ -1,0 +1,48 @@
+# f2_lock.pscn - WP-32 (docs\coop\WP-32.md): the selection locks with two players on fixture F2 (Nottingham at night, four
+# heroes together at world ~980,3310: party 1..4 = ids 271 Robin, 272 Stuteley, 273 Merlin, 274 Sly - the HUD's names). "co ... at S" = the command is
+# taken in the loop pass after session tick S-1 on that instance, so both players' commands land in the SAME tick (S+D).
+# (The first lines fire late - about tick 120: the laboratory measures the tempo first.)
+#   tools\coop_lab.ps1 -Pair -Names A,B -Fixture F2 -LoadSlot Continue -HostRec -Session k1 -PairScenario f2_lock -Ticks 1200
+# each takes one hero
+30   host   co hero 1
+30   client co hero 3
+150  host   co locks
+150  client co locks
+# (a frame of the HUD for the panels' places: "160 host shot NAME" - k1 had it, tools\out\coop\wp32\hud_host_a.png)
+# TIE 1 and TIE 2: both add the same free hero in the same tick (264, then 383 - the first player of the tick takes him,
+# the other one's selection is refused)
+200  host   co hero 2 add at 261
+200  client co hero 2 add at 261
+300  host   co locks
+300  client co locks
+320  host   co hero 4 add at 380
+320  client co hero 4 add at 380
+420  host   co locks
+420  client co locks
+# a held hero refused by every path: the key, a click on him, a selection frame over him
+460  host   co hero 3
+460  client co hero 1
+520  host   co locks
+520  client co locks
+560  host   co hclick 3 0 -8
+560  client co hclick 1 0 -8
+640  host   co locks
+640  client co locks
+680  host   co hdrag 3 -70 -80 70 40
+700  client co hdrag 1 -70 -80 70 40
+780  host   co locks
+780  client co locks
+# a deselect frees: the client replaces his selection by Merlin alone - Sly is free, the host takes him
+820  client co hero 4
+880  host   co hero 3 add
+940  host   co locks
+940  client co locks
+# a cutscene keeps the owners: the logic's category 0 code 28 at tick 1000 (everyone deselected), 29 at 1080 (re-selected)
+960  host   co lock cut 1000 1080
+960  client co lock cut 1000 1080
+1040 host   co locks
+1040 client co locks
+1120 host   co locks
+1120 client co locks
+1150 host   co views
+1150 client co views

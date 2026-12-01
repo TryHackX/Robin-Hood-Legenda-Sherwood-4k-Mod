@@ -1,0 +1,36 @@
+# f2_lock_sync.pscn - WP-32 (docs\coop\WP-32.md): a portrait of a held hero, the lock table through a SYNC, and a disconnect
+# that releases. F2 (party 1..4 = ids 271 Robin, 272 Stuteley, 273 Merlin, 274 Sly - the HUD's names; the HUD strip at 1280x720: the panel of 273 at
+# 826,621-938,717 - its portrait at about 858,640). (The first lines fire late - about tick 120.)
+#   tools\coop_lab.ps1 -Pair -Names A,B -Fixture F2 -LoadSlot Continue -HostRec -Session s1 -PairScenario f2_lock_sync -Ticks 950
+30   host   co hero 1
+30   client co hero 3
+50   host   co hero 2 add
+50   client co hero 4 add
+150  host   co locks
+150  client co locks
+# the host clicks the portrait of 273 (the client's): the game's live test 0x005D8290 asks the filter - refused, so the
+# portrait centres the host's camera on him instead of sending 14 (no command)
+170  host   moveto 858 640
+172  host   click
+230  host   co locks
+# the SYNC carries the table: the host's resync (save "CoopSync", its load in place, the file to the client, SYNC_GO with the
+# table at +48) - after it both have p0 = 271,272 and p1 = 273,274 again (without WP-32: everyone nobody's)
+260  host   co resync
+400  host   co locks
+400  client co locks
+# the locks hold after the SYNC: each one's key on the other's hero is refused
+440  host   co hero 3
+440  client co hero 1
+500  host   co locks
+500  client co locks
+# a disconnect: the client leaves, the host's next epoch is without him (WP-43 will begin it by itself; here "co resync")
+# - the client's heroes are free at the host; the client alone keeps his own (as player 0 of its own epoch)
+580  client co leave
+580  host   co resync
+720  host   co locks
+720  client co locks
+# the host takes the former client's 273 - no longer held
+760  host   co hero 3 add
+820  host   co locks
+820  host   co net
+820  client co locks

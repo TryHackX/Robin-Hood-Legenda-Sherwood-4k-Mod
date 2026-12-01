@@ -52,8 +52,9 @@
 //     LINKS a subset of them into the head: player p's view his nodes in his order, the world's (the tick, a load,
 //     PostInitialize, a save, a full hash) every owner's in the order players 0..3, then "nobody's" (heroes selected by the
 //     logic or by a load - free for every player, §12 to confirm item 4). Nothing is allocated here; a relink sets the
-//     cursor dirty (+0x10 = 1), so an index walk of the game recomputes it from the head. A hero belongs to one owner; a
-//     player who selected a hero another player holds loses him again after the command (the lock filter: WP-32) - logged;
+//     cursor dirty (+0x10 = 1), so an index walk of the game recomputes it from the head. A hero belongs to one owner (the
+//     lock table, WP-32: coop_lock's filter keeps a player from selecting a hero another player holds); should a player's
+//     list still hold one (a path past the filter), he stays the holder's and the new node goes - logged as a conflict;
 //   * F (§3.2: +0x71..+0x74, the frame +0x78..+0x87, dragging +0x88..+0x93, the zone +0xC4..+0xCF, the cone +0xD4,
 //     +0x4718, the armed action +0x471A..+0x4727, the two-click action +0x4D85, +0x4D88..+0x4D97; not E+0x6C, which coop_cmd
 //     sets for a command, and not the session camera's +0xD8 / +0x4719) is kept per player and for the world; the LIVE
@@ -82,6 +83,14 @@ namespace Coop::View {
     void Enter(uint8_t* engine, int view);             // the current view captured into its store, `view` in
     int  HolderOf(uint8_t* engine, uint32_t hero);     // the player who holds the hero now (-1: nobody)
     int  Held(int player, uint32_t* heroes, int max);  // a player's heroes (pointers) in his order, as last captured
+                                                       // (player 4 = nobody's)
+    // WP-32 (coop_lock): the owners re-assigned - every hero of the union (the engine's list in the world's view) goes to
+    // owner(hero) (0..3; anything else: nobody's), asked for every hero BEFORE anything changes (HolderOf answers the old
+    // table); the union relinked in the owners' order; the view that was in comes back. -1: the views cannot (no level).
+    using OwnerFn = int (*)(uint32_t hero, const void* ctx);
+    int  Reassign(uint8_t* engine, OwnerFn owner, const void* ctx);
+    // WP-32: the owners brought up to date with the engine's list now, the view kept (stage 650: what the tick's logic did)
+    void Reconcile(uint8_t* engine);
     // a view for a scope - the previous one back at its end (nested scopes; one already in changes nothing)
     class Scope {
     public:

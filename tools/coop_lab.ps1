@@ -117,8 +117,9 @@
 #   -Actions may hold "co resync" (the host's SYNC now), "co load SLOT" (the host's level change), "co syncbad" (client)
 # WP-31a (docs\coop\WP-31a.md): two players acting
 #   -Pair ... [-PairScenario name]           tools\coop_scn\<name>.pscn: lines "T host|client co ..." (WP-31b: or "shot NAME",
-#                                            the frame as <mirror>\tools\out\harness\NAME.bmp) - joined to -Actions (each
-#                                            fires when that instance's session tick reaches T); e.g. f2_two.pscn
+#                                            the frame as <mirror>\tools\out\harness\NAME.bmp; WP-32: or "moveto X Y" / "click",
+#                                            the harness's pointer in frame pixels) - joined to -Actions (each fires when that
+#                                            instance's session tick reaches T); e.g. f2_two.pscn, f2_lock.pscn, f2_lock_sync.pscn
 #   -Pair ... [-ClientPlay]                  the client replays ITS recording (co play <s2> <tag>: coop_<s2>_cmds.txt in its
 #                                            harness folder) instead of recording - with the host's replay (-Session of a
 #                                            -HostRec run) the run is the replay of a two-player recording; its files
@@ -1612,8 +1613,9 @@ function Invoke-Pair {
         foreach ($line in @(Get-Content -LiteralPath $scnFile)) {
             $l = ($line -replace '#.*$', '').Trim()
             if (-not $l) { continue }
-            # WP-31b: also "shot NAME" (the harness's frame -> <mirror>\tools\out\harness\NAME.bmp)
-            if ($l -notmatch '^(\d+)\s+(host|client)\s+((?:co|shot) [A-Za-z0-9 ._-]+)$') { throw "-PairScenario ${PairScenario}: not 'T host|client co ...|shot NAME': '$line'" }
+            # WP-31b: also "shot NAME" (the harness's frame -> <mirror>\tools\out\harness\NAME.bmp); WP-32: "moveto X Y" and "click"
+            # (the harness's pointer in frame pixels - a portrait of the HUD)
+            if ($l -notmatch '^(\d+)\s+(host|client)\s+((?:co|shot) [A-Za-z0-9 ._-]+|moveto \d+ \d+|click)$') { throw "-PairScenario ${PairScenario}: not 'T host|client co ...|shot NAME|moveto X Y|click': '$line'" }
             $who = if ($matches[2] -eq 'host') { $hn } else { $cn }
             $actionList += [pscustomobject]@{ At = [int]$matches[1]; Who = $who; Cmd = $matches[3].Trim(); Done = $false; Ms = 0 }
         }

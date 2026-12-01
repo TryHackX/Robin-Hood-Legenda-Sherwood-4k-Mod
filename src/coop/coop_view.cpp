@@ -515,10 +515,10 @@ void Capture(uint8_t* E) {
             RemoveAt(g_own[kOwnNobody], at);
             ++g_pn.taken;
         } else if (other >= 0) {
-            // held by a player: stays his - this owner's new node goes (the lock filter itself is WP-32's)
+            // held by a player: stays his - this owner's new node goes (coop_lock's filter should have refused him)
             ++g_pn.conflicts;
             if (g_pn.conflicts <= 20) Logger::Warn("Coop: view - %s%d selected hero id %u, which player %d holds - he stays player %d's "
-                                                  "(the lock filter: WP-32).", p == kOwnNobody ? "the logic (nobody's view) " : "player ",
+                                                  "(a path past the lock filter).", p == kOwnNobody ? "the logic (nobody's view) " : "player ",
                                                   p == kOwnNobody ? -1 : p, IdOf(h), other, other);
             reinterpret_cast<PFN_Delete>(kAddrDelete)(walked[j]);
             relink = true;
@@ -786,6 +786,37 @@ int Held(int player, uint32_t* heroes, int max) {
     int n = 0;
     for (int k = 0; k < w.n && n < max; ++k) heroes[n++] = w.hero[k];
     return n;
+}
+
+int Reassign(uint8_t* engine, OwnerFn owner, const void* ctx) {
+    if (!engine || engine != g_pe || !owner || !OnMainThread()) return -1;
+    const int prev = g_cur;
+    Enter(engine, kWorld);                     // the view in captured, the union linked
+    if (g_linked != kUnion) return -1;
+    Node* walked[kMaxSel];
+    const int n = Walk(engine, walked, kMaxSel);
+    if (n < 0) {
+        ++g_pn.badList;
+        return -1;
+    }
+    int to[kMaxSel];
+    for (int j = 0; j < n; ++j) {              // every answer first: the callback may ask HolderOf (the table as it was)
+        const int o = owner(walked[j]->hero, ctx);
+        to[j] = (o >= 0 && o < kPlayers) ? o : kOwnNobody;
+    }
+    for (Owner& w : g_own) w.n = 0;
+    for (int j = 0; j < n; ++j) {
+        Owner& w = g_own[to[j]];
+        if (w.n < kMaxSel) { w.node[w.n] = walked[j]; w.hero[w.n] = walked[j]->hero; ++w.n; }
+    }
+    LinkLinked(engine);                        // the union in the owners' order (players 0..3, nobody's)
+    if (prev != kNone && prev != kWorld) Enter(engine, prev);
+    return n;
+}
+
+void Reconcile(uint8_t* engine) {
+    if (!engine || engine != g_pe || g_linked < 0 || !OnMainThread()) return;
+    Capture(engine);
 }
 
 Scope::Scope(uint8_t* engine, int view) : e_(engine), prev_(kNone) {

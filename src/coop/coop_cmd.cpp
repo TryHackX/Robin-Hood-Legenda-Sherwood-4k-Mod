@@ -1,6 +1,7 @@
 #include "coop_cmd.h"
 
 #if SHERWOODFIX_COOP
+#include "coop_lock.h"
 #include "coop_tick.h"
 #include "coop_test.h"
 #include "coop_proto_lockstep.h"
@@ -262,8 +263,8 @@ int ReadSelection(uint8_t* E, uint32_t* ids, int max, uint32_t* ptrs = nullptr) 
     }
     return n;
 }
-// Who holds a hero (§3.2): the player whose selection has him - the player views (coop_view, WP-31a); the lock table
-// (exclusive selection, its filter) is WP-32's.
+// Who holds a hero (§3.2): the player whose selection has him - the player views (coop_view, WP-31a) = the lock table
+// (WP-32: coop_lock's filter keeps it exclusive).
 int HolderOf(uint8_t* E, uint32_t hero) { return View::HolderOf(E, hero); }
 bool IsPlayerView(int v) { return v >= 0 && v < kMaxPlayers; }
 
@@ -539,6 +540,7 @@ void Execute(const Item& it, uint8_t* E) {
         if (vd == Valid::Verdict::Refuse) Session::RefuseSender(it.player, vi.reason, vi.why);
     }
     else if (!obj) x.skip = "no translator for that player";
+    else if (Lock::DropCommand(E, it.player, v.cat, v.code, v.argPtr, &x.skip)) { /* WP-32 (§5.3): a hero he does not hold */ }
     else if (!BuildEvent(ev, v.cat, v.code, v.param, v.argPtr, v.pos)) x.skip = "category";
     if (x.skip) {
         ++g_n.skipped;
@@ -796,8 +798,15 @@ uint32_t Route(uint8_t* tr, uint8_t* ev) {
         // there - his own handler acts (his frame's 16(pc), "all" 15(pc) ...: a free hero he selects becomes his);
         // in the world's phases it goes to nobody's view (the world's translator and F, only the heroes nobody holds
         // linked - its 22(pc, id) with "more than one selected" can no longer deselect the players through the union)
-        const int p = HolderOf(E, arg);
+        int p = HolderOf(E, arg);
         const int cur = View::Current();
+        // WP-32 (§5.3): code 29 (a cutscene's end) re-selects the heroes code 28 deselected with 15(pc) - each in the view
+        // of the player who held him before (not nobody's)
+        if (p < 0 && code == 15) p = Lock::CutOwner(arg);
+        // WP-32: a selection (13..16) a player's handler sends about a hero ANOTHER player holds stays in that player's view,
+        // where the lock filter refuses it (routed to the holder it would select him again FOR the holder: p's click on q's
+        // hero replacing q's selection)
+        if (p >= 0 && IsPlayerView(cur) && p != cur && Lock::KeepSelection(E, cur, code, arg)) p = cur;
         const bool player = p >= 0 && p < g_nPlayers && g_player[p];
         int target = View::kNobody;
         uint8_t* h = g_world;
@@ -821,7 +830,11 @@ uint32_t Route(uint8_t* tr, uint8_t* ev) {
         uint8_t ptr[16];
         const bool keep = code == 46 && IsOwn(tr);
         if (keep) { std::memcpy(ptr, tr + TR_Pointer, 8); std::memcpy(ptr + 8, tr + TR_PointerPrev, 8); }
+        // WP-32 (§5.3): a cutscene keeps the owners - noted before 28 deselects everyone, used by 29's 15(pc) (Route above)
+        if (code == 28) Lock::BeforeCut28(E);
+        if (code == 29) Lock::Cut29(true);
         const uint32_t r = o_Translator(tr, nullptr, ev);
+        if (code == 29) Lock::Cut29(false);
         if (keep) { std::memcpy(tr + TR_Pointer, ptr, 8); std::memcpy(tr + TR_PointerPrev, ptr + 8, 8); }
         for (uint8_t* o : { g_world, g_player[0], g_player[1], g_player[2], g_player[3], g_live }) {
             if (!o || o == tr) continue;
@@ -1510,8 +1523,15 @@ bool Install() {
     g_installed = true;
     Logger::Info("Coop: cmd - installed: D0=%d ticks (the lockstep's, coop_session), role %s, ScreenToWorld via %s, swing via %s; the translator objects come with "
                  "each RHGame.", g_delay, g_host ? "host" : "join", toWorld, swing);
+    Lock::Install();                // WP-32: the selection locks (coop_lock) - the filter hook, stage 650, its verbs
     Test::Install();
     return true;
+}
+
+void Note(const char* text) {
+    if (!text || !OnMainThread()) return;
+    const uint32_t T = Context() == Ctx::Command ? g_levelTick : (Context() == Ctx::Live ? g_levelTick : (g_levelTick ? g_levelTick - 1 : 0));
+    ObsNote(T, "%s", text);
 }
 
 } // namespace Coop::Cmd

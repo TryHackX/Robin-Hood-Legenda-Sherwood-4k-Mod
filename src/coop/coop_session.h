@@ -139,6 +139,15 @@ namespace Coop::Session {
                                 // out, SYNC_GO not yet
         bool     syncOwnReady;  // host: its own load's H0 is there (past its PostInitialize) - it waits for the others only
         uint8_t  status[4];     // the last STATUS of every player (ValidProto ST_*), this machine's own at its index
+        // WP-43 / WP-44 (docs\coop\WP-43-44.md)
+        char     goneName[24];  // host: the last player who left / was lost / came back ("" = none)
+        int      goneKind;      // 1 left the game, 2 link lost (his place waits), 3 back, 4 did not come back (place free)
+        unsigned goneAgoMs;     // since then
+        unsigned graceLeftMs;   // host: a lost player of the running epoch - it goes on without him in this many ms (0 = none)
+        unsigned returnLeftMs;  // host: a lost player's place waits this much longer (about; 0 = none)
+        int      hostEnded;     // client: the session ended because the host did: 1 its BYE, 2 its link did not come back
+        unsigned hostLostMs;    // client: the link to the host lost this long (0 = not lost)
+        bool     elevated;      // WP-44: administrator rights - the network refused for this machine's role
     };
     void GetLanState(LanState& out);
     // As "co host" / "co join" now ([Coop] and the test variables; a client joins [Coop] Address). false = the network

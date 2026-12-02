@@ -780,6 +780,18 @@ for ($attempt = 1; $attempt -le 2; $attempt++) {
         # the co-op folder's marker (the folder is this package's; the DLL fills it from the profiles at its first use)
         New-Item -ItemType Directory -Force (Join-Path $root $saveRoot) | Out-Null
         Set-Content -LiteralPath (Join-Path $root "$saveRoot\_sherwoodcooplan.txt") -Value "SherwoodCoopLAN $stamp - folder zapisow sesji co-op" -Encoding ascii
+        if ($Rola -ne 'host') {
+            # WP-43: the return ticket of the previous run (its game ended without leaving the session - a crash, a kill) was moved
+            # aside with its save folder; back into this one, so that this game returns into its place (younger than 30 min only)
+            $dstTk = Join-Path $root "$saveRoot\coop_return.bin"
+            $tk = @(Get-ChildItem -LiteralPath $work -Directory -Filter 'zapisy_coop_*' -ErrorAction SilentlyContinue | ForEach-Object { Join-Path $_.FullName 'coop_return.bin' } |
+                    Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | ForEach-Object { Get-Item -LiteralPath $_ } |
+                    Where-Object { $_.LastWriteTime -gt (Get-Date).AddMinutes(-30) } | Sort-Object LastWriteTime -Descending | Select-Object -First 1)
+            if ($tk.Count -and -not (Test-Path -LiteralPath $dstTk)) {
+                Copy-Item -LiteralPath $tk[0].FullName -Destination $dstTk
+                Say 'Zeton powrotu z poprzedniego uruchomienia: gra wroci na swoje miejsce w sesji gospodarza.'
+            }
+        }
         Copy-Item -LiteralPath (Join-Path $pliki 'winmm.dll') -Destination (Join-Path $root 'winmm.dll') -Force
         if ((Get-Sha (Join-Path $root 'winmm.dll')) -ne $info.dll_sha256) { throw 'winmm.dll paczki nie zgadza sie z jej opisem (lan.json)' }
         # the INI: the game folder's own (its graphics; in "kopia" mode read from the game folder) + [Coop]

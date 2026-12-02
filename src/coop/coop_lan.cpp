@@ -127,6 +127,19 @@ void BuildText(const Session::LanState& s) {
         return;
     }
     g_noticeUntil = 0;
+    if (s.elevated) {
+        // WP-44: never a session from a process with administrator rights (the host never; a client without AllowElevated=1)
+        SetText(42, kRed, "CO-OP WYLACZONE - GRA JAKO ADMINISTRATOR: URUCHOM PRZEZ URUCHOM_%s.CMD Z PACZKI ALBO ODZNACZ 'URUCHOM JAKO ADMINISTRATOR'",
+                g_host ? "HOST" : "KLIENT");
+        return;
+    }
+    char gone[24];                                                  // WP-43: who left / was lost (upper case: the panel's letters)
+    std::snprintf(gone, sizeof(gone), "%s", s.goneName);
+    for (char* q = gone; *q; ++q) if (*q >= 'a' && *q <= 'z') *q = static_cast<char>(*q - 'a' + 'A');
+    if (g_host && s.role == 1 && s.graceLeftMs) {
+        SetText(43, kYellow, "CO-OP: %s ROZLACZONY - GRA RUSZY BEZ NIEGO ZA %u S", gone, (s.graceLeftMs + 999u) / 1000u);
+        return;
+    }
     const int me = Session::LocalPlayer();
     const bool reading = me >= 0 && me < 4 && s.status[me] == ValidProto::ST_READING;    // WP-41: this player reads a window of the level
     char who[24];
@@ -154,7 +167,9 @@ void BuildText(const Session::LanState& s) {
         if (s.role == 1) {
             const int p = FirstBit(s.syncWaitMask);
             NameOf(p, who, sizeof(who));
-            if (s.lost > 0) SetText(10, kYellow, "CO-OP: GRACZ ROZLACZONY - CZEKAM NA JEGO POWROT");
+            const bool goneShown = s.goneAgoMs < 15000u;
+            if (s.lost > 0) SetText(10, kYellow, "CO-OP: %s ROZLACZONY - GRASZ DALEJ, MIEJSCE CZEKA NA POWROT (%u S)", gone[0] ? gone : "GRACZ",
+                                    (s.returnLeftMs + 999u) / 1000u);
             else if (s.syncing && reading) SetText(31, kWhite, "CO-OP: PRZECZYTAJ I ZAMKNIJ OKNO - GRA RUSZY, GDY ZAMKNIE KAZDY");
             else if (s.syncing && s.syncOwnReady && p >= 0 && p < 4 && s.status[p] == ValidProto::ST_READING)
                 SetText(32, kYellow, "CO-OP: CZEKAM NA: %s - CZYTA OKNO", who);
@@ -164,6 +179,8 @@ void BuildText(const Session::LanState& s) {
             else if (s.authed > 0) SetText(12, kYellow, "CO-OP: GRACZ SIE LACZY...");
             else if (s.welcomed > 0 && Cmd::LevelActive()) SetText(18, kYellow, "CO-OP: GRACZ POLACZONY - ZAMKNIJ MENU PAUZY (KONTYNUUJ)");
             else if (s.welcomed > 0) SetText(13, kYellow, "CO-OP: GRACZ POLACZONY - WCZYTAJ ZAPIS MISJI");
+            else if (s.inEpoch && goneShown && s.goneKind == 1) SetText(44, kYellow, "CO-OP: %s WYSZEDL Z GRY - GRASZ DALEJ SAM", gone);
+            else if (s.inEpoch && goneShown && s.goneKind == 4) SetText(45, kYellow, "CO-OP: %s NIE WROCIL - MIEJSCE WOLNE, GRASZ SAM", gone);
             else if (s.inEpoch) SetText(14, kWhite, "CO-OP: GRASZ SAM - PORT %d", c.port);
             else SetText(15, kYellow, "CO-OP: CZEKAM NA GRACZA - PORT %d", c.port);
             return;
@@ -186,7 +203,8 @@ void BuildText(const Session::LanState& s) {
         NameOf(0, who, sizeof(who));
         bool inPhase = false;
         const bool dialogs = Cmd::OpenDialogs(&inPhase) > 0 && !inPhase;     // a dialog of the player's own (the pause menu)
-        if (s.lost) SetText(21, kYellow, "CO-OP: POLACZENIE UTRACONE - PROBUJE WROCIC");
+        if (s.lost) SetText(21, kYellow, "CO-OP: POLACZENIE Z GOSPODARZEM UTRACONE - PROBUJE WROCIC (%u S)",
+                            s.hostLostMs < 15000u ? (15000u - s.hostLostMs + 999u) / 1000u : 0u);
         else if (s.syncing && s.syncWaitMask && s.status[0] == ValidProto::ST_READING) SetText(34, kYellow, "CO-OP: CZEKAM NA: %s - CZYTA OKNO", who);
         else if (s.syncing && s.syncWaitMask) SetText(35, kYellow, "CO-OP: CZEKAM NA: %s", who);
         else if (s.syncing && reading) SetText(36, kWhite, "CO-OP: PRZECZYTAJ I ZAMKNIJ OKNO - GRA RUSZY, GDY ZAMKNIE KAZDY");
@@ -208,7 +226,10 @@ void BuildText(const Session::LanState& s) {
                 notYet ? " - GOSPODARZ JESZCZE NIE CZEKA" : "");
         return;
     }
-    if (s.ends > 0) SetText(27, kRed, "CO-OP: ROZLACZONO - WYJDZ DO MENU GLOWNEGO, BY POLACZYC PONOWNIE");
+    if (s.ends > 0 && s.hostEnded)                                  // WP-43: the host's BYE / its link did not come back
+        SetText(46, kRed, "CO-OP: GOSPODARZ ZAKONCZYL SESJE%s - GRASZ SAM; WYJDZ DO MENU GLOWNEGO, BY DOLACZYC PONOWNIE",
+                s.hostEnded == 2 ? " (BRAK POLACZENIA)" : "");
+    else if (s.ends > 0) SetText(27, kRed, "CO-OP: ROZLACZONO - WYJDZ DO MENU GLOWNEGO, BY POLACZYC PONOWNIE");
     else SetText(28, kWhite, "CO-OP: POLACZE SIE Z MENU GLOWNEGO");
 }
 

@@ -13,6 +13,7 @@
 #include "coop_proto_net.h"
 #include "coop_proto_cmd.h"
 #include "coop_valid.h"
+#include "coop_saveroot.h"
 #include "../config.h"
 #include "../logger.h"
 #include "../test_harness.h"
@@ -21,6 +22,7 @@
 #include <windows.h>
 #include <intrin.h>
 #include <share.h>
+#include <cstddef>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
@@ -350,6 +352,26 @@ int       g_endKindNext = 4, g_endKind = 0;
 unsigned  g_endReasonNext = 0, g_endReason = 0, g_netEnds = 0;
 bool      g_holdForPlayer = false;      // host: the first epoch waits for a client (SetHoldForPlayer)
 uint32_t  g_holdLogged = 0;             // the load whose hold was logged
+// WP-43 (docs\coop\WP-43-44.md): disconnects and returns. Host: a member of the running epoch who LEFT (BYE, kicked) - the
+// epoch goes on without him at once (a SYNC from the host's state: a new epoch of the others, his heroes free); whose link
+// was LOST - after kLostGraceMs, unless he is back; his place waits for the return (the transport, 120 s) and a return is a
+// SYNC with him (the place's token - also from a restarted process: the client's saved ticket). Client: the host's BYE =
+// the session ended; a link to the host lost for kHostGoneMs = the session ended too (the epochs go on alone, locally).
+constexpr double kLostGraceMs = 3000.0;
+constexpr double kHostGoneMs = 15000.0;
+constexpr double kGoneShownMs = 15000.0;    // the host's line names who left / came back this long
+struct Gone { bool pending; double lostMs; };
+Gone      g_gone[kMaxPlayers] = {};     // host: a lost member's grace
+char      g_goneName[24] = {};          // host: the last player who left / was lost / came back
+int       g_goneKind = 0;               // 1 left, 2 link lost (his place waits), 3 back, 4 did not come back (place free)
+double    g_goneMs = 0.0;
+uint32_t  g_wentOn = 0;                 // host: epochs that went on without a player
+double    g_hostLostMs = 0.0;           // client: the link to the host lost since (0 = not lost)
+int       g_hostEnded = 0;              // client: the network ended because the host did: 1 its BYE, 2 its link did not come back
+uint32_t  g_ticketSaves = 0, g_ticketUses = 0;
+// WP-44: co-op never networks from a process with administrator rights as the HOST; a client only with [Coop] AllowElevated=1
+bool      g_fakeElevated = false;       // test: SHERWOODFIX_COOP_FAKEELEVATED=1 - this process counts as elevated (Elevated())
+bool      g_elevRefused = false;        // the network was refused for it (sticky: the status line says how to start)
 double    g_lastNetPoll = 0.0, g_lastNetDesc = 0.0;
 NetCount  g_nc;
 Ident     g_id;
@@ -2250,6 +2272,135 @@ void OnNetInput(const NetEvent& ev) {
     }
 }
 
+// ---- WP-43: who left, the game goes on; the client's return ticket -------------------------------------------------------
+// host: the name of player s for the status line (before his Peer is cleared)
+void NoteGone(int s, int kind) {
+    CleanName(g_peer[s].name, g_goneName, sizeof(g_goneName));
+    if (!g_goneName[0]) std::snprintf(g_goneName, sizeof(g_goneName), "Gracz %d", s + 1);
+    g_goneKind = kind;
+    g_goneMs = NowMs();
+}
+bool MemberNow(int s) { return g_ls->InEpoch() && (g_ls->Members() & (1u << s)) != 0; }
+
+// host: the running epoch goes on without player s - a SYNC from the host's state (§3.5: the players change only through a
+// SYNC; with nobody else connected the host's next epoch is its own), his heroes go free when that epoch begins (coop_lock)
+void GoOnWithout(int s, const char* what) {
+    if (!MemberNow(s)) return;
+    char why[128];
+    std::snprintf(why, sizeof(why), "player %d '%s' %s - the game goes on without him", s, g_goneName, what);
+    ++g_wentOn;
+    Logger::Warn("Coop: session - WP-43: %s (epoch %u ends at level tick %u; a SYNC from the host's state, his heroes go free).", why, g_epochNo,
+                 Cmd::LevelTick());
+    LsLine("E went-on player=%d what=%s\n", s, what);
+    AskResync(SR_RESYNC, why);
+}
+
+// client: the ticket file in the co-op save folder - the place and token of the last AUTH_OK, so that a restarted game returns
+// into its place (the transport's return) instead of joining as a new player while that place waits (docs\coop\WP-22.md §8.5)
+struct TicketFile {
+    char     magic[4];                  // "SFRT"
+    uint16_t version, port;
+    uint32_t addrHash;                  // the host's address as typed and the port
+    uint8_t  slot, pad[3];
+    uint8_t  token[16];
+    uint64_t savedAt;                   // FILETIME (UTC)
+    uint32_t crc;                       // CRC-32 of the bytes before it
+};
+constexpr uint64_t kTicketMaxAge = 30ull * 60ull * 10000000ull;     // 30 minutes (the host's place waits 120 s anyway)
+char      g_joinAddr[128] = {};
+unsigned  g_joinPort = 0;
+
+bool TicketPath(char* out, size_t size) {
+    const char* root = SaveRoot::FullPath();
+    if (!root || !root[0]) return false;
+    std::snprintf(out, size, "%s\\coop_return.bin", root);
+    return true;
+}
+uint32_t AddrHash(const char* a, unsigned port) {
+    uint32_t h = 2166136261u;
+    for (; a && *a; ++a) h = (h ^ static_cast<uint8_t>(*a >= 'A' && *a <= 'Z' ? *a - 'A' + 'a' : *a)) * 16777619u;
+    return h ^ (port * 0x9E3779B1u);
+}
+uint64_t NowFileTime() {
+    FILETIME ft;
+    GetSystemTimeAsFileTime(&ft);
+    return (static_cast<uint64_t>(ft.dwHighDateTime) << 32) | ft.dwLowDateTime;
+}
+uint32_t TicketCrc(const TicketFile& t) { return NetProto::Crc32(0, reinterpret_cast<const uint8_t*>(&t), offsetof(TicketFile, crc)); }
+
+void SaveTicket() {
+    TicketFile t{};
+    uint8_t slot = 0;
+    char path[MAX_PATH];
+    if (!g_net || !g_net->ReturnTicket(slot, t.token) || !TicketPath(path, sizeof(path))) return;
+    std::memcpy(t.magic, "SFRT", 4);
+    t.version = 1;
+    t.port = static_cast<uint16_t>(g_joinPort);
+    t.addrHash = AddrHash(g_joinAddr, g_joinPort);
+    t.slot = slot;
+    t.savedAt = NowFileTime();
+    t.crc = TicketCrc(t);
+    HANDLE h = CreateFileA(path, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    bool ok = h != INVALID_HANDLE_VALUE;
+    DWORD n = 0;
+    if (ok) ok = WriteFile(h, &t, sizeof(t), &n, nullptr) && n == sizeof(t);
+    if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+    SecureZeroMemory(&t, sizeof(t));
+    if (ok) {
+        ++g_ticketSaves;
+        Logger::Info("Coop: session - the return ticket (player %u) kept in the co-op save folder: a restarted game returns into this place.", slot);
+    } else {
+        NoteLimited(g_st.anomalies, 3, "the return ticket could not be written (error %lu) - a restarted game joins as a new player.", GetLastError());
+    }
+}
+
+bool LoadTicket(uint8_t& slot, uint8_t token[16], unsigned& ageSec) {
+    char path[MAX_PATH];
+    if (!TicketPath(path, sizeof(path))) return false;
+    HANDLE h = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    TicketFile t{};
+    DWORD n = 0;
+    const bool read = ReadFile(h, &t, sizeof(t), &n, nullptr) && n == sizeof(t) && GetFileSize(h, nullptr) == sizeof(t);
+    CloseHandle(h);
+    const uint64_t now = NowFileTime();
+    const bool ok = read && !std::memcmp(t.magic, "SFRT", 4) && t.version == 1 && t.crc == TicketCrc(t) && t.slot >= 1 && t.slot < kMaxPlayers &&
+                    t.port == g_joinPort && t.addrHash == AddrHash(g_joinAddr, g_joinPort) && t.savedAt <= now && now - t.savedAt <= kTicketMaxAge;
+    if (ok) {
+        slot = t.slot;
+        std::memcpy(token, t.token, 16);
+        ageSec = static_cast<unsigned>((now - t.savedAt) / 10000000ull);
+    }
+    SecureZeroMemory(&t, sizeof(t));
+    return ok;
+}
+
+void DeleteTicket(const char* why) {
+    char path[MAX_PATH];
+    if (TicketPath(path, sizeof(path)) && DeleteFileA(path)) Logger::Info("Coop: session - the return ticket removed (%s).", why);
+}
+
+// WP-44: administrator rights (asked once, on the game thread - never from DllMain)
+bool Elevated() {
+    static int cached = -1;
+    if (cached < 0) cached = (Net::ProcessElevated() || g_fakeElevated) ? 1 : 0;
+    return cached == 1;
+}
+// WP-44 (docs\COOP_PLAN.md §5.1): the game's "-GAMEPAD" option among the arguments (not the program's own path)
+bool GamepadMode() {
+    const char* p = GetCommandLineA();
+    if (!p) return false;
+    if (*p == '"') { ++p; while (*p && *p != '"') ++p; if (*p) ++p; }      // the program, quoted ...
+    else while (*p && *p != ' ' && *p != '\t') ++p;                         // ... or not
+    while (*p) {
+        while (*p == ' ' || *p == '\t') ++p;
+        const char* t = p;
+        while (*p && *p != ' ' && *p != '\t') ++p;
+        if (p - t == 8 && !_strnicmp(t, "-gamepad", 8)) return true;
+    }
+    return false;
+}
+
 void HostEvent(const NetEvent& ev) {
     const int s = ev.slot;
     const bool slotOk = s >= 1 && s < kMaxPlayers;
@@ -2279,23 +2430,38 @@ void HostEvent(const NetEvent& ev) {
             g_peer[s].since = NowMs();
             g_peer[s].returned = true;
             g_ps[s] = PeerSync{};
-            Logger::Warn("Coop: session - player %d is back on a new connection - HELLO again; %s.", s,
-                         g_ls->InEpoch() ? "a SYNC takes him back into a new epoch after his WELCOME" : "no epoch runs");
+            g_gone[s] = Gone{};
+            NoteGone(s, 3);
+            Logger::Warn("Coop: session - player %d '%s' is back on a new connection (his place's token) - HELLO again; %s.", s, g_goneName,
+                         g_ls->InEpoch() ? "a SYNC takes him back into a new epoch after his WELCOME" : "a SYNC brings him in after his WELCOME");
             break;
-        case NetEventKind::PeerLost:
+        case NetEventKind::PeerLost: {
             if (!slotOk) break;
             ++g_nc.lost;
+            const bool member = MemberNow(s);
+            const bool known = g_peer[s].st == PS_WELCOMED;
             g_peer[s].st = PS_LOST;
             g_peer[s].ready = false;
-            Logger::Warn("Coop: session - player %d LOST (%s/%u) - his place waits for the return; %s.", s, Net::ReasonText(static_cast<NetReason>(ev.a)),
-                         ev.b, g_ls->InEpoch() ? "the epoch's gate waits for his frames (the decision: WP-43)" : "no epoch runs");
+            if (known) NoteGone(s, 2);
+            if (member) g_gone[s] = Gone{ true, NowMs() };          // WP-43: the epoch goes on without him after the grace
+            Logger::Warn("Coop: session - player %d '%s' LOST (%s/%u) - his place waits for the return; %s.", s, g_peer[s].name,
+                         Net::ReasonText(static_cast<NetReason>(ev.a)), ev.b,
+                         member ? "the epoch goes on without him in 3 s unless he is back (WP-43)" : "not a player of the running epoch");
             break;
-        case NetEventKind::PeerLeft:
+        }
+        case NetEventKind::PeerLeft: {
             if (!slotOk) break;
+            const bool member = MemberNow(s);
+            const NetReason why = static_cast<NetReason>(ev.a);
+            if (g_peer[s].st == PS_WELCOMED || g_peer[s].st == PS_LOST) NoteGone(s, why == NetReason::ReturnWindowOver ? 4 : 1);
             g_peer[s] = Peer{};
             g_peerStatus[s] = 0;
-            Logger::Warn("Coop: session - player %d left (%s); his place is free.", s, Net::ReasonText(static_cast<NetReason>(ev.a)));
+            g_gone[s] = Gone{};
+            Logger::Warn("Coop: session - player %d left (%s); his place is free.", s, Net::ReasonText(why));
+            // WP-43: a member who left (BYE, kicked) - the game goes on without him NOW (it waited for his frames until WP-43)
+            if (member) GoOnWithout(s, why == NetReason::Leaving ? "left the game" : "was dropped");
             break;
+        }
         case NetEventKind::Message:
             ++g_nc.msgs;
             if (ev.type == T_INPUT) { OnNetInput(ev); break; }
@@ -2338,8 +2504,10 @@ void ClientEvent(const NetEvent& ev) {
             g_welcomed = false;
             g_readySerial = 0;
             g_cs.pending = false;
+            g_hostLostMs = 0.0;
             Logger::Info("Coop: session - joined the host as player %u (session %08X, up to %u players).", ev.slot, ev.b, ev.a);
             SendHello();
+            SaveTicket();                       // WP-43: a restarted game returns into this place
             break;
         case NetEventKind::LinkRestored:
             ++g_nc.restored;
@@ -2348,8 +2516,10 @@ void ClientEvent(const NetEvent& ev) {
             g_welcomed = false;
             g_readySerial = 0;
             g_cs.pending = false;
+            g_hostLostMs = 0.0;
             Logger::Warn("Coop: session - the link to the host is back (player %u) - HELLO again.", ev.slot);
             SendHello();
+            SaveTicket();
             break;
         case NetEventKind::LinkLost:
             ++g_nc.lost;
@@ -2359,13 +2529,21 @@ void ClientEvent(const NetEvent& ev) {
             g_readySerial = 0;
             g_goHeldValid = false;
             g_cs.pending = false;
-            Logger::Warn("Coop: session - the link to the host LOST (%s/%u) - the transport tries to return.", Net::ReasonText(static_cast<NetReason>(ev.a)), ev.b);
+            g_hostLostMs = NowMs();
+            Logger::Warn("Coop: session - the link to the host LOST (%s/%u) - the transport tries to return; after %.0f s without it the session "
+                         "ends here and this game goes on alone (WP-43).", Net::ReasonText(static_cast<NetReason>(ev.a)), ev.b, kHostGoneMs / 1000.0);
             EndEpochNow("the link to the host was lost (the window parks; after the return a SYNC)");
             break;
         case NetEventKind::JoinFailed:
         case NetEventKind::Left: {
             if (ev.kind == NetEventKind::JoinFailed) ++g_nc.joinFails;
             const NetReason r = static_cast<NetReason>(ev.a);
+            if (ev.kind == NetEventKind::Left) {
+                // WP-43: the host ended the session (its BYE) / a return to it ended (the window, the host restarted, ...)
+                if (r == NetReason::Leaving) g_hostEnded = 1;
+                else if (g_hostLostMs > 0.0) g_hostEnded = 2;
+                if (r == NetReason::Leaving || r == NetReason::Kicked) DeleteTicket(r == NetReason::Leaving ? "the host ended the session" : "dropped by the host");
+            }
             g_endKindNext = ev.kind == NetEventKind::JoinFailed ? 1 : 2;
             g_endReasonNext = ev.a;
             std::snprintf(g_stopWhy, sizeof(g_stopWhy), "%s: %s/%u%s", ev.kind == NetEventKind::JoinFailed ? "joining failed" : "left the session",
@@ -2539,6 +2717,37 @@ void NetStart(LONG req) {
         Logger::Warn("Coop: session - co %s ignored: the network runs already as %s (co leave first).", host ? "host" : "join", RoleName(g_role));
         return;
     }
+    // WP-44 (docs\COOP_PLAN.md §3.7 item 1, docs\coop\WP-43-44.md §2): never a listener in a process with administrator rights;
+    // a client connects out from one only with [Coop] AllowElevated=1 (its own risk: it loads the host's save files)
+    if (Elevated() && (host || !Config().allowElevated)) {
+        g_elevRefused = true;
+        std::snprintf(g_netEnd, sizeof(g_netEnd), "co %s refused: the game runs with administrator rights", host ? "host" : "join");
+        Logger::Warn("Coop: session - %s%s. Co-op never %s from such a process (a memory error reachable from the network would give the whole "
+                     "computer away). Start the game WITHOUT them: URUCHOM_HOST.cmd / URUCHOM_KLIENT.cmd of the co-op package (they start it with "
+                     "RunAsInvoker), or untick \"Run this program as an administrator\" in Game.exe > Properties > Compatibility (also under "
+                     "\"Change settings for all users\").%s", g_netEnd, g_fakeElevated ? " (TEST: SHERWOODFIX_COOP_FAKEELEVATED=1)" : "",
+                     host ? "listens" : "connects out", host ? "" : " A client may connect out anyway with [Coop] AllowElevated=1 - at its own risk.");
+        g_endKind = 3;
+        g_endReason = static_cast<unsigned>(NetResult::Elevated);
+        ++g_netEnds;
+        return;
+    }
+    if (GamepadMode()) {
+        // WP-44 (§5.1): the gamepad object keeps its own copy of the translator pointer and calls the engine outside the events
+        std::snprintf(g_netEnd, sizeof(g_netEnd), "GRA URUCHOMIONA Z -GAMEPAD - CO-OP TEGO NIE OBSLUGUJE; URUCHOM BEZ TEJ OPCJI");
+        Logger::Warn("Coop: session - co %s refused: the game was started with -GAMEPAD, which co-op does not support (docs\\COOP_PLAN.md §5.1).",
+                     host ? "host" : "join");
+        g_endKind = 3;
+        g_endReason = static_cast<unsigned>(NetResult::InvalidArg);
+        ++g_netEnds;
+        return;
+    }
+    if (Elevated())
+        Logger::Warn("Coop: session - the client connects out from a process WITH administrator rights ([Coop] AllowElevated=1%s) - at its own risk: "
+                     "the host's save files are loaded by the game's own code. Better: start the game without them (URUCHOM_KLIENT.cmd).",
+                     g_fakeElevated ? ", TEST: SHERWOODFIX_COOP_FAKEELEVATED=1" : "");
+    g_hostEnded = 0;
+    g_hostLostMs = 0.0;
     if (!g_net) {
         g_net = new (std::nothrow) Net();
         if (!g_net) { Logger::Warn("Coop: session - the transport could not be made (no memory)."); return; }
@@ -2562,12 +2771,20 @@ void NetStart(LONG req) {
     nc.password = password;
     nc.port = static_cast<uint16_t>(c.port);
     nc.loopbackOnly = g_test;                   // the laboratory: 127.0.0.1 only - no firewall question on the player's screen
-    nc.allowElevated = c.allowElevated;
+    nc.allowElevated = host ? false : c.allowElevated;     // WP-44: the host never (the transport checks it too)
     nc.log = &NetLog;
     nc.bind = g_test ? "127.0.0.1" : c.bind;
     nc.maxPlayers = c.maxPlayers;
     nc.address = addr;
     nc.autoReconnect = true;
+    unsigned ticketAge = 0;
+    if (!host) {
+        // WP-43: the return ticket of an earlier run of this game (killed / crashed while the host keeps its place)
+        std::snprintf(g_joinAddr, sizeof(g_joinAddr), "%s", addr);
+        g_joinPort = static_cast<unsigned>(c.port);
+        if (LoadTicket(nc.returnSlot, nc.returnToken, ticketAge)) ++g_ticketUses;
+        else nc.returnSlot = 0;
+    }
     // a running epoch of this instance alone ends: from now on the epochs are the network's
     EndEpochNow("the network session starts");
     for (Peer& p : g_peer) p = Peer{};
@@ -2588,6 +2805,10 @@ void NetStart(LONG req) {
     SetOurWindow();                             // parked before Join / Host (WP-20 §6 item 1)
     const NetResult r = host ? g_net->Host(nc) : g_net->Join(nc);
     SecureZeroMemory(password, sizeof(password));
+    if (nc.returnSlot && r == NetResult::Ok)
+        Logger::Info("Coop: session - the return ticket of an earlier run goes with the join (player %u, %u s old): the host gives back that place "
+                     "while it waits; a ticket it no longer knows - a new player.", nc.returnSlot, ticketAge);
+    SecureZeroMemory(nc.returnToken, sizeof(nc.returnToken));
     if (r != NetResult::Ok) {
         g_role = NR_OFF;
         std::snprintf(g_netEnd, sizeof(g_netEnd), "co %s refused: %s", host ? "host" : "join", Net::ResultText(r));
@@ -2942,7 +3163,7 @@ void UpdateNetDescription() {
                   "target %u changes %u) syncHost=%u/%u/%u/%u/%u/%u/%u/%u last=%.0f max=%.0f asked=%d syncClient=%u/%u/%u/%u/%u last=%.0f max=%.0f "
                   "pending=%d id=%u | accepted=%u authOk=%u "
                   "badMac=%u authTimeout=%u closedEarly=%u refused=%u banned=%u "
-                  "proto=%u stale=%u relayed=%u overflow=%u bytesIn=%llu bytesOut=%llu keyMs=%u",
+                  "proto=%u stale=%u relayed=%u overflow=%u bytesIn=%llu bytesOut=%llu keyMs=%u wentOn=%u ticket=%u/%u hostEnded=%d elevated=%d",
                   RoleName(g_role), state, g_me, g_net ? static_cast<unsigned>(g_net->ListenPort()) : 0u, peers, g_epochNo,
                   g_ls->InEpoch() ? 1 : 0, g_readySerial, g_goHeldValid ? 1 : 0, g_hostName, g_hostD0, g_hostDeep, rtt, g_netEnd, g_nc.polled, g_nc.msgs,
                   g_nc.inputs, g_nc.inputsIgnored, g_nc.rejectedFrames, g_nc.hellos, g_nc.welcomes, g_nc.rejects, g_nc.readies, g_nc.gos, g_nc.refusedGo,
@@ -2953,7 +3174,8 @@ void UpdateNetDescription() {
                   g_cs.pending ? 1 : 0, g_cs.id, s.accepted,
                   s.authOk, s.authBadMac,
                   s.authTimeout, s.authClosedEarly, s.authRefused, s.refusedBanned, s.protoErrors, s.staleFrames, s.relayed, s.overflow,
-                  static_cast<unsigned long long>(s.bytesIn), static_cast<unsigned long long>(s.bytesOut), s.keyDeriveMs);
+                  static_cast<unsigned long long>(s.bytesIn), static_cast<unsigned long long>(s.bytesOut), s.keyDeriveMs, g_wentOn, g_ticketSaves,
+                  g_ticketUses, g_hostEnded, g_elevRefused ? 1 : 0);
     Lock lock;
     std::memcpy(g_netDesc, buf, sizeof(g_netDesc));
 }
@@ -3029,7 +3251,10 @@ void PulseNet() {
     g_lastNetPoll = now;
     const LONG req = InterlockedExchange(&g_netReq, REQ_NONE);
     if (req == REQ_HOST || req == REQ_JOIN || req == REQ_JOIN_BAD) NetStart(req);
-    else if (req == REQ_LEAVE) NetStop("co leave");
+    else if (req == REQ_LEAVE) {
+        if (g_role == NR_CLIENT && g_joined) DeleteTicket("co leave");
+        NetStop("co leave");
+    }
     if (g_net && g_role != NR_OFF) {
         const LONG lag = InterlockedExchange(&g_lagReqMean, -1);
         if (lag >= 0) {
@@ -3078,6 +3303,25 @@ void PulseNet() {
                 g_net->DropPeer(s, RJ_STATE);
                 g_peer[s] = Peer{};
             }
+            // WP-43: a lost member's grace is over and he is not back - the epoch goes on without him (his place still waits)
+            for (int s = 1; s < kMaxPlayers; ++s) {
+                Gone& g = g_gone[s];
+                if (!g.pending) continue;
+                if (g_peer[s].st != PS_LOST) { g.pending = false; continue; }     // back (his SYNC) or gone (PeerLeft went on)
+                if (now - g.lostMs < kLostGraceMs) continue;
+                g.pending = false;
+                GoOnWithout(s, "lost his link and is not back within 3 s");
+            }
+        }
+        if (g_role == NR_CLIENT && g_hostLostMs > 0.0 && !g_joined && !g_stopReq && now - g_hostLostMs >= kHostGoneMs) {
+            // WP-43: the host did not come back - the session ends HERE, this game goes on alone (the transport's 120 s are the
+            // host's to keep the place: rejoining from the main menu with the ticket brings this player back into it)
+            g_hostEnded = 2;
+            std::snprintf(g_stopWhy, sizeof(g_stopWhy), "the host did not come back within %.0f s", kHostGoneMs / 1000.0);
+            g_endKindNext = 2;
+            g_endReasonNext = static_cast<unsigned>(NetReason::ReturnWindowOver);
+            g_stopReq = true;
+            Logger::Warn("Coop: session - WP-43: %s - the session ends here; this game goes on alone (GOSPODARZ ZAKONCZYL SESJE).", g_stopWhy);
         }
         if (g_stopReq) {
             char why[sizeof(g_stopWhy)];
@@ -3525,6 +3769,9 @@ void RefuseSender(int player, uint8_t reason, const char* why) {
 
 void Shutdown(const char* why) {
     if (!g_installed || !Coop::OnMainThread()) return;
+    // WP-43: this side says BYE (the game ends, the player left) - the host frees the place: the ticket is no use any more
+    // (while the link is lost no BYE arrives and the host keeps the place: the ticket stays for the next start)
+    if (g_role == NR_CLIENT && g_joined) DeleteTicket("this player left the session");
     NetStop(why && why[0] ? why : "the session ends");
 }
 
@@ -3575,6 +3822,27 @@ void GetLanState(LanState& o) {
         o.syncWaitMask = 1;
     }
     for (int p = 0; p < 4 && p < kMaxPlayers; ++p) o.status[p] = PeerStatus(p);
+    // WP-43 / WP-44
+    const double now = NowMs();
+    if (g_goneKind && g_role == NR_HOST) {
+        std::snprintf(o.goneName, sizeof(o.goneName), "%s", g_goneName);
+        o.goneKind = g_goneKind;
+        o.goneAgoMs = static_cast<unsigned>(now - g_goneMs);
+        for (int s = 1; s < kMaxPlayers; ++s) {
+            if (g_gone[s].pending) {
+                const double left = kLostGraceMs - (now - g_gone[s].lostMs);
+                o.graceLeftMs = left > 0.0 ? static_cast<unsigned>(left) : 1u;
+            }
+        }
+        if (g_goneKind == 2 && o.lost > 0) {
+            const double left = 120000.0 - (now - g_goneMs);     // the transport's reconnectWindowMs (default)
+            o.returnLeftMs = left > 0.0 ? static_cast<unsigned>(left) : 0u;
+        }
+    }
+    o.hostEnded = g_hostEnded;
+    if (g_role == NR_CLIENT && g_hostLostMs > 0.0) o.hostLostMs = static_cast<unsigned>(now - g_hostLostMs);
+    const Settings& c = Config();
+    o.elevated = g_elevRefused || (Elevated() && (c.host || !c.allowElevated));
 }
 
 bool StartNet(bool host) {
@@ -3626,6 +3894,11 @@ bool Install() {
         }
         if (Env("SHERWOODFIX_COOP_LSDEEP", v, sizeof(v))) g_deepEvery = std::atoi(v) < 0 ? 0 : std::atoi(v);
         if (Env("SHERWOODFIX_COOP_LSLAG", v, sizeof(v))) g_lagMs = std::atoi(v) < 0 ? 0 : std::atoi(v);
+        // WP-44 (test): this process counts as one with administrator rights (the refusal and the status line without UAC)
+        if (Env("SHERWOODFIX_COOP_FAKEELEVATED", v, sizeof(v)) && v[0] == '1') {
+            g_fakeElevated = true;
+            Logger::Warn("Coop: session - TEST: SHERWOODFIX_COOP_FAKEELEVATED=1 - this process counts as one with administrator rights.");
+        }
         g_peerLs = new (std::nothrow) Lockstep();
         g_toPeer = new (std::nothrow) WireMsg[kWire];
         g_toUs = new (std::nothrow) WireMsg[kWire];

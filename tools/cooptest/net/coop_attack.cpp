@@ -111,6 +111,8 @@ static const NetTypeRule kRules[] = {
     { VP::T_SYNC_ABORT, kNetFromHost,   static_cast<uint16_t>(VP::kSyncAbortLen), static_cast<uint16_t>(VP::kSyncAbortLen), 0 },
     { VP::T_PARK,       kNetFromHost,   static_cast<uint16_t>(VP::kParkLen),      static_cast<uint16_t>(VP::kParkLen),      0 },
     { VP::T_SYNC_BEGIN, kNetFromHost,   static_cast<uint16_t>(VP::kSyncBeginLen), static_cast<uint16_t>(VP::kSyncBeginLen), 0 },
+    // WP-43/44 (protocol 7, WP-41): the host's STATUS right after WELCOME - without the rule this side's transport ended the link
+    { VP::T_STATUS,     static_cast<uint8_t>(kNetFromClient | kNetFromHost), static_cast<uint16_t>(VP::kStatusLen), static_cast<uint16_t>(VP::kStatusLen), 0 },
 };
 
 enum CaseKind { CK_EVENT, CK_EVBYTES, CK_CTL, CK_ORDER_INPUT, CK_ORDER_READY, CK_ORDER_HELLO2, CK_RAW, CK_HELLO };
@@ -174,7 +176,8 @@ static std::vector<Case> MakeCases(uint32_t hero) {
     ev("hud65535",    Ev(2, 9, 0xFFFF), VP::V_PARAM, "category 2 code 9: HUD panel 65535 (0..2; 0x005D8F20 calls through it)");
     ev("skill3",      Ev(2, 21, 3), VP::V_PARAM, "category 2 code 21: slot 3 (0..2)");
     ev("bin2",        Ev(2, 37, 2), VP::V_PARAM, "category 2 code 37: 2 (0 / 1)");
-    { CP::CmdEvent e = Ev(1, 3, 0x24); ev("buttons24", e, VP::V_PARAM, "category 1 subtype 3: button flags 0x24 (outside 0xDB)"); }
+    // WP-43/44: 0x24 is valid since protocol 6 (WP-LAN-2: kButtonFlags 0x1FF, the middle button) - the case is a flag above it
+    { CP::CmdEvent e = Ev(1, 3, 0x224); ev("buttons224", e, VP::V_PARAM, "category 1 subtype 3: button flags 0x224 (outside 0x1FF)"); }
     ev("wheel3",      Ev(1, 2, 3), VP::V_PARAM, "category 1 subtype 2: 3 (0..2)");
     ev("keyParam",    Ev(0, 13, 5), VP::V_PARAM, "category 0 code 13 with parameter 5 (0)");
     ev("noSuchHero",  Ev(2, 14, 0, 0xDEADBEEFu), VP::V_ARG, "category 2 code 14: element 0xDEADBEEF (no such hero)");

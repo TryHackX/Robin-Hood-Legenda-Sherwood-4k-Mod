@@ -118,6 +118,11 @@ struct NetConfig {
     const char* address = "";      // host name or numeric address
     const char* localBind = "";    // optional local source address (tests)
     bool        autoReconnect = true;
+    // WP-43: a saved return ticket (ReturnTicket() of an earlier process of this player): the first attempt asks for that
+    // place with that token - the host restores it (PeerRestored) while it waits for the return. A refused ticket
+    // (BadToken: the host restarted, the place is gone) is dropped and the join goes on at once as a new player.
+    uint8_t     returnSlot = 0;    // 1..3; 0 = none
+    uint8_t     returnToken[16] = {};
 };
 
 // ---- what Poll() returns ---------------------------------------------------------------------------
@@ -219,6 +224,9 @@ public:
     bool      IsHost() const noexcept;
     uint16_t  ListenPort() const noexcept;     // host: the bound port (useful with port 0)
     bool      Listening() const noexcept;      // host: is the listening socket open now
+    // WP-43, client: the place and the return token of the last AUTH_OK (false before the first one) - kept by the caller
+    // across a restart of its process and handed back in NetConfig::returnSlot / returnToken
+    bool      ReturnTicket(uint8_t& slot, uint8_t token[16]) const noexcept;
 
     // One event or message per call, in the order of arrival; false = nothing waiting.
     bool      Poll(NetEvent& ev) noexcept;

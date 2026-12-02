@@ -83,7 +83,8 @@ namespace Coop {
         bool autoResync;
         char saveRoot[260];             // the co-op process's save folder
         bool backgroundRun;             // the game does not stop without the focus
-        bool allowElevated;             // diagnostics only: network in a process with administrator rights
+        bool allowElevated;             // WP-44: a CLIENT may connect out from a process with administrator rights (own risk);
+                                        // the host never listens from one
         unsigned tickMs;                // test mode: SHERWOODFIX_TICKMS (0 = the game's 40 ms)
         char enabledBy[16];             // "ini" / "env" / "default" (the log, "co stat")
         // WP-LAN-1 (coop_lan): [Coop] AutoSession - the session without the harness: the host opens it at its first level,

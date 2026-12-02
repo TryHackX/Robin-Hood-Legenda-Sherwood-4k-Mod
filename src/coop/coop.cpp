@@ -129,6 +129,7 @@ namespace {
             // (a test value; never logged, the buffer wiped)
             if (Env("SHERWOODFIX_COOP_ROLE", v, sizeof(v))) c.host = _stricmp(v, "join") != 0;
             if (Env("SHERWOODFIX_COOP_MAXPLAYERS", v, sizeof(v))) c.maxPlayers = std::atoi(v);   // WP-21c (WP-INT): the A2.5 attacker's place
+            if (Env("SHERWOODFIX_COOP_ALLOWELEVATED", v, sizeof(v))) c.allowElevated = v[0] == '1';   // WP-44: [Coop] AllowElevated
             if (Env("SHERWOODFIX_COOP_AUTO", v, sizeof(v))) c.autoSession = v[0] == '1';     // WP-LAN-1: the INI flow in the laboratory
             if (Env("SHERWOODFIX_COOP_NAME", v, sizeof(v))) std::snprintf(c.name, sizeof(c.name), "%s", v);   // WP-50a: [Coop] Name
             if (Env("SHERWOODFIX_COOP_MARKERS", v, sizeof(v))) c.markers = v[0] == '1';                      // WP-50a: [Coop] Markers

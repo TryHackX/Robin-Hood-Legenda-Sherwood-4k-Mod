@@ -340,6 +340,9 @@ struct Net::Impl {
 
     // ---- shared, under statMx ----
     mutable std::mutex statMx;
+    bool    pubTicket = false;              // WP-43: the client's return ticket (ReturnTicket), under statMx
+    uint8_t pubTicketSlot = 0;
+    uint8_t pubTicketToken[16] = {};
     NetStats pubStats;
     NetPeerStats pubPeer[kMaxPlayers];
     int64_t pubLastRecv[kMaxPlayers] = {};
@@ -396,6 +399,7 @@ struct Net::Impl {
     addrinfo* aiCur = nullptr;
     Conn* cconn = nullptr;
     bool everJoined = false, haveToken = false;
+    bool presetToken = false;           // WP-43: haveToken came from NetConfig (a saved ticket), not confirmed yet
     uint8_t mySlot = 0, myMaxPlayers = 0;
     uint8_t myToken[16] = {};
     uint8_t keySalt[16] = {};
@@ -488,6 +492,12 @@ struct Net::Impl {
         password = cfg.password ? cfg.password : "";
         address = cfg.address ? cfg.address : "";
         localBind = cfg.localBind ? cfg.localBind : "";
+        if (!asHost && cfg.returnSlot >= 1 && cfg.returnSlot < kMaxPlayers) {
+            // WP-43: the saved ticket of an earlier process - the first AUTH asks for that place
+            haveToken = presetToken = true;
+            mySlot = cfg.returnSlot;
+            std::memcpy(myToken, cfg.returnToken, sizeof myToken);
+        }
         logFn = cfg.log;
         logCtx = cfg.logCtx;
     }
@@ -1131,6 +1141,15 @@ struct Net::Impl {
     {
         if (shutdownBegun) { cphase = CPhase::Done; return; }
         if (!everJoined) {
+            if (presetToken && reason == Reason::BadToken) {
+                // WP-43: the saved ticket is not valid any more (another session, the place freed) - a new player, at once
+                presetToken = haveToken = false;
+                mySlot = 0;
+                SecureZeroMemory(myToken, sizeof myToken);
+                Log(0, "net: the saved return ticket was refused (BadToken) - joining as a new player");
+                StartConnect();                                 // the same address (it answered: the policy passed it)
+                return;
+            }
             if (connectLevel && aiCur && aiCur->ai_next) {      // the name has another address: try it
                 aiCur = aiCur->ai_next;
                 StartConnect();
@@ -1376,7 +1395,14 @@ struct Net::Impl {
         if (!c.dec) { c.dead = true; ClientAttemptFailed(Reason::Internal, 0, false); return; }
         for (int i = 0; i < 16; ++i) myToken[i] = uint8_t(w[11 + i] ^ mask[i]);
         haveToken = true;
+        presetToken = false;
         mySlot = slot;
+        {
+            std::lock_guard<std::mutex> lk(statMx);     // WP-43: the ticket for ReturnTicket()
+            pubTicket = true;
+            pubTicketSlot = slot;
+            std::memcpy(pubTicketToken, myToken, sizeof pubTicketToken);
+        }
         myMaxPlayers = maxP;
         c.st = St::Active;
         c.gen = nextGen++;
@@ -2157,6 +2183,21 @@ void Net::Shutdown(uint32_t flushMs) noexcept
 }
 
 bool Net::Running() const noexcept { return m_ && m_->running.load(); }
+
+bool Net::ReturnTicket(uint8_t& slot, uint8_t token[16]) const noexcept
+{
+    slot = 0;
+    if (!m_ || !token) return false;
+    try {
+        std::lock_guard<std::mutex> lk(m_->statMx);
+        if (!m_->pubTicket) return false;
+        slot = m_->pubTicketSlot;
+        std::memcpy(token, m_->pubTicketToken, 16);
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
 bool Net::IsHost() const noexcept { return m_ && m_->host; }
 uint16_t Net::ListenPort() const noexcept { return m_ ? m_->listenPort.load() : uint16_t(0); }
 bool Net::Listening() const noexcept { return m_ && m_->listening.load(); }

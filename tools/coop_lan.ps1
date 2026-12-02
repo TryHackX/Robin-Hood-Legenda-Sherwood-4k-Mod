@@ -62,7 +62,7 @@ Copy-Item -LiteralPath $dllFull -Destination (Join-Path $stage 'pliki\winmm.dll'
 Copy-Item -LiteralPath (Join-Path $project 'release\SherwoodFix.ini') -Destination (Join-Path $stage 'pliki\SherwoodFix_lan.ini')
 $dllSha = Get-Sha $dllFull
 [ordered]@{
-    package = 'SherwoodCoopLAN'; version = $Version; built = (Get-Date -Format 'yyyy-MM-dd HH:mm'); wp = 'WP-41'
+    package = 'SherwoodCoopLAN'; version = $Version; built = (Get-Date -Format 'yyyy-MM-dd HH:mm'); wp = 'WP-43/44'
     dll_sha256 = $dllSha; dll_size = (Get-Item -LiteralPath $dllFull).Length
     copy_root = $copyRoot; copy_data_dirs = $dataDirs; copy_data_files = $dataFiles
 } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $stage 'pliki\lan.json') -Encoding UTF8
@@ -87,7 +87,7 @@ if (-not $Proba -and -not $ProbaResztki) { exit 0 }
 if ($ProbaResztki) {
     $mirrorRoot = Join-Path $project 'coopmirror'
     $lh = Assert-Under (Join-Path $mirrorRoot 'lanhost') $mirrorRoot
-    $wout = Join-Path $project 'tools\out\coop\wp41'
+    $wout = Join-Path $project 'tools\out\coop\wp43'
     New-Item -ItemType Directory -Force $wout | Out-Null
     $rep = New-Object System.Collections.Generic.List[string]
     function Add-R([string]$s) { $line = "[{0}] {1}" -f (Get-Date -Format 'HH:mm:ss'), $s; $rep.Add($line); Write-Output $line }
@@ -175,7 +175,7 @@ $cliDir  = Join-Path $mirrorRoot 'lanclient'
 $srcGame = Join-Path $mirrorRoot 'A'           # the game files of the host's clean copy
 $cliGame = Join-Path $mirrorRoot 'B'           # the client's game folder (only read: "kopia" mode)
 $fx      = Join-Path $mirrorRoot 'fixtures\F2'
-$wout    = Join-Path $project 'tools\out\coop\wp41'        # WP-41 (WP-LAN-3: wplan3, WP-LAN-2: wplan2, WP-LAN-1: wplan1)
+$wout    = Join-Path $project 'tools\out\coop\wp43'        # WP-43/44 (WP-41: wp41, WP-LAN-3: wplan3, WP-LAN-2: wplan2, WP-LAN-1: wplan1)
 $pstamp  = Get-Date -Format 'yyyyMMdd_HHmmss'
 $rep     = New-Object System.Collections.Generic.List[string]
 function Add-Rep([string]$s) { $line = "[{0}] {1}" -f (Get-Date -Format 'HH:mm:ss'), $s; $rep.Add($line); Write-Output $line }

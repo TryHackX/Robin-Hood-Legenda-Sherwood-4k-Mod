@@ -65,6 +65,26 @@ W grze
     Każdy zapisuje wtedy dane do diagnozy, a po 2–3 s PC sam synchronizuje grę (krótka pauza,
     „SYNCHRONIZACJA”), potem gracie dalej. Nic nie klikajcie. Dane trafią do plików WYNIK_LAN_….zip.
 
+Gdy ktoś wypadnie (poprawka 2026-12-02)
+  – laptop zamknie grę albo mu padnie: PC gra dalej sam – po wyjściu od razu, po zerwanym łączu po ~3 s
+    („CO-OP: <IMIĘ> ROZŁĄCZONY – GRA RUSZY BEZ NIEGO ZA n S”). Bohaterowie laptopa są wolni. Laptop: znowu
+    URUCHOM_KLIENT.cmd – gra wraca NA SWOJE MIEJSCE (żeton powrotu, przez 2 minuty), chwila synchronizacji;
+  – PC zamknie grę albo mu padnie: laptop widzi „CO-OP: GOSPODARZ ZAKOŃCZYŁ SESJĘ” (po zerwanym łączu
+    po ~15 s prób) i może grać dalej sam albo wyjść. Do wspólnej gry: PC od nowa, laptop do menu głównego.
+
+Gra jako administrator
+  Co-op nie działa w grze uruchomionej z uprawnieniami administratora (bezpieczeństwo sieci) – na górze
+  ekranu stoi wtedy „CO-OP WYŁĄCZONE – GRA JAKO ADMINISTRATOR”. Startuj przez URUCHOM_HOST.cmd /
+  URUCHOM_KLIENT.cmd zwykłym dwuklikiem albo we właściwościach Game.exe → Zgodność odznacz „Uruchom ten
+  program jako administrator” (także „Zmień ustawienia dla wszystkich użytkowników”).
+
+Przez internet (nie w jednej sieci domowej)
+  PC: w routerze przekierowanie portu TCP 28100 na adres PC z zielonej ramki (tylko TCP, tylko ten port,
+  bez DMZ i UPnP), zgoda Zapory dla Game.exe jak wyżej. Laptopowi podaj ADRES PUBLICZNY PC (strona „jaki
+  mam IP”) i hasło – prywatnie, nigdy publicznie ani na streamie. Nie wysyłaj nikomu SherwoodFix.ini
+  (ma hasło). Gra nasłuchuje tylko w trakcie sesji; po graniu wyłącz regułę w routerze. Szczegóły:
+  docs\coop\INTERNET_PL.md w folderze gry na PC.
+
 Koniec
   Wyjdźcie z gry normalnie (Esc → Wyjdź). Okno skryptu samo przywróci pliki gry i zrobi plik
   WYNIK_LAN_HOST_….zip / WYNIK_LAN_KLIENT_….zip (logi bez nazwy użytkownika i ścieżek).

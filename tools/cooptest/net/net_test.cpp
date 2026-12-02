@@ -1116,6 +1116,51 @@ static void T4_Return()
             h.onMsg = nullptr;
         } else Check(false, "join");
     }
+
+    // (h) WP-43: a saved return ticket - the client's process "restarts" (a new Net object) and returns into its kept place
+    //     (MaxPlayers 2: no third place); a ticket the host no longer knows - a new player at once
+    {
+        LogMark("T4h saved return ticket");
+        Node h("host4h"), c1("c4h1"), c2("c4h2"), c3("c4h3"), c4("c4h4");
+        const uint16_t port = StartHost(h, HostCfg(h, 2, &L));
+        const int slot = JoinOk(h, c1, JoinCfg(c1, port, &L, "", false));
+        uint8_t ts = 0, tok[16] = {};
+        const bool have = slot == 1 && c1.net.ReturnTicket(ts, tok);
+        Check(have && ts == 1, "the client's return ticket after AUTH_OK (place %u)", unsigned(ts));
+        if (have) {
+            h.net.DebugKillLink(slot);          // the old process "dies": no BYE - the host keeps the place
+            Check(WaitFor([&] { return h.Find(NetEventKind::PeerLost, slot) && c1.Find(NetEventKind::Left); }, 3000),
+                  "host PeerLost(player 1), the old client gone (no return of its own)");
+            c1.net.Shutdown(0);
+            const NetEvent e3 = JoinFail(c3, JoinCfg(c3, port, &L));
+            Check(e3.kind == NetEventKind::JoinFailed && NetReason(e3.a) == NetReason::Full, "a new player without the ticket -> JoinFailed(%s)",
+                  e3.kind == NetEventKind::JoinFailed ? RName(NetReason(e3.a)) : "none");
+            h.evs.clear();
+            NetConfig rc = JoinCfg(c2, port, &L);
+            rc.returnSlot = ts;
+            std::memcpy(rc.returnToken, tok, 16);
+            Setup(c2);
+            Check(c2.net.Join(rc) == NetResult::Ok, "the restarted client joins with the saved ticket");
+            const bool back = WaitFor([&] { return c2.Find(NetEventKind::Joined) && h.Find(NetEventKind::PeerRestored, slot); }, 6000);
+            const NetEvent* j = c2.Find(NetEventKind::Joined);
+            Check(back && j && j->slot == slot, "its place given back: Joined as player %d, host PeerRestored (no PeerJoined: %s)", j ? j->slot : -1,
+                  h.Find(NetEventKind::PeerJoined) ? "NO" : "yes");
+            Check(QuickExchange(h, slot, c2, 0), "messages flow on the returned place");
+            // a ticket of another session (a random token) with a free place: refused, then joined as a new player at once
+            Node h2("host4h2");
+            const uint16_t port2 = StartHost(h2, HostCfg(h2, 2, &L));
+            NetConfig bc = JoinCfg(c4, port2, &L);
+            bc.returnSlot = 1;
+            RndBytes(bc.returnToken, 16);
+            Setup(c4);
+            Check(c4.net.Join(bc) == NetResult::Ok, "a client with a stale ticket joins another session");
+            const bool fresh = WaitFor([&] { return (c4.Find(NetEventKind::Joined) || c4.Find(NetEventKind::JoinFailed)) && h2.Find(NetEventKind::PeerJoined); },
+                                       6000);
+            const NetEvent* jf = c4.Find(NetEventKind::JoinFailed);
+            Check(fresh && !jf && h2.Find(NetEventKind::PeerJoined, 1), "stale ticket: BadToken, then a new player (PeerJoined 1)%s%s",
+                  jf ? " - JoinFailed " : "", jf ? RName(NetReason(jf->a)) : "");
+        }
+    }
 }
 
 // =====================================================================================================

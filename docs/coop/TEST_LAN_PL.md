@@ -12,6 +12,10 @@ komputerach od nowa** (stary folder paczki usuń albo nadpisz).
 
 Napisy moda na ekranie są bez polskich liter (czcionka panelu ich nie ma), np. „CO-OP: LACZENIE”.
 
+**Przez internet** (partner poza Twoją siecią domową): ta sama paczka, a do tego przekierowanie portu TCP 28100 w routerze,
+zgoda Zapory, adres publiczny i hasło przekazane prywatnie — krok po kroku w `docs\coop\INTERNET_PL.md`. Tam też: co się
+dzieje, gdy ktoś wypadnie (WP-43), i dlaczego gra nie może działać jako administrator (WP-44).
+
 ## 0. Przygotowanie (raz)
 
 1. PC i laptop muszą być w tej samej sieci domowej (ten sam router, kabel albo Wi-Fi).

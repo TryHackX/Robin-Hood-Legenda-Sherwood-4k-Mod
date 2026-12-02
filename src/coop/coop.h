@@ -101,6 +101,9 @@ namespace Coop {
         int  storyClose;
     };
     const Settings& Config();
+    // WP-50 (coop_ui, the F10 page): [Coop] changed while the game runs - game thread only. What the session reads when it
+    // starts (Address, Port, Password, Name) applies from its next start; the page itself says what needs a new start.
+    Settings& EditConfig();
     bool OnMainThread();                // the game's thread (the one DllMain ran on)
     // WP-LAN-2: the co-op work folder - every file a REAL session needs (the full hash's archive, coop_sync.txt):
     // <game>\coop\, made on demand; when it cannot be made or written, %TEMP%\SherwoodCoop\. With the backslash, "" only

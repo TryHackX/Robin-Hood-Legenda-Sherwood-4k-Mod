@@ -27,5 +27,6 @@ namespace Coop::Marks {
     bool Install();                                                     // from Lan::Install (the overlay's owner)
     void Draw(uint8_t* dst, long pitch, bool dst8888, int w, int h);    // presenter, main thread: write only
     void NoteRefused(uintptr_t hero, int holder);                       // coop_lock (game thread): this player's refusal
+    void Set(bool on, bool names);                                      // WP-50: the F10 page's Markers / MarkerName (main thread)
 }
 #endif

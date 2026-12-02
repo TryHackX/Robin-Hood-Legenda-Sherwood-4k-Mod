@@ -1,0 +1,10 @@
+# f2_panel.pscn - WP-50 (docs\coop\WP-50.md): a little play in the session the F10 page opened (coop_lab.ps1 -Pair -Panel):
+# each player takes his heroes (F2: party 1..4 = 271 Robin, 272 Stuteley, 273 Merlin, 274 Sly), the markers' state at both.
+#   tools\coop_lab.ps1 -Pair -Panel -Names A,B -Fixture F2 -LoadSlot Continue -HostRec -Session p1 -PairScenario f2_panel -Ticks 600
+30   host   co hero 1
+30   client co hero 3
+50   host   co hero 2 add
+200  host   co marks
+200  client co marks
+400  host   co locks
+400  client co locks

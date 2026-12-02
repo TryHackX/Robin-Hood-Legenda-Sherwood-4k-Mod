@@ -3841,6 +3841,17 @@ void GetLanState(LanState& o) {
     }
     o.hostEnded = g_hostEnded;
     if (g_role == NR_CLIENT && g_hostLostMs > 0.0) o.hostLostMs = static_cast<unsigned>(now - g_hostLostMs);
+    // WP-50
+    if (o.inEpoch) o.memberMask = static_cast<uint8_t>(g_ls->Members());
+    if (g_role == NR_HOST) {
+        o.peerMask = 1;
+        for (int s = 1; s < kMaxPlayers && s < 8; ++s) {
+            if (g_peer[s].st == PS_WELCOMED) o.peerMask |= static_cast<uint8_t>(1u << s);
+            else if (g_peer[s].st == PS_LOST) o.lostMask |= static_cast<uint8_t>(1u << s);
+        }
+    } else if (g_role == NR_CLIENT && g_welcomed && g_me < 8) {
+        o.peerMask = static_cast<uint8_t>(1u | (1u << g_me));
+    }
     const Settings& c = Config();
     o.elevated = g_elevRefused || (Elevated() && (c.host || !c.allowElevated));
 }

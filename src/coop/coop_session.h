@@ -148,6 +148,10 @@ namespace Coop::Session {
         int      hostEnded;     // client: the session ended because the host did: 1 its BYE, 2 its link did not come back
         unsigned hostLostMs;    // client: the link to the host lost this long (0 = not lost)
         bool     elevated;      // WP-44: administrator rights - the network refused for this machine's role
+        // WP-50 (the F10 page): who is there (bit p = player p)
+        uint8_t  memberMask;    // the running epoch's players
+        uint8_t  peerMask;      // host: itself + its welcomed clients; client: the host + itself once welcomed
+        uint8_t  lostMask;      // host: places waiting for a lost player's return
     };
     void GetLanState(LanState& out);
     // As "co host" / "co join" now ([Coop] and the test variables; a client joins [Coop] Address). false = the network

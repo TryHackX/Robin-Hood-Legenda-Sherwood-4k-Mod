@@ -31,6 +31,7 @@ namespace SettingsMenu {
     // took it, the game must not see it.
     bool OnMouseButton(uint32_t ofs, uint32_t data);
 
-    // Test harness: open | close | up | down | left | right | enter | click | state -> text
+    // Test harness: open | close | up | down | left | right | click | state -> text; a co-op build (WP-50, the second
+    // page "KOOPERACJA" of coop\coop_ui.h) also: page | enter | esc, and the page's own state ("open=1 page=coop sel=..")
     void TestCommand(const char* what, char* out, int size);
 }

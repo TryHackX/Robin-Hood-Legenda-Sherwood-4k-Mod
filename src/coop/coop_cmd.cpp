@@ -1507,6 +1507,12 @@ bool QueueSessionCommand(uint8_t ctl) {
     return true;
 }
 
+void SetHost(bool host) {
+    if (!OnMainThread() || g_host == host) return;
+    g_host = host;
+    Logger::Info("Coop: cmd - the role is now %s (the F10 page).", host ? "host" : "join");
+}
+
 bool Install() {
     if (g_installed) return true;
     const Settings& cfg = Config();

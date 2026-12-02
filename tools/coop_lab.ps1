@@ -134,6 +134,19 @@
 #                                            the game's own load from the main menu), its network starts at that level and its
 #                                            first epoch waits for the client, which joins from its main menu by itself
 #                                            (attempts every 3 s); the lines "co lan" of both go into the report
+# WP-50 (docs\coop\WP-50.md): the F10 page "KOOPERACJA" (coop_ui) drives the session
+#   -Pair ... -Panel                         as -Auto, but AutoSession stays off and nothing of the network comes from the
+#                                            variables: in the main menu the HOST opens F10, goes to the page ("settings page"),
+#                                            generates a password ("HASLO - WYGENERUJ NOWE", shown) and presses "OTWORZ SESJE";
+#                                            the CLIENT types the address 127.0.0.1, that password and the name "laptop" key by
+#                                            key (the harness's "key 0xNN": Delete, the letters, Enter) and presses "DOLACZ";
+#                                            both close F10, then the flow of -Auto. At the end: the page in the game at both
+#                                            (state, shotout wp50_<stamp>_<n>_game), "co stop", then "ROZLACZ" on the client's
+#                                            page - the host must see it leave. The password never goes into the report.
+#   -PanelShots -Names A[,B] [-ShotTag t]    no session: each instance to the main menu, F10 open - the presented picture of
+#                                            page 1 (panel_<t>_<n>_p1) and of the page KOOPERACJA (_p2; the second instance
+#                                            switches its role to DOLACZ there first - live: main menu, no session); the states
+#                                            into tools\out\coop\lab\panelshots_<stamp>_<t>.txt. A public build has no page.
 # Entering the mission (Enter-FromMenu): after the load the tick counter has to STAND (the pause menu) before
 # "Kontynuuj" is clicked, and to grow after it (WP-00 section 8 item 1: once in ~15 entries the first tick fell
 # between two reads and the instance stayed in the menu).
@@ -154,7 +167,8 @@ param(
     [switch]$KillClient, [string]$HostEnv = '', [string]$ClientEnv = '',
     [string]$Actions = '', [string]$Attack = '', [int]$AttackAt = 300, [string]$CorruptClient = '', [switch]$Handshake, [string]$Cases = '',
     [switch]$HostRec, [int]$JoinAt = 0, [int]$RestartClientAt = 0, [switch]$ExpectDivergence, [switch]$CloseDialog,
-    [switch]$ClientPlay, [string]$PairScenario = '', [switch]$Auto, [switch]$MemSoak, [int]$Minutes = 30, [string]$Entries = '0,1,2,3,4'
+    [switch]$ClientPlay, [string]$PairScenario = '', [switch]$Auto, [switch]$MemSoak, [int]$Minutes = 30, [string]$Entries = '0,1,2,3,4',
+    [switch]$Panel, [switch]$PanelShots, [string]$ShotTag = 'p'
 )
 $dumpEveryGiven = $PSBoundParameters.ContainsKey('DumpEvery')
 # -Coop 1: the instances run with co-op on - the probe is not installed (WP-00), -Run records and replays through the
@@ -1662,6 +1676,90 @@ function ConvertTo-EnvTable([string]$text) {
 # lockstep's frames; both load the same slot from the main menu with "co load <slot> hold" and "co go"; the epoch begins with
 # SYNC_READY / SYNC_GO. Optional: a wrong password first (-BadPassword), stalls (-Stalls), the client's process ended at the
 # end (-KillClient). One report: tools\out\coop\lab\pair_<stamp>_<session>_<tag>.txt.
+# ---------------------------------------------------------------- WP-50: the F10 page "KOOPERACJA"
+# DirectInput scan codes of what the page's text rows take (letters of the US layout, digits, '.', '-', space)
+$script:PanelKeys = @{ '1' = 0x02; '2' = 0x03; '3' = 0x04; '4' = 0x05; '5' = 0x06; '6' = 0x07; '7' = 0x08; '8' = 0x09; '9' = 0x0A; '0' = 0x0B
+    '-' = 0x0C; '.' = 0x34; ' ' = 0x39; 'q' = 0x10; 'w' = 0x11; 'e' = 0x12; 'r' = 0x13; 't' = 0x14; 'y' = 0x15; 'u' = 0x16; 'i' = 0x17
+    'o' = 0x18; 'p' = 0x19; 'a' = 0x1E; 's' = 0x1F; 'd' = 0x20; 'f' = 0x21; 'g' = 0x22; 'h' = 0x23; 'j' = 0x24; 'k' = 0x25; 'l' = 0x26
+    'z' = 0x2C; 'x' = 0x2D; 'c' = 0x2E; 'v' = 0x2F; 'b' = 0x30; 'n' = 0x31; 'm' = 0x32 }
+function Hide-Pw([string]$text, [string]$pw) {
+    if ($pw) { return [regex]::Replace($text, [regex]::Escape($pw), '<haslo>', 'IgnoreCase') }
+    return $text
+}
+# the page's selection to its row (coop_ui's numbering; the arrows skip the read-only rows)
+function Invoke-PanelGo([string]$name, [int]$row) {
+    for ($k = 0; $k -lt 24; $k++) {
+        $st = Send-Lab $name 'settings state'
+        if ($st -notmatch ' sel=(\d+) ') { return $false }
+        if ([int]$matches[1] -eq $row) { return $true }
+        [void](Send-Lab $name 'settings down')
+    }
+    return $false
+}
+# a text row typed as a player does: Enter on it (the right arrow), Delete (all of it), the text key by key, Enter - the
+# harness's keys go the game's DirectInput way into the panel (settings_menu's filter). '' = done, else what went wrong
+function Invoke-PanelType([string]$name, [int]$row, [string]$text) {
+    if (-not (Invoke-PanelGo $name $row)) { return "no row $row" }
+    $a = Send-Lab $name 'settings right'
+    if ($a -notmatch " edit=$row ") { return "row $row did not begin its text" }
+    [void](Send-Lab $name 'key 0xD3')
+    foreach ($c in $text.ToLowerInvariant().ToCharArray()) {
+        $k = $script:PanelKeys[[string]$c]
+        if ($null -eq $k) { return "no key for one of the characters" }
+        [void](Send-Lab $name ('key 0x{0:X2}' -f $k))
+    }
+    [void](Send-Lab $name 'key 0x1C')
+    $st = Send-Lab $name 'settings state'
+    if ($st -notmatch ' edit=-1 ') { return "row $row still typed after Enter" }
+    return ''
+}
+
+function Invoke-PanelShots {
+    $names = @(Get-NameList)
+    New-Item -ItemType Directory -Force $labOut | Out-Null
+    $stamp = Get-Date -Format 'yyyyMMdd_HHmmss'
+    $report = New-Object System.Collections.Generic.List[string]
+    $report.Add("coop_lab panelshots ${stamp} (tag $ShotTag): $($names -join ',')$(if ($script:CoopMode) { ', co-op on (SHERWOODFIX_COOP=1)' } else { '' })")
+    $started = @()
+    try {
+        foreach ($n in $names) { $p = Start-Instance $n; $started += $n; $report.Add("started $n PID=$($p.Id)") }
+        foreach ($n in $names) { $err = Wait-MainMenu $n; if ($err) { throw "${n}: $err" } }
+        $i = 0
+        foreach ($n in $names) {
+            $report.Add("$n settings open: $(Send-Lab $n 'settings open')")
+            Start-Sleep -Milliseconds 500
+            $report.Add("$n shotout p1: $(Send-Lab $n "shotout panel_${ShotTag}_${n}_p1" 8000)")
+            $pg = Send-Lab $n 'settings page'
+            if ($pg -match 'page=coop') {
+                if ($i -eq 1) {
+                    [void](Invoke-PanelGo $n 1)
+                    $report.Add("$n role (live in the main menu): $(Send-Lab $n 'settings right')")
+                }
+                Start-Sleep -Milliseconds 500
+                $report.Add("$n page KOOPERACJA: $(Send-Lab $n 'settings state')")
+                $report.Add("$n shotout p2: $(Send-Lab $n "shotout panel_${ShotTag}_${n}_p2" 8000)")
+                [void](Send-Lab $n 'settings page')
+            } else {
+                $report.Add("$n no page KOOPERACJA (a public build): $pg")
+            }
+            $report.Add("$n settings close: $(Send-Lab $n 'settings close')")
+            $audio = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'audio_check.ps1') -ProcessId (@(Get-InstanceProcs $n)[0].Id) -Seconds 2 | Out-String).Trim()
+            $report.Add("$n audio: $audio")
+            if ($audio -notmatch 'no audio session') { $script:exitCode = 1 }
+            $i++
+        }
+    } catch {
+        $report.Add("ERROR: $($_.Exception.Message)")
+        $script:exitCode = 1
+    } finally {
+        foreach ($n in $started) { $report.Add((Stop-Instance $n)) }
+    }
+    $file = Join-Path $labOut "panelshots_${stamp}_$ShotTag.txt"
+    Set-Content -LiteralPath $file -Value $report -Encoding utf8
+    foreach ($l in $report) { Write-Output $l }
+    Write-Output "  ($file)"
+}
+
 function Invoke-Pair {
     $names = @(Get-NameList)
     if ($names.Count -ne 2) { throw '-Pair needs two instances: -Names HOST,CLIENT' }
@@ -1688,7 +1786,15 @@ function Invoke-Pair {
     # WP-LAN-1: [Coop] AutoSession of both (coop_lan) - the harness sends no network command
     $autoVal = $(if ($Auto) { '1' } else { $null })
     $hostVars['SHERWOODFIX_COOP_AUTO'] = $autoVal; $clientVars['SHERWOODFIX_COOP_AUTO'] = $autoVal
-    if ($Auto -and ($BadPassword -or $JoinAt -gt 0 -or $RestartClientAt -gt 0 -or $Attack)) { throw '-Auto: not with -BadPassword, -JoinAt, -RestartClientAt or -Attack' }
+    # WP-50: -Panel - the F10 page starts the flow of -Auto; the host's password, the client's address and password come from it
+    $flow = ($Auto -or $Panel)
+    if ($Panel) {
+        if ($Auto) { throw '-Panel: not with -Auto (the page starts that flow)' }
+        $hostVars['SHERWOODFIX_COOP_PASSWORD'] = $null
+        $clientVars['SHERWOODFIX_COOP_PASSWORD'] = $null; $clientVars['SHERWOODFIX_COOP_ADDR'] = $null
+    }
+    $pwShown = ''
+    if ($flow -and ($BadPassword -or $JoinAt -gt 0 -or $RestartClientAt -gt 0 -or $Attack)) { throw '-Auto / -Panel: not with -BadPassword, -JoinAt, -RestartClientAt or -Attack' }
     $he = ConvertTo-EnvTable $HostEnv; foreach ($k in $he.Keys) { $hostVars[$k] = $he[$k] }
     $ce = ConvertTo-EnvTable $ClientEnv; foreach ($k in $ce.Keys) { $clientVars[$k] = $ce[$k] }
     $script:InstanceEnv[$hn] = $hostVars
@@ -1775,7 +1881,48 @@ function Invoke-Pair {
         $a = if ($ClientPlay) { Send-Lab $cn "co play $sessC $Tag" } else { Send-Lab $cn "co rec $sessC" }
         $report.Add("$cn $a"); if ($a -notmatch '^ok armed') { throw "the client's session did not arm: $a" }
         # the network
-        if ($Auto) {
+        if ($Panel) {
+            # WP-50: the page at both (F10 open, "settings page"), as a player would use it in the main menu
+            foreach ($n in @($hn, $cn)) {
+                [void](Send-Lab $n 'settings open')
+                $pg = Send-Lab $n 'settings page'
+                if ($pg -notmatch 'page=coop') { throw "${n}: no page KOOPERACJA ($pg)" }
+                $report.Add("$n F10 page KOOPERACJA: $pg")
+            }
+            # the host: a new password (shown at once), "OTWORZ SESJE"
+            if (-not (Invoke-PanelGo $hn 6)) { throw "${hn}: the page has no row 6" }
+            $g = Send-Lab $hn 'settings right'
+            if ($g -notmatch 'HASLO SESJI=([A-Za-z0-9.-]{8,}) ') { throw "${hn}: no new password on the page" }
+            $pwShown = $matches[1].ToLowerInvariant()
+            $report.Add("$hn HASLO - WYGENERUJ NOWE: $(Hide-Pw $g $pwShown)")
+            if (-not (Invoke-PanelGo $hn 15)) { throw "${hn}: the page has no row 15" }
+            [void](Send-Lab $hn 'settings right')
+            Start-Sleep -Milliseconds 700
+            $st = Send-Lab $hn 'settings state'
+            $report.Add("$hn OTWORZ SESJE: $(Hide-Pw $st $pwShown)")
+            $checks['panelOpen'] = ($st -match 'STAN SESJI=GOSPODARZ - OTWORZY SIE W MISJI' -and $st -match ('HASLO SESJI=' + [regex]::Escape($pwShown.ToUpperInvariant()) + ' '))
+            $report.Add("$hn shotout: $(Send-Lab $hn "shotout wp50_${stamp}_${hn}_menu" 8000)")
+            # the client: address, password and name typed key by key, "DOLACZ"
+            foreach ($t in @(@(2, '127.0.0.1', 'address'), @(4, $pwShown, 'password'), @(7, 'laptop', 'name'))) {
+                $e = Invoke-PanelType $cn $t[0] $t[1]
+                $report.Add("$cn typed the $($t[2]): $(if ($e) { "FAILED - $e" } else { 'ok' })")
+                if ($e) { throw "${cn}: the $($t[2]) was not typed: $e" }
+            }
+            Start-Sleep -Milliseconds 2700          # the row's short word "ZAPISANE" goes (2.5 s)
+            $st = Send-Lab $cn 'settings state'
+            $report.Add("$cn after typing: $(Hide-Pw $st $pwShown)")
+            $stars = '\*' * $pwShown.Length
+            $checks['panelTyped'] = ($st -match 'ADRES GOSPODARZA \(DLA DOLACZ\)=127\.0\.0\.1 ' -and $st -match "HASLO SESJI=$stars " -and $st -match 'IMIE \(WIDZI JE DRUGI GRACZ\)=LAPTOP ')
+            if (-not (Invoke-PanelGo $cn 16)) { throw "${cn}: the page has no row 16" }
+            [void](Send-Lab $cn 'settings right')
+            Start-Sleep -Milliseconds 700
+            $st = Send-Lab $cn 'settings state'
+            $report.Add("$cn DOLACZ: $(Hide-Pw $st $pwShown)")
+            $checks['panelJoin'] = ($st -match 'STAN SESJI=KLIENT - (DOLACZA Z MENU GLOWNEGO|LACZENIE)')
+            $report.Add("$cn shotout: $(Send-Lab $cn "shotout wp50_${stamp}_${cn}_menu" 8000)")
+            foreach ($n in @($hn, $cn)) { $report.Add("$n settings close: $((Send-Lab $n 'settings close') -replace ' \|.*$', '')") }
+        }
+        if ($flow) {
             # WP-LAN-1: nobody listens before the host's level - the client's attempts fail meanwhile and go on
             $report.Add("$hn co lan: $(Send-Lab $hn 'co lan')")
             $report.Add("$cn co lan: $(Send-Lab $cn 'co lan')")
@@ -1808,10 +1955,10 @@ function Invoke-Pair {
             if (-not $w.Ok) { throw 'the client was not welcomed' }
             $report.Add("$hn co net: $(Send-Lab $hn 'co net')")
         }
-        if ($JoinAt -le 0 -and -not $Auto) { & $joinClient $cn }
+        if ($JoinAt -le 0 -and -not $flow) { & $joinClient $cn }
         # WP-22: only the host loads; the client gets the file by the SYNC (SYNC_BEGIN + FILE_*), loads it from its main menu
         $loaders = @($hn)
-        $holdWord = $(if ($Auto) { '' } else { ' hold' })
+        $holdWord = $(if ($flow) { '' } else { ' hold' })
         foreach ($n in $loaders) {
             $r = Send-Lab $n "co load $LoadSlot$holdWord"; $report.Add("$n co load $LoadSlot${holdWord}: $r")
             if ($r -notmatch '^ok') { throw "co load at ${n}: $r" }
@@ -1834,7 +1981,7 @@ function Invoke-Pair {
         Start-Sleep -Milliseconds 2000
         if ($pauseClick) { foreach ($n in $loaders) { $report.Add("$n the pause menu's 'Kontynuuj': $(& $clickPause $n)") } }
         Start-Sleep -Milliseconds 500
-        if (-not $Auto) { foreach ($n in $loaders) { $report.Add("$n co go: $(Send-Lab $n 'co go')") } }
+        if (-not $flow) { foreach ($n in $loaders) { $report.Add("$n co go: $(Send-Lab $n 'co go')") } }
         # H0 is taken when the load gate opens (after co go and the pause menu); one more click where it does not come
         foreach ($n in $loaders) {
             $w = Wait-Answer $n 'co sync' { param($t) $t -match ' h0=1 ' } 12
@@ -1845,7 +1992,7 @@ function Invoke-Pair {
             $report.Add("$n H0: $($w.Text)")
             if (-not $w.Ok) { throw "${n}: no H0 (the load gate did not open)" }
         }
-        if ($Auto) {
+        if ($flow) {
             # WP-LAN-1: the host's level opened its session (listening, 127.0.0.1 in test mode); the client joins by itself
             $w = Wait-Answer $hn 'co net' { param($t) (Get-CoField $t 'role') -eq 'host' } 20
             $report.Add("$hn co net (its level is there): $($w.Text)")
@@ -2006,11 +2153,24 @@ function Invoke-Pair {
             } elseif ($mis -ne '0') { $state[$n].Fail += "the lockstep reports $mis differing hashes (first $(Get-CoField $state[$n].End 'firstDiv'))" }
             $report.Add("$n end co sync: $(Send-Lab $n 'co sync' 5000)")
         }
-        if ($Auto) {
+        if ($flow) {
             # WP-LAN-1: the status line of both and the presented picture with it (<mirror>\tools\out\harness\lan_<stamp>_<n>.bmp)
             foreach ($n in @($hn, $cn)) {
                 $report.Add("$n end co lan: $(Send-Lab $n 'co lan' 5000)")
                 $report.Add("$n shotout: $(Send-Lab $n "shotout lan_${stamp}_$n" 8000)")
+            }
+        }
+        if ($Panel) {
+            # WP-50: the page in the game - the session's state, the players with their names and slots, ping and D
+            foreach ($n in @($hn, $cn)) {
+                [void](Send-Lab $n 'settings open')
+                Start-Sleep -Milliseconds 500
+                $st = Send-Lab $n 'settings state'
+                $report.Add("$n F10 page in the game: $(Hide-Pw $st $pwShown)")
+                $report.Add("$n shotout: $(Send-Lab $n "shotout wp50_${stamp}_${n}_game" 8000)")
+                if ($n -eq $hn) { $checks['panelHostState'] = ($st -match 'STAN SESJI=GOSPODARZ - GRA, 2 GRACZY' -and $st -match 'GRACZE=1:PC \(TY\)  2:LAPTOP ' -and $st -match 'PING / OPOZNIENIE D=\d+ MS, D=\d+ ') }
+                else { $checks['panelClientState'] = ($st -match 'STAN SESJI=KLIENT - GRA, 2 GRACZY' -and $st -match 'GRACZE=1:PC  2:LAPTOP \(TY\) ' -and $st -match 'PING / OPOZNIENIE D=\d+ MS, D=\d+ ') }
+                [void](Send-Lab $n 'settings close')
             }
         }
         foreach ($n in @($hn, $cn)) {
@@ -2051,6 +2211,26 @@ function Invoke-Pair {
         }
         foreach ($n in @($hn, $cn)) {
             if ($state[$n].Pid -and (Get-Process -Id $state[$n].Pid -ErrorAction SilentlyContinue)) { $report.Add("$n $(Send-Lab $n 'co stop' 8000)") }
+        }
+        if ($Panel) {
+            # WP-50: "ROZLACZ" on the client's page (after "co stop": the recorded ticks are over) - BYE, the host plays on alone
+            [void](Send-Lab $cn 'settings open')
+            if (-not (Invoke-PanelGo $cn 17)) { throw "${cn}: the page has no row 17" }
+            [void](Send-Lab $cn 'settings right')
+            Start-Sleep -Seconds 4
+            $cnet = Send-Lab $cn 'co net' 5000; $hnet = Send-Lab $hn 'co net' 5000
+            $report.Add("$cn after ROZLACZ: co net: $cnet")
+            $report.Add("$hn after ROZLACZ: co net: $hnet")
+            $st = Send-Lab $cn 'settings state'
+            $report.Add("$cn F10 page after ROZLACZ: $(Hide-Pw $st $pwShown)")
+            $report.Add("$cn shotout: $(Send-Lab $cn "shotout wp50_${stamp}_${cn}_left" 8000)")
+            [void](Send-Lab $cn 'settings close')
+            [void](Send-Lab $hn 'settings open'); Start-Sleep -Milliseconds 500
+            $hs = Send-Lab $hn 'settings state'
+            $report.Add("$hn F10 page after the client left: $(Hide-Pw $hs $pwShown)")
+            $report.Add("$hn shotout: $(Send-Lab $hn "shotout wp50_${stamp}_${hn}_left" 8000)")
+            [void](Send-Lab $hn 'settings close')
+            $checks['panelLeave'] = ((Get-CoField $cnet 'role') -eq 'off' -and (Get-CoField $hnet 'peer1') -notmatch '^(welcomed|ready|authed)' -and $st -match 'STAN SESJI=(NIEAKTYWNA|ZAKONCZONA)')
         }
     } catch {
         $report.Add("ERROR: $($_.Exception.Message)")
@@ -2385,6 +2565,7 @@ try {
     if ($Run)          { Write-RunSummary (Invoke-RunCore @(Get-NameList) @(Get-ListOf $Busy) $Mode $Tag $Scenario $RecFrom) }
     if ($Mutual)       { Invoke-Mutual }
     if ($Pair)         { Invoke-Pair }
+    if ($PanelShots)   { Invoke-PanelShots }
     if ($Handshake)    { Invoke-Handshake }
     if ($PriorityTest) { Invoke-PriorityTest }
     if ($Verdict)      { Invoke-Verdict }

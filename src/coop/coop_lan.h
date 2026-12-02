@@ -26,5 +26,16 @@ namespace Coop::Lan {
     void Notice(const char* text, unsigned ms);
     // WP-40: the client left the session through the Esc menu - no more joining from the main menu (the line says why)
     void StopJoining(const char* why);
+
+    // WP-50 (coop_ui - the F10 page "KOOPERACJA", docs\coop\WP-50.md). The stage and the pulse are registered always, so the
+    // page can start the flow above in a run without AutoSession. Game thread unless said otherwise.
+    enum Req { kReqNone = 0, kReqOpen = 1, kReqJoin = 2, kReqLeave = 3 };
+    // Done in the next pulse (Live context): kReqOpen / kReqJoin - the AutoSession flow from now on in this run (the host opens at
+    // its level - at once when one runs; a client joins from the main menu, again after a failed attempt); kReqLeave - the
+    // network ends (BYE), the host's hold for a player is let go, no automatic start or joining any more in this run.
+    void Request(int req);
+    bool Armed();                                   // the flow runs (AutoSession=1, or started on the page)
+    void SetRole(bool host);                        // the page's role switch (no network session, outside a level)
+    void StatusText(char* out, size_t size);        // the status line now ("" = none); any thread
 }
 #endif

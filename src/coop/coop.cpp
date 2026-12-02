@@ -155,6 +155,9 @@ namespace {
                 Logger::Warn("Coop: TEST MODE - the camera limits use the local HUD band in the simulation too (SHERWOODFIX_COOP_LOCALBAND=1).");
             }
         }
+        // WP-50: the password is not case-sensitive - the F10 page's letters are capitals only and its keys type small ones,
+        // so both sides use it in small letters (ASCII) whatever the INI, the LAN script or the page wrote
+        for (char* p = c.password; *p; ++p) if (*p >= 'A' && *p <= 'Z') *p = static_cast<char>(*p - 'A' + 'a');
         if (c.port <= 0 || c.port > 65535) c.port = 28100;
         if (c.maxPlayers < 2) c.maxPlayers = 2;
         if (c.maxPlayers > 4) c.maxPlayers = 4;
@@ -347,6 +350,7 @@ void Command(const char* args, char* out, size_t outSize) {
 
 // ---- part 2 ----------------------------------------------------------------------------------------------------
 const Settings& Config() { return g_cfg; }
+Settings& EditConfig() { return g_cfg; }
 bool OnMainThread() { return g_mainThread != 0 && GetCurrentThreadId() == g_mainThread; }
 
 // ---- WP-LAN-2: the co-op work folder ----------------------------------------------------------------------------

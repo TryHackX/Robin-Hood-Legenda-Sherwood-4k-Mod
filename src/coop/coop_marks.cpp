@@ -272,6 +272,11 @@ void Draw(uint8_t* dst, long pitch, bool dst8888, int w, int h) {
     ReleaseSRWLockExclusive(&g_textLock);
 }
 
+void Set(bool on, bool names) {
+    g_on = on;
+    g_names = names;
+}
+
 bool Install() {
     if (g_installed) return true;
     const Settings& c = Config();

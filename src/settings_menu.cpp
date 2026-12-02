@@ -9,6 +9,9 @@
 #include "window_manager.h"
 #include "ddm/ddm_blit.h"
 #include "ddm/ddm_hd.h"
+#if SHERWOODFIX_COOP
+#include "coop/coop_ui.h"       // WP-50: the page "KOOPERACJA" (co-op builds only)
+#endif
 
 #include <MinHook.h>
 #include <algorithm>
@@ -47,6 +50,38 @@ namespace {
         kQuickSave, kQuickLoad, kKeyReset,
         kItemCount
     };
+#if SHERWOODFIX_COOP
+    // WP-50: a co-op build's first page has one row more - "KOOPERACJA", the way to the second page (coop_ui); the public
+    // build's panel is the first page alone, as before
+    constexpr int kCoopEntry = kItemCount;
+    constexpr int kMainRows = kItemCount + 1;
+    int g_page = 0;                             // 0 the mod's settings, 1 "KOOPERACJA" (main thread)
+    int g_coopSel = 1;                          // the second page's selection (its row 1: the role)
+    // a text row of the second page being typed: the keys going down reach it from the input thread (Hook_ProcessInputEvent)
+    // through this ring - one writer, one reader
+    std::atomic<bool>     g_textOn{ false };
+    std::atomic<bool>     g_enterArmed{ true }; // false while the Enter that began the editing is still down
+    std::atomic<int>      g_textRing[32];
+    std::atomic<unsigned> g_textHead{ 0 }, g_textTail{ 0 };
+
+    void PushText(int dik) {                    // input thread
+        if ((dik == 0x1C || dik == 0x9C) && !g_enterArmed.load(std::memory_order_relaxed)) return;
+        const unsigned head = g_textHead.load(std::memory_order_relaxed);
+        if (head - g_textTail.load(std::memory_order_acquire) >= 32u) return;
+        g_textRing[head % 32u].store(dik, std::memory_order_relaxed);
+        g_textHead.store(head + 1u, std::memory_order_release);
+    }
+    int PopText() {                             // main thread; -1 = none
+        const unsigned tail = g_textTail.load(std::memory_order_relaxed);
+        if (tail == g_textHead.load(std::memory_order_acquire)) return -1;
+        const int dik = g_textRing[tail % 32u].load(std::memory_order_relaxed);
+        g_textTail.store(tail + 1u, std::memory_order_release);
+        return dik;
+    }
+    void PageStep(int row, int dir, bool byEnter);      // below (it needs the key states)
+#else
+    constexpr int kMainRows = kItemCount;
+#endif
 
     // the mod's key a row sets (-1: none)
     int KeyAction(int id) {
@@ -102,6 +137,9 @@ namespace {
             case kQuickSave:     return "KLAWISZ SZYBKIEGO ZAPISU";
             case kQuickLoad:     return "KLAWISZ SZYBKIEGO ODCZYTU";
             case kKeyReset:      return "KLAWISZE - PRZYWROC DOMYSLNE";
+#if SHERWOODFIX_COOP
+            case kCoopEntry:     return "KOOPERACJA (GRA WE DWOJE) - STRONA 2";
+#endif
             default:             return "";
         }
     }
@@ -248,6 +286,14 @@ namespace {
             case kKeyHdPrev:
             case kKeyBetween:    std::snprintf(out, n, "%s", KeyText(ModKeys::Dik(KeyAction(id))).c_str()); break;
             case kKeyReset:      std::snprintf(out, n, "ENTER LUB KLIK"); break;
+#if SHERWOODFIX_COOP
+            case kCoopEntry: {
+                char state[48];
+                Coop::Ui::Summary(state, sizeof(state));
+                std::snprintf(out, n, "%s  (TAB)", state);
+                break;
+            }
+#endif
             default: out[0] = 0; break;
         }
         if (g_capture.load() == id) {
@@ -456,6 +502,12 @@ namespace {
                 ModKeys::ResetDefaults();
                 ShowMessage(id, "PRZYWROCONO");
                 break;
+#if SHERWOODFIX_COOP
+            case kCoopEntry:
+                g_page = 1;
+                Logger::Info("Settings: page KOOPERACJA.");
+                return;
+#endif
             default: break;
         }
         char value[64];
@@ -466,6 +518,10 @@ namespace {
     void Open(bool open) {
         if (open == g_open.load()) return;
         g_capture.store(-1);
+#if SHERWOODFIX_COOP
+        Coop::Ui::EditCancel();                 // a text being typed goes with the panel
+        g_textOn.store(false);
+#endif
         g_open.store(open);
         g_leftClicks.store(0);
         g_rightClicks.store(0);
@@ -473,14 +529,47 @@ namespace {
     }
 
     void Move(int dir) {
-        g_sel = ((g_sel + dir) % kItemCount + kItemCount) % kItemCount;
+#if SHERWOODFIX_COOP
+        if (g_page == 1) {
+            g_coopSel = Coop::Ui::Next(g_coopSel, dir);
+            return;
+        }
+#endif
+        g_sel = ((g_sel + dir) % kMainRows + kMainRows) % kMainRows;
+    }
+
+    // the selected row's change (the arrows, Enter, the test commands left / right)
+    void StepSel(int dir, bool byEnter) {
+#if SHERWOODFIX_COOP
+        if (g_page == 1) {
+            PageStep(g_coopSel, dir, byEnter);
+            return;
+        }
+#endif
+        (void)byEnter;
+        Step(g_sel, dir);
     }
 
     // a click at the game's cursor (frame pixels): the row under it changes its value
     void Click(int dir) {
         const float cx = *reinterpret_cast<const float*>(0x006C1300);
         const float cy = *reinterpret_cast<const float*>(0x006C1304);
-        for (int i = 0; i < g_rowCount && i < kItemCount; ++i) {
+#if SHERWOODFIX_COOP
+        if (g_page == 1) {
+            for (int i = 0; i < g_rowCount; ++i) {
+                const Row& r = g_rows[i];
+                if (cx >= r.l && cx < r.r && cy >= r.t && cy < r.b) {
+                    if (Coop::Ui::Selectable(i)) {
+                        g_coopSel = i;
+                        PageStep(i, dir, false);
+                    }
+                    return;
+                }
+            }
+            return;
+        }
+#endif
+        for (int i = 0; i < g_rowCount && i < kMainRows; ++i) {
             const Row& r = g_rows[i];
             if (cx >= r.l && cx < r.r && cy >= r.t && cy < r.b) {
                 g_sel = i;
@@ -528,6 +617,9 @@ namespace {
                 // a key row waiting for its key takes the first one going down
                 int none = -1;
                 if (g_capture.load(std::memory_order_relaxed) >= 0) g_captured.compare_exchange_strong(none, static_cast<int>(rec->ofs & 0xFF));
+#if SHERWOODFIX_COOP
+                if (g_textOn.load(std::memory_order_relaxed)) PushText(static_cast<int>(rec->ofs & 0xFF));   // WP-50: typed
+#endif
                 return 0;   // a key going down: the panel's (released keys still reach the game)
             }
             const DWORD closed = g_escClosedAt.load(std::memory_order_relaxed);
@@ -536,8 +628,58 @@ namespace {
                 return 0;
             }
         }
+#if SHERWOODFIX_COOP
+        // WP-50: the Enter that began an editing went up - the next Enter keeps the text
+        if ((type & 0xFF) == 1 && rec && !(rec->data & 0x80) && ((rec->ofs & 0xFF) == 0x1C || (rec->ofs & 0xFF) == 0x9C)) {
+            g_enterArmed.store(true, std::memory_order_relaxed);
+        }
+#endif
         return o_ProcessInputEvent(type, rec);
     }
+
+#if SHERWOODFIX_COOP
+    // WP-50: after anything that may begin or end a text of the second page - the input thread's ring follows it; the
+    // Enter / Esc that ended it do not reach the panel's keys again (their state is taken as held until they go up)
+    void TextState(bool was, bool byEnter) {
+        const bool now = g_page == 1 && Coop::Ui::Editing();
+        if (now && !was) {
+            while (PopText() >= 0) {}               // nothing typed before
+            g_enterArmed.store(!byEnter);
+        }
+        if (was && !now) {
+            g_keys[VK_RETURN].down = true;
+            g_keys[VK_ESCAPE].down = true;
+        }
+        g_textOn.store(now);
+    }
+
+    void PageStep(int row, int dir, bool byEnter) {
+        const bool was = Coop::Ui::Editing();
+        if (Coop::Ui::Step(row, dir) == 1) {
+            g_page = 0;
+            Logger::Info("Settings: page 1 (the mod's settings).");
+        }
+        TextState(was, byEnter);
+    }
+
+    void SwitchPage() {
+        const bool was = Coop::Ui::Editing();
+        Coop::Ui::EditCancel();
+        g_page = g_page == 1 ? 0 : 1;
+        if (g_page == 1 && !Coop::Ui::Selectable(g_coopSel)) g_coopSel = Coop::Ui::Next(0, +1);
+        TextState(was, false);
+        Logger::Info("Settings: page %s.", g_page == 1 ? "KOOPERACJA" : "1 (the mod's settings)");
+    }
+
+    // the test commands "enter" and "esc": as the keys - while a text is typed through its ring's way (EditKey)
+    void TestKey(bool enter) {
+        const bool was = g_page == 1 && Coop::Ui::Editing();
+        if (was) Coop::Ui::EditKey(enter ? 0x1C : 0x01);
+        else if (enter) StepSel(+1, false);
+        else Open(false);
+        TextState(was, false);
+    }
+#endif
 
     // ---- drawing: 5x7 letters, scaled ------------------------------------------------------
     const uint8_t* Glyph(char c) {
@@ -596,6 +738,12 @@ namespace {
             case '!': return kBang;
             case '+': return kPlus;
             case '_': return kUnder;
+#if SHERWOODFIX_COOP
+            case '*': {                         // WP-50: a hidden password
+                static const uint8_t kStar[7] = {0x00,0x15,0x0E,0x1F,0x0E,0x15,0x00};
+                return kStar;
+            }
+#endif
             default:  return kSpace;
         }
     }
@@ -652,12 +800,109 @@ namespace {
 
     void CopyOut(uint8_t* dst, LONG dstPitch, bool wide, int x0, int y0, int pw, int ph);
 
+#if SHERWOODFIX_COOP
+    // WP-50: the second page "KOOPERACJA" (coop_ui's rows) - the first page's layout: the same letters, sizes and backdrop
+    void DrawCoopPage(uint8_t* dst, LONG dstPitch, bool wide, int w, int h, int originX, int originY,
+                      const uint8_t* src, int srcPitch) {
+        const int rows = Coop::Ui::Rows();
+        const bool running = InMission() && !UiScale::DialogShown();
+        const int lines = rows + 6 + (running ? 1 : 0);
+        int s = h >= 1080 ? 4 : (h >= 600 ? 2 : 1);
+        while (s > 1 && lines * 9 * s + 36 * s > h) --s;
+        const int ch = 6 * s;
+        const int cols = 62;
+        const int pad = 3 * ch;
+        const int rowH = (std::max)(9 * s, (std::min)(12 * s, (h - 2 * pad) / lines));
+        const int pw = (std::min)(cols * ch + 2 * pad, w);
+        const int ph = (std::min)(lines * rowH + 2 * pad, h);
+        const int x0 = (w - pw) / 2, y0 = (h - ph) / 2;
+        g_panel.resize(static_cast<size_t>(pw) * ph);
+        const bool plain = ViewZoom::Magnifying() || UiScale::DialogShown();
+        for (int y = 0; y < ph; ++y) {
+            const auto* sp = reinterpret_cast<const uint16_t*>(src + static_cast<size_t>(y0 + y) * srcPitch) + x0;
+            uint16_t* row = g_panel.data() + static_cast<size_t>(y) * pw;
+            if (plain) {
+                std::fill(row, row + pw, static_cast<uint16_t>(0x10A2));
+                continue;
+            }
+            for (int x = 0; x < pw; ++x) row[x] = static_cast<uint16_t>((sp[x] & 0xC718u) >> 3);
+        }
+        const Canvas cv{ g_panel.data(), pw, ph };
+        const int bt = (std::max)(2, s / 2 + 1);
+        cv.Fill(0, 0, pw, bt, kBorder);
+        cv.Fill(0, ph - bt, pw, ph, kBorder);
+        cv.Fill(0, 0, bt, ph, kBorder);
+        cv.Fill(pw - bt, 0, pw, ph, kBorder);
+
+        int y = pad;
+        const char* title = "KOOPERACJA - SHERWOODENGINEFIX " SHERWOODFIX_VERSION;
+        cv.Text((pw - TextWidth(title, s)) / 2, y, title, s, kTitle);
+        y += rowH * 2;
+        const int textX = pad;
+        const int right = pw - pad;
+        g_rowCount = 0;
+        for (int i = 0; i < rows && i < 32; ++i) {
+            const bool sel = i == g_coopSel;
+            const int rt = y - (rowH - 7 * s) / 2;
+            char value[96];
+            Coop::Ui::Value(i, value, sizeof(value));
+            if (Coop::Ui::WideRow(i)) {
+                value[cols - 2] = 0;                // within the panel
+                cv.Text((pw - TextWidth(value, s)) / 2, y, value, s, kHint);
+            } else {
+                if (sel) cv.Fill(bt + s, rt, pw - bt - s, rt + rowH, kSelected);
+                const char* why = Coop::Ui::Unavailable(i);
+                const char* label = Coop::Ui::Label(i);
+                const bool status = Coop::Ui::StatusRow(i);
+                cv.Text(textX, y, label, s, why ? kGrey : (status ? kHint : kText));
+                char shown[96];
+                // a row that cannot change shows its value in grey, the reason when it is selected (an action always)
+                if (why && (sel || i >= Coop::Ui::Rows() - 3)) std::snprintf(shown, sizeof(shown), "%s", why);
+                else std::snprintf(shown, sizeof(shown), (sel && !why) ? "< %s >" : "%s", value);
+                const int room = cols - static_cast<int>(std::strlen(label)) - 2;
+                if (room > 2 && static_cast<int>(std::strlen(shown)) > room) {
+                    shown[room - 2] = '.';
+                    shown[room - 1] = '.';
+                    shown[room] = 0;
+                }
+                cv.Text(right - TextWidth(shown, s), y, shown, s, why ? kGrey : (status ? kHint : (sel ? kTitle : kValue)));
+            }
+            g_rows[g_rowCount++] = Row{ originX + x0, originY + y0 + rt, originX + x0 + pw, originY + y0 + rt + rowH };
+            y += rowH;
+        }
+        y += rowH;
+        const std::string panelKey = KeyText(ModKeys::Dik(ModKeys::kPanel));
+        char hint1[128];
+        if (Coop::Ui::Hint(g_coopSel, hint1, sizeof(hint1))) {
+            const size_t len = std::strlen(hint1);
+            std::snprintf(hint1 + len, sizeof(hint1) - len, "   TAB: STRONA 1   %s / ESC: ZAMKNIJ", panelKey.c_str());
+        }
+        const char* hint2 = "ZAPISYWANE W SHERWOODFIX.INI (SEKCJA COOP)";
+        cv.Text((pw - TextWidth(hint1, s)) / 2, y, hint1, s, kHint);
+        y += rowH;
+        cv.Text((pw - TextWidth(hint2, s)) / 2, y, hint2, s, kHint);
+        if (running) {
+            y += rowH;
+            char hint3[96];
+            std::snprintf(hint3, sizeof(hint3), "GRA SIE NIE ZATRZYMUJE - PAUZA: NAJPIERW ESC, POTEM %s", panelKey.c_str());
+            cv.Text((pw - TextWidth(hint3, s)) / 2, y, hint3, s, kGrey);
+        }
+        CopyOut(dst, dstPitch, wide, x0, y0, pw, ph);
+    }
+#endif
+
     // `src`: the frame pixels under the texture (RGB565), `dst`: the mapped texture
     void DrawPanel(uint8_t* dst, LONG dstPitch, bool wide, int w, int h, int originX, int originY,
                    const uint8_t* src, int srcPitch) {
         if (!g_open.load() || !dst || !src || w < 320 || h < 240) return;
+#if SHERWOODFIX_COOP
+        if (g_page == 1) {
+            DrawCoopPage(dst, dstPitch, wide, w, h, originX, originY, src, srcPitch);
+            return;
+        }
+#endif
         const bool running = InMission() && !UiScale::DialogShown();
-        const int lines = kItemCount + 6 + (running ? 1 : 0);
+        const int lines = kMainRows + 6 + (running ? 1 : 0);
         // letters 4x at 1080 lines and more, smaller when the rows (9 letter pixels at least) would not fit
         int s = h >= 1080 ? 4 : (h >= 600 ? 2 : 1);
         while (s > 1 && lines * 9 * s + 36 * s > h) --s;
@@ -700,7 +945,7 @@ namespace {
         const int textX = pad;
         const int right = pw - pad;
         g_rowCount = 0;
-        for (int i = 0; i < kItemCount; ++i) {
+        for (int i = 0; i < kMainRows; ++i) {
             const bool sel = i == g_sel;
             const int rt = y - (rowH - 7 * s) / 2;
             if (sel) cv.Fill(bt + s, rt, pw - bt - s, rt + rowH, kSelected);
@@ -809,17 +1054,37 @@ void Poll() {
         case 2: Open(false); break;
         case 3: Move(-1); break;
         case 4: Move(+1); break;
-        case 5: Step(g_sel, -1); break;
-        case 6: Step(g_sel, +1); break;
+        case 5: StepSel(-1, false); break;
+        case 6: StepSel(+1, false); break;
         case 7: Click(+1); break;
+#if SHERWOODFIX_COOP
+        case 8: SwitchPage(); break;
+        case 9: TestKey(true); break;
+        case 10: TestKey(false); break;
+#endif
         default: break;
     }
 
+#if SHERWOODFIX_COOP
+    // WP-50: the second page's state for this frame; a text being typed takes the keys of the input thread's ring (Enter
+    // keeps it, Esc drops it) - the keyboard's state below is not the panel's meanwhile (the F10 key included)
+    if (g_open.load()) Coop::Ui::Refresh();
+    const bool editing = g_open.load() && g_page == 1 && Coop::Ui::Editing();
+    if (editing) {
+        for (int dik = PopText(); dik >= 0; dik = PopText()) {
+            Coop::Ui::EditKey(dik);
+            if (!Coop::Ui::Editing()) break;
+        }
+        TextState(true, false);
+    }
+#else
+    constexpr bool editing = false;
+#endif
     // the panel's key (not while the game's key screen is up: that key may be the one being bound there, and not
     // while a key row of the panel waits - the key pressed is that row's)
     const bool toggle = Pressed(cfg.settingsKey, focused, false);
     const bool capturing = g_capture.load() >= 0;
-    if (toggle && !capturing && !KeyDialog::Open()) Open(!g_open.load());
+    if (toggle && !capturing && !editing && !KeyDialog::Open()) Open(!g_open.load());
     const bool open = g_open.load();
     const bool esc = Pressed(VK_ESCAPE, focused, false);
     const bool up = Pressed(VK_UP, focused, true);
@@ -827,6 +1092,11 @@ void Poll() {
     const bool left = Pressed(VK_LEFT, focused, true);
     const bool right = Pressed(VK_RIGHT, focused, true);
     const bool enter = Pressed(VK_RETURN, focused, false);
+#if SHERWOODFIX_COOP
+    const bool tab = Pressed(VK_TAB, focused, false);
+    const bool pageDown = Pressed(VK_NEXT, focused, false);
+    const bool pageUp = Pressed(VK_PRIOR, focused, false);
+#endif
     if (!open) {
         g_leftClicks.store(0);
         g_rightClicks.store(0);
@@ -838,6 +1108,20 @@ void Poll() {
         if (g_leftClicks.exchange(0) > 0 || g_rightClicks.exchange(0) > 0) g_capture.store(-1);    // a click: cancelled
         return;
     }
+#if SHERWOODFIX_COOP
+    if (editing) {
+        // a click keeps the text (as Enter)
+        if (g_leftClicks.exchange(0) > 0 || g_rightClicks.exchange(0) > 0) {
+            if (Coop::Ui::Editing()) Coop::Ui::EditKey(0x1C);
+            TextState(true, false);
+        }
+        return;
+    }
+    if (tab || pageDown || pageUp) {
+        SwitchPage();
+        return;
+    }
+#endif
     if (esc) {
         g_escClosedAt.store(GetTickCount() | 1u, std::memory_order_relaxed);
         Open(false);
@@ -845,8 +1129,8 @@ void Poll() {
     }
     if (up) Move(-1);
     if (down) Move(+1);
-    if (left) Step(g_sel, -1);
-    if (right || enter) Step(g_sel, +1);
+    if (left) StepSel(-1, false);
+    if (right || enter) StepSel(+1, enter && !right);
     if (g_leftClicks.exchange(0) > 0) Click(+1);
     if (g_rightClicks.exchange(0) > 0) Click(-1);
 }
@@ -883,8 +1167,14 @@ bool OnMouseButton(uint32_t ofs, uint32_t data) {
 }
 
 void TestCommand(const char* what, char* out, int size) {
+#if SHERWOODFIX_COOP
+    // WP-50: page (the other page, as Tab), enter / esc (as the keys: a text being typed is kept / dropped)
+    static const char* const kCmds[] = { "", "open", "close", "up", "down", "left", "right", "click", "page", "enter", "esc" };
+#else
     static const char* const kCmds[] = { "", "open", "close", "up", "down", "left", "right", "click" };
-    for (int i = 1; i < 8; ++i) {
+#endif
+    constexpr int kCmdCount = static_cast<int>(sizeof(kCmds) / sizeof(kCmds[0]));
+    for (int i = 1; i < kCmdCount; ++i) {
         if (!std::strcmp(what, kCmds[i])) {
             g_testCmd.store(i);
             const DWORD t0 = GetTickCount();
@@ -892,8 +1182,15 @@ void TestCommand(const char* what, char* out, int size) {
             break;
         }
     }
+#if SHERWOODFIX_COOP
+    if (g_page == 1) {
+        const int head = std::snprintf(out, size, "open=%d page=coop ", g_open.load() ? 1 : 0);
+        Coop::Ui::Describe(g_coopSel, out + head, size - head);
+        return;
+    }
+#endif
     int len = std::snprintf(out, size, "open=%d sel=%d", g_open.load() ? 1 : 0, g_sel);
-    for (int i = 0; i < kItemCount && len < size - 80; ++i) {
+    for (int i = 0; i < kMainRows && len < size - 80; ++i) {
         char v[64];
         const char* why = Unavailable(i);
         if (why) std::snprintf(v, sizeof(v), "(%s)", why);

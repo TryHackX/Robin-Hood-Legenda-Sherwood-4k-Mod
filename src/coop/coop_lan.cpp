@@ -233,8 +233,51 @@ void BuildText(const Session::LanState& s) {
     else SetText(28, kWhite, "CO-OP: POLACZE SIE Z MENU GLOWNEGO");
 }
 
+// WP-50: the F10 page's request (Request), in the pulse - the Live context, the game's thread
+int g_request = kReqNone;
+
+void DoRequest() {
+    const int req = g_request;
+    g_request = kReqNone;
+    Session::LanState s;
+    Session::GetLanState(s);
+    if (req == kReqLeave) {
+        if (s.role != 0) Session::Shutdown("the player ended the session on the F10 page");
+        Session::SetHoldForPlayer(false);
+        g_auto = false;
+        g_stopped = false;
+        AcquireSRWLockExclusive(&g_textLock);
+        g_text[0] = 0;
+        ReleaseSRWLockExclusive(&g_textLock);
+        g_lastKey = -1;
+        Logger::Info("Coop: lan - the F10 page ended the session (%s); no automatic start or joining any more in this run.",
+                     s.role == 1 ? "host: BYE to the players" : (s.role == 2 ? "client: BYE to the host" : "no network ran"));
+        return;
+    }
+    if (req != kReqOpen && req != kReqJoin) return;
+    if (s.role != 0) {
+        Logger::Info("Coop: lan - the F10 page asked for a session while the network runs (role %d) - nothing to do.", s.role);
+        return;
+    }
+    g_auto = true;
+    g_host = req == kReqOpen;
+    g_hostTried = false;                            // a new session from the page (the one-shot of AutoSession is per start)
+    g_stopped = false;
+    g_stopWhy[0] = 0;
+    g_tries = 0;
+    g_nextTry = 0;
+    g_seenEnds = s.ends;                            // earlier ends do not stop the new attempts
+    g_noticeUntil = 0;
+    g_lastBuild = 0;
+    g_lastKey = -1;
+    Logger::Info("Coop: lan - the F10 page starts the session as the %s: %s.", g_host ? "HOST" : "CLIENT",
+                 g_host ? "it opens at a level of this game (at once when one runs), the first epoch waits for the player"
+                        : "joins from the main menu, again every 3 s after a failed attempt");
+}
+
 // pulse 450: the host's start, the client's attempts, the status line (every 100 ms)
 void Pulse() {
+    if (g_request != kReqNone && Context() == Ctx::Live) DoRequest();
     if (!g_auto) return;
     const uint64_t now = GetTickCount64();
     if (now - g_lastBuild < 100) return;
@@ -314,6 +357,21 @@ void StopJoining(const char* why) {
     Logger::Info("Coop: lan - the client stops joining: %s", g_stopWhy);
 }
 
+void Request(int req) {
+    if (!OnMainThread() || !g_installed) return;
+    g_request = req;
+}
+bool Armed() { return g_auto; }
+void SetRole(bool host) {
+    if (OnMainThread() && !g_auto) g_host = host;
+}
+void StatusText(char* out, size_t size) {
+    if (!out || !size) return;
+    AcquireSRWLockShared(&g_textLock);
+    std::snprintf(out, size, "%s", g_auto ? g_text : "");
+    ReleaseSRWLockShared(&g_textLock);
+}
+
 bool Install() {
     if (g_installed) return true;
     const Settings& c = Config();
@@ -324,13 +382,15 @@ bool Install() {
     // WP-50a: the facade's overlay is this module's also without AutoSession - the markers (coop_marks) draw through it
     const bool overlay = ClaimOverlay(&Overlay, "coop_lan");
     Marks::Install();
+    // WP-50: the stage and the pulse always - the F10 page starts the same flow later (Request); both do nothing until then
+    bool ok = Tick::AddStage(Tick::kLanStart, "lan: the host's network before the first epoch ([Coop] AutoSession / F10 page)", &StageStart, nullptr);
+    ok = Tick::AddPulse(Tick::kPulseLan, "lan: the host opens, the client joins and retries; the status line; the F10 page's requests", &Pulse) && ok;
+    ok = overlay && ok;
     if (!g_auto) {
-        Logger::Info("Coop: lan - AutoSession off: the session starts on \"co host\" / \"co join\" only; no status line.");
+        Logger::Info("Coop: lan - AutoSession off: the session starts on the F10 page (KOOPERACJA) or on \"co host\" / \"co join\"; "
+                     "no status line until then%s.", ok ? "" : " - NOT every stage / pulse / point could be registered (see above)");
         return true;
     }
-    bool ok = Tick::AddStage(Tick::kLanStart, "lan: the host's network before the first epoch ([Coop] AutoSession)", &StageStart, nullptr);
-    ok = Tick::AddPulse(Tick::kPulseLan, "lan: the host opens, the client joins and retries; the status line", &Pulse) && ok;
-    ok = overlay && ok;
     Logger::Info("Coop: lan - AutoSession on as the %s: %s%s.", g_host ? "HOST" : "CLIENT",
                  g_host ? "the session opens when a level runs here, the first epoch waits for the player"
                         : "joins from the main menu, again every 3 s after a failed attempt",

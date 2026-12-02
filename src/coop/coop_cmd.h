@@ -111,6 +111,9 @@ namespace Coop::Cmd {
     uint32_t LevelTick();                       // the next tick of this level (counted by the command stage)
     int   Delay();                              // D
     int   LocalPlayer();                        // this machine's player: 0 alone / at the host, a client's number (WP-21b)
+    // WP-50 (the F10 page): the role ([Coop] Role) for the classification of commands - only outside a level, with no
+    // network session (coop_ui checks that). Game thread.
+    void  SetHost(bool host);
     uint8_t* LiveObject();
     uint8_t* WorldObject();
     uint8_t* PlayerObject(int p);

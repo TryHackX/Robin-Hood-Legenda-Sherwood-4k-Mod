@@ -112,6 +112,7 @@ if(SHERWOODFIX_COOP)
         coop/coop_session.cpp
         coop/coop_lan.cpp
         coop/coop_marks.cpp
+        coop/coop_ui.cpp
         coop/coop_modal.cpp
         coop/coop_flow.cpp
         coop/coop_valid.cpp

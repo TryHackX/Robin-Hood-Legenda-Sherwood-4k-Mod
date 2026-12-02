@@ -194,7 +194,11 @@ F10 panel.
    that the `hd` folder lies next to `Game.exe` (not
    `hd\hd\…` or `SherwoodHD-…\hd\…`): `hd\maps\dat2\` must hold `.hdmap` files and `hd\sprites\_common\` the files
    named in step 2. F8 must not be switched to "ORYGINAL".
-4. **When asking for help, attach `SherwoodFix.log`** from the game folder (it is written anew at every start).
+4. **The game quits after a while with "out of memory"** (older versions, full HD mode): update to 1.3.9 or newer. A
+   clean GOG `Game.exe` has only 2 GB of address space (log: `LARGE_ADDRESS_AWARE=DISABLED`); since 1.3.9 the mod
+   adapts to it by itself. Optionally the 4 GB flag can be set on `Game.exe` with a "4GB patch" tool (make a copy of
+   `Game.exe` first) - it gives the game twice the room, but the mod does not need it.
+5. **When asking for help, attach `SherwoodFix.log`** from the game folder (it is written anew at every start).
 
 ## Recording and streaming (OBS)
 

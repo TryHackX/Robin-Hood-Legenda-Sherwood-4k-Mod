@@ -3,7 +3,7 @@
 ## 1. Zgłoszenie
 
 Kolega użytkownika (mod 1.3.8, bez co-op, czysty `Game.exe` z GOG) dostał po ~35 min komunikat gry „brak pamięci” i gra
-się zamknęła. Jego log (`C:\Users\Dominik\Desktop\SherwoodFix.log`):
+się zamknęła. Jego log (`SherwoodFix.log` przysłany przez użytkownika):
 
 - `MemoryOpt: LARGE_ADDRESS_AWARE=DISABLED | Virtual Address Space=2047 MB` — plik GOG bez flagi 4 GB
   (bajt Characteristics pod 0x116 = `0x0F`; u użytkownika `0x2F`, dlatego u nas tego nie było widać);

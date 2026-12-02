@@ -410,6 +410,16 @@ wczytaniu (11:56:21, 11:56:26) i jedna bez przypisanej przyczyny (11:56:52–57;
 jednym rdzeniu — przez wcześniejsze 45 s eksportu gra szła równo). Do obserwacji. Klawisze F6/F7/F8 nadal
 niepotwierdzone (w logu brak „background variant switched").
 
+### 1.3.9 (2026-12-02) — tryb HD w 2 GB pamięci (Game.exe bez flagi 4 GB)
+- Zgłoszenie kolegi użytkownika (1.3.8, czysty `Game.exe` z GOG): po ~35 min pełnego HD komunikat gry „brak pamięci”
+  i koniec gry. Log: `LARGE_ADDRESS_AWARE=DISABLED`, 2047 MB przestrzeni adresowej; obraz HD poziomu nie dał się
+  zmapować (błąd 8), potem gra nie utworzyła powierzchni.
+- Poprawka (`docs\MEMORY_2GB.md`): bez flagi plik postaci gry `RobinHood.bks` (565 MB) czytany z dysku (własna droga
+  gry, `SpriteBankFromFile`), zmapowany tylko obraz HD bieżącego poziomu w zarezerwowanym miejscu, pamięć klatek HD
+  64 MB we własnej puli, przy błędzie powierzchni gry mod najpierw zwalnia swoje bufory; zawsze: obraz poziomu na
+  kartę w kawałkach 4 MB, bufory map 4K zwalniane po wczytaniu, zużycie pamięci w logu. Pomiar bez flagi: szczyt
+  1 267 MB zamiast 1 945 MB, największy wolny blok ≥ 547 MB (było 15 MB); z flagą bez zmian.
+
 ### 1.3.8 (2026-11-24) — obrazki zapisów z widoku gracza, data i godzina zapisu
 - Zgłoszenie użytkownika (zrzut okna „Wczytaj grę”): „zapisy mają błędną brzydką miniaturkę z pasami czarnymi;
   mogłoby też pokazywać po kliknięciu godzinę i datę, kiedy był zrobiony”.

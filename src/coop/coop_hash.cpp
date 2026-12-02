@@ -662,6 +662,14 @@ constexpr SiteCut kSiteCuts[] = {
     // for the sub-objects, at 0x00521AB0: 0x30 against 0xC0 / 0xB0 between two processes in HE (el161, el165) with
     // every other byte equal and the light hash equal in every tick - uninitialised in the objects of that path
     { 0x00521864, 0, 1 }, { 0x00521AB5, 0, 1 },
+    // R25 (docs\coop\R25.md; WP-61 §5): a type-1 RHStimulus (serializer 0x0040F090, case 0x0040F19E) - the u16 +0x0E of its
+    // 16-byte {Vec2, pointer, u16, ..} block written whole at 0x0040F1A3 (its +0x08 is cut above) and its u16 +0x16
+    // (0x0040F2FF). The AI's last-stimulus record [ai+0x2B0] gets both with the 0x2C-byte copy 0x0044D834 of the message,
+    // whose two fields its sender never sets - stack bytes the frames left (A 0x3514 / 0xED12, B 0x4813). No reader: a
+    // read / write trap on the record (el51+0x1E18.., WP-61 c1 ticks 0-1543 at both) saw only that copy, the hash and the
+    // SYNC's save; the copying function's own test of the record, 0x0040F840, reads +0x00 / +0x04 / +0x10 / +0x1C / +0x20
+    // of type 1, never +0x0E / +0x16
+    { 0x0040F1A8, 14, 16 }, { 0x0040F304, 0, 2 },
 };
 void Append(char* out, size_t size, size_t& pos, const char* fmt, ...);
 const uint8_t kPrologRaw[] = { 0x56, 0x8B, 0xF1, 0x57, 0x8B, 0x06 };

@@ -76,10 +76,10 @@ W grze
     bohaterze (na cudzym: napis „TRZYMA: …”), akcję można upuścić na każdego.
   – obóz Sherwood (poprawka WP-61): zielona ikona „Wybierz drużynę” działa u OBU – każdy zaznacza swoich
     bohaterów i klika ikonę; idą do wyjścia u obu naraz, drużynę tworzą wszyscy, którzy tam dojdą.
-    Bez zaznaczonych bohaterów ikona daje napis „ZAZNACZ NAJPIERW SWOICH BOHATERÓW”. Gdy pierwszy
-    wysłany ikoną bohater dojdzie do wyjścia, gra może raz na chwilę zsynchronizować obu (krótki
-    napis o synchronizacji) – to znany, nieszkodliwy przypadek. V (start misji), mapa kampanii i zapis
-    „Sherwood” są tylko na PC; V na laptopie daje krótki napis i niczego nie zapisuje.
+    Bez zaznaczonych bohaterów ikona daje napis „ZAZNACZ NAJPIERW SWOICH BOHATERÓW”. (Poprawka R25:
+    dojście pierwszego wysłanego ikoną bohatera do wyjścia nie daje już krótkiej synchronizacji.)
+    V (start misji), mapa kampanii i zapis „Sherwood” są tylko na PC; V na laptopie daje krótki
+    napis i niczego nie zapisuje.
   – napis „CO-OP: SYNC NIEUDANY – powód” (na obu ekranach): synchronizacja się nie udała, PC gra sam.
     Na PC wczytaj zapis jeszcze raz (Esc → Wczytaj) – laptop spróbuje sam. Zróbcie zdjęcie napisu.
   – napis „CO-OP: ROZJAZD STANU…” (poprawka 2026-12-01): gry na obu komputerach się rozjechały.

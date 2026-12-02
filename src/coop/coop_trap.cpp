@@ -28,9 +28,10 @@ const uint8_t kStartProlog[] = { 0x53, 0x56, 0x8B, 0xF1, 0x33, 0xDB, 0x38, 0x9E,
 constexpr DWORD kArmCode = 0xE0C0DB57;               // our software exception (method B): the pending registers in
 constexpr int kStageArm = 390, kStageEngine = 599, kStageEngineOver = 1, kStageDisarm = 999, kPassPriority = 600;
 
-enum Base : uint8_t { B_E = 0, B_L, B_W, B_P, B_H, B_A, B_S, B_O };
-const char kBaseChar[] = "ELWPHASO";    // S[n] = the sprite object of hero n ([hero+0x50]: position, animation);
-                                         // O = the armed action's object [E+0x4724] (WP-31b)
+enum Base : uint8_t { B_E = 0, B_L, B_W, B_P, B_H, B_A, B_S, B_O, B_X };
+const char kBaseChar[] = "ELWPHASOX";   // S[n] = the sprite object of hero n ([hero+0x50]: position, animation);
+                                         // O = the armed action's object [E+0x4724] (WP-31b);
+                                         // X<id> = the element whose id [el+0xC] is <id> (decimal; R25: the census's "el51")
 
 struct Known { const char* name; uint8_t base; uint32_t off; uint8_t len; const char* what; };
 const Known kKnown[] = {
@@ -104,7 +105,7 @@ const Known kKnown[] = {
 const char kDefaultSpec[] = "camx,camy,zoom,vpw;vph,zoomt,camtx,zflags;follow,tracked,refresh,e6c;l1c,l14,l20,la0;"
                             "l24,l84,l18,zone;cone,cam2x,zoomp,dlb;h90,ha0,ha4,h70;h480,h488,trkoff,zonep;frame,drag,camrx,dle";
 
-struct Field { uint8_t base, len, hero, pad; uint32_t off; char name[20]; };
+struct Field { uint8_t base, len, hero, pad; uint32_t off; uint32_t id; char name[20]; };
 constexpr int kMaxGroups = 16, kPerGroup = 4;
 // always: the registers stay set outside the tick too (window L: drawing, menus, the sound update) - to see who
 // WRITES a field between the ticks; the dialog loops are not suspended then
@@ -246,6 +247,7 @@ const char* CtxText(uint8_t m, char* b) {
 
 void FieldText(const Field& f, char* out, size_t size) {
     if (f.base == B_H || f.base == B_S) std::snprintf(out, size, "%c%u+%X/%u", kBaseChar[f.base], f.hero, f.off, f.len);
+    else if (f.base == B_X) std::snprintf(out, size, "X%u+%X/%u", f.id, f.off, f.len);
     else std::snprintf(out, size, "%c+%X/%u", kBaseChar[f.base], f.off, f.len);
 }
 
@@ -458,6 +460,12 @@ bool ParseField(const char* tok, Field& f, char* err, size_t errSize) {
         p = end;
         if (hero < 1 || hero > 8) { std::snprintf(err, errSize, "hero 1..8 in '%s'", tok); return false; }
     }
+    if (f.base == B_X) {
+        const unsigned long id = std::isdigit(static_cast<unsigned char>(*p)) ? std::strtoul(p, &end, 10) : 0;
+        if (!id) { std::snprintf(err, errSize, "'%s': X<element id>+HEX[:LEN]", tok); return false; }
+        p = end;
+        f.id = static_cast<uint32_t>(id);
+    }
     if (*p != '+') { std::snprintf(err, errSize, "'%s': BASE+HEX[:LEN]", tok); return false; }
     ++p;
     const unsigned long off = std::strtoul(p, &end, 16);
@@ -525,7 +533,7 @@ void ClearTable() {
 int RegIndex(const Field& f) {
     for (int i = 0; i < g_regCount; ++i) {
         const Field& r = g_reg[i];
-        if (r.base == f.base && r.off == f.off && r.len == f.len && r.hero == f.hero) return i;
+        if (r.base == f.base && r.off == f.off && r.len == f.len && r.hero == f.hero && r.id == f.id) return i;
     }
     if (g_regCount >= kMaxFields) return -1;
     g_reg[g_regCount] = f;
@@ -549,6 +557,22 @@ uintptr_t Resolve(const Field& f, uint8_t* E) {
         case B_O:
             if (!E || !ReadMem(reinterpret_cast<uintptr_t>(E) + 0x4724, &b, sizeof(b))) return 0;
             break;
+        case B_X: {
+            // R25: the engine's element lists (coop_hash's set: live, actors, the draw list, two of effects)
+            if (!E) return 0;
+            for (int off : { 0x48D8, 0x4918, 0x49D8, 0x49B8, 0x4998 }) {
+                uintptr_t it = 0, end = 0;
+                if (!ReadMem(reinterpret_cast<uintptr_t>(E) + off + 4, &it, 4) || !ReadMem(reinterpret_cast<uintptr_t>(E) + off + 8, &end, 4)) continue;
+                if (!it || end < it || end - it > 4 * 4096) continue;
+                for (; it < end && !b; it += 4) {
+                    uintptr_t el = 0;
+                    uint32_t id = 0;
+                    if (ReadMem(it, &el, 4) && el && ReadMem(el + 0x0C, &id, 4) && id == f.id) b = el;
+                }
+                if (b) break;
+            }
+            break;
+        }
         default: return 0;
     }
     if (!b) return 0;

@@ -152,6 +152,18 @@ namespace Coop::Cmd {
     bool TestHudState(int partyIndex, int32_t levelTick);
     void DescribeHud(char* out, size_t size);           // "co hud"
 
+    // WP-61 (docs\coop\WP-61.md): the camp's icon "Wybierz druzyne" (+0x21E4). coop_sync's hook of 0x00578D80 asks this at the
+    // icon's call site 0x00510CBD: 1 = taken as CAMP_ACTION(SEND) of the local player (or refused / dropped) - the game's call
+    // is skipped; 0 = as the game does (no level of the co-op layer). Test helpers (coop_test; game thread, Live context): the
+    // icon as the hook takes it (`check` false = sent even when nothing is selected: the execution's skip is tested), a camp
+    // button through RHGame's HUD notifications 0x005107A0 (the real call sites: +0x21E4, +0x1C48 / +0x1D14, +0x27D0), the
+    // camp's state (the team) at the command stage of a level tick on every machine that asked.
+    int  CampIcon();
+    bool TestCampSend(bool check);
+    bool TestCampButton(uint32_t offset);
+    bool TestCampState(int32_t levelTick);
+    void DescribeCamp(char* out, size_t size);          // "co camp"
+
     // ---- for later modules: the dialog loop opened inside a phase (§3.3; det / cam / view put their part aside) ----
     using DialogFn = void (*)(bool entering, Ctx phase);
     bool AddDialogObserver(DialogFn fn);

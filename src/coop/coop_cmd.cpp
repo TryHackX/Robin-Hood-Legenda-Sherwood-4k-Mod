@@ -12,6 +12,7 @@
 #include "coop_modal.h"
 #include "coop_flow.h"
 #include "coop_marks.h"
+#include "coop_lan.h"
 #include "../logger.h"
 
 #include <windows.h>
@@ -84,6 +85,14 @@ const uint8_t kPrologDrop[]       = { 0x64, 0xA1, 0x00, 0x00, 0x00, 0x00, 0x6A, 
 const uint8_t kPrologFinishSlot[] = { 0x53, 0x55, 0x8B, 0x6C, 0x24, 0x0C, 0x8B, 0xD9, 0x81, 0xE5, 0xFF, 0xFF, 0x00, 0x00 };
 const uint8_t kPrologFinishStop[] = { 0x56, 0x8B, 0xF1, 0x8B, 0x46, 0x50, 0x8B, 0x88, 0x8C, 0x00, 0x00, 0x00 };
 constexpr int PC_Panel = 0x4EC, PC_StateObj = 0x600, E_TwoClick = 0x4D85;
+// WP-61: the camp (docs\coop\WP-30c.md §1-§2, docs\coop\WP-61.md)
+constexpr uintptr_t kAddrGameObj     = 0x006C0B3C;   // RHGame*
+constexpr uintptr_t kAddrCampaignObj = 0x006C07FC;   // the campaign
+constexpr uintptr_t kAddrScriptMsg   = 0x00578D80;   // a message to the level script, cdecl(a, msg) (#109) - coop_sync hooks it
+constexpr uintptr_t kAddrHudDispatch = 0x005107A0;   // RHGame's HUD notifications, thiscall(pGame, notif*), ret 4 (test only)
+const uint8_t kPrologHudDispatch[] = { 0x64, 0xA1, 0x00, 0x00, 0x00, 0x00, 0x6A, 0xFF, 0x68, 0x28, 0x26, 0x66, 0x00, 0x50 };
+constexpr uint32_t kCampMsgSend = 1000;              // the camp script's ProcessMessage: SendToDeploymentZone per selected hero
+constexpr int G_Camp = 0x5A, K_Mission = 0x17C, K_TeamBegin = 0x1B4, K_TeamEnd = 0x1B8, PC_Record = 0x5F8;
 
 const uint8_t kPrologTranslator[] = { 0x6A, 0xFF, 0x68, 0xD8, 0x7F, 0x66, 0x00, 0x64, 0xA1, 0x00, 0x00, 0x00, 0x00 };
 const uint8_t kPrologEngineL[]    = { 0x64, 0xA1, 0x00, 0x00, 0x00, 0x00, 0x6A, 0xFF, 0x68, 0x63, 0xE4, 0x65, 0x00 };
@@ -124,6 +133,8 @@ using PFN_HudDrop    = uint32_t(__fastcall*)(uint8_t* E, void* edx, uint32_t tar
 using PFN_HudSlot    = uint32_t(__fastcall*)(uint8_t* pc, void* edx, uint32_t slot);                  // 0x004A1900
 using PFN_VecFn      = void*(__fastcall*)(void* self, void* edx);
 using PFN_CanTarget  = uint32_t(__fastcall*)(void* target, void* edx, void* vec, uint32_t actor, uint32_t action);   // vtbl +0x18
+using PFN_ScriptMsg  = uint32_t(__cdecl*)(uint32_t a, uint32_t msg);                                    // 0x00578D80
+using PFN_HudNotify  = void(__fastcall*)(uint8_t* game, void* edx, uint32_t* notif);                    // 0x005107A0
 
 template <class F> F GameFn(uintptr_t addr) { return reinterpret_cast<F>(addr); }
 
@@ -611,6 +622,136 @@ void HudTestStates(uint8_t* E, uint32_t T) {
     }
 }
 
+// ---- WP-61: the camp's commands -----------------------------------------------------------------------------------
+// The green icon "Wybierz druzyne" (pGame+0x21E4) posts the camp script's message 1000 straight from the HUD (0x00510CBD:
+// 0x00578D80(0, 1000)) - the script walks every hero of the selection (#249 / #250 = E+0x49F8) to a random point (#161 =
+// rand()) of the exit zone (location 227): on the clicking machine only, with its live generator (R5, docs\coop\WP-30c.md
+// §1). Now coop_sync's hook of 0x00578D80 asks CampIcon at that call site: the click becomes CAMP_ACTION(SEND) of the local
+// player, and the same message runs in the tick on every machine, in his view (his selection = the heroes he holds), in the
+// command phase (the shared rand()). The team then forms by the zone's script in the tick (#165 / #166), as in the game.
+struct CampCounters {
+    uint32_t taken, refusedLive, dropped, executed, skipped, notInCamp, testStates, buttons, notes;
+};
+CampCounters g_camp{};
+volatile int32_t g_campStateAt[4] = { -1, -1, -1, -1 };   // test (co campstate T): level ticks
+char g_campLine[256] = "camp=? (no level yet)";          // the state at the last command stage of a multiple of 25 ("co camp")
+
+uint8_t* GameObj() { return *reinterpret_cast<uint8_t* const volatile*>(kAddrGameObj); }
+bool InCamp() { uint8_t* g = GameObj(); return g && g[G_Camp] == 1; }
+
+void IdList(const uint32_t* ids, int n, char* out, size_t size) {
+    size_t len = 0;
+    out[0] = 0;
+    for (int i = 0; i < n && len + 12 < size; ++i) len += std::snprintf(out + len, size - len, "%s%u", i ? "," : "", ids[i]);
+    if (!n) std::snprintf(out, size, "-");
+}
+
+// the camp's state in one line: the chosen mission, the team (kampania+0x1B4 .. +0x1B8: the heroes' records [pc+0x5F8]) as
+// the element ids of the level's heroes whose record is in it, in the party's order
+void CampState(uint8_t* E, char* out, size_t size) {
+    uint8_t* g = GameObj();
+    uint8_t* k = *reinterpret_cast<uint8_t* const volatile*>(kAddrCampaignObj);
+    if (!E || !g || !k) { std::snprintf(out, size, "camp=? (no level / campaign)"); return; }
+    const uint32_t* tb = At<uint32_t*>(k, K_TeamBegin);
+    const uint32_t* te = At<uint32_t*>(k, K_TeamEnd);
+    const int nTeam = (tb && te >= tb && te - tb <= 64) ? static_cast<int>(te - tb) : -1;
+    uint32_t in[16];
+    int nIn = 0;
+    const int n = TeamCount(E);
+    for (int i = 0; i < n && nIn < 16; ++i) {
+        const uint8_t* pc = reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(At<uint32_t*>(E, E_TeamBegin)[i]));
+        if (!pc) continue;
+        const uint32_t rec = U32(pc, PC_Record);
+        for (int j = 0; j < nTeam; ++j) if (rec && tb[j] == rec) { in[nIn++] = U32(pc, 0x0C); break; }
+    }
+    char list[128];
+    IdList(in, nIn, list, sizeof(list));
+    std::snprintf(out, size, "camp=%u mission=%s team=%d heroes=%s", g[G_Camp], U32(k, K_Mission) ? "yes" : "no", nTeam, list);
+}
+
+// the icon taken as a command of the local player (Live context: CampIcon, the test helper); check = refused before
+// sending when he holds no hero (the execution decides the same on every machine anyway)
+bool CaptureCamp(bool check) {
+    uint8_t* E = Engine();
+    if (!E || !g_live) { NoteLimited(g_camp.notes, 20, "WP-61: the camp's icon - no level, not taken."); return false; }
+    const int me = LocalPlayer();
+    uint32_t ids[16];
+    const int nSel = ReadSelection(E, ids, 16);      // the live view: the local player's selection = the heroes he holds
+    if (check && nSel == 0) {
+        ++g_camp.refusedLive;
+        NoteLimited(g_camp.notes, 40, "WP-61: the camp's icon at player %d - he holds no hero (nothing selected): nothing sent.", me);
+        Lan::Notice("ZAZNACZ NAJPIERW SWOICH BOHATEROW", 3000);
+        return false;
+    }
+    CmdEvent c{};
+    c.kind = K_CAMP_ACTION;
+    c.cat = 0;
+    c.code = kCampSend;
+    c.flags = F_HAS_WORLD;
+    std::memcpy(c.pointer, g_live + TR_Pointer, 8);
+    std::memcpy(c.camera, E + E_Camera, 8);
+    std::memcpy(&c.zoom, E + E_Zoom, 4);
+    std::memcpy(c.viewport, E + E_Viewport, 8);
+    GameFn<PFN_ToWorld>(kAddrScreenToWorld)(E, nullptr, c.world);
+    c.nSel = static_cast<uint8_t>(U32(E, E_SelCount) > 255 ? 255 : U32(E, E_SelCount));
+    c.selHash = SelectionHash(ids, nSel);
+    for (const float* v : { &c.pointer[0], &c.pointer[1], &c.camera[0], &c.camera[1], &c.zoom, &c.viewport[0], &c.viewport[1], &c.world[0], &c.world[1] }) {
+        if (!SaneFloat(*v)) { NoteLimited(g_camp.notes, 20, "WP-61: the camp's icon - a value that is not finite, not taken."); return false; }
+    }
+    if (g_dropLive) { ++g_n.replayDrop; return false; }
+    AddOpen(c, 0);
+    ++g_camp.taken;
+    char list[128];
+    IdList(ids, nSel, list, sizeof(list));
+    NoteLimited(g_camp.notes, 40, "WP-61: the camp's icon taken as CAMP_ACTION(SEND) of player %d (selected %s; about level tick %u).", me, list,
+                g_levelTick + static_cast<uint32_t>(Delay()));
+    return true;
+}
+
+// CAMP_ACTION(SEND) in the tick: the script's message in the player's view (x.skip when nothing is to run - the same on
+// every machine)
+void ExecuteCamp(const Item& it, uint8_t* E, ExecInfo& x) {
+    if (!InCamp()) {
+        x.skip = "WP-61: CAMP_ACTION outside the camp";
+        ++g_camp.notInCamp;
+        ObsNote(it.frame, "C skip send player=%u: not the camp", it.player);
+        return;
+    }
+    View::Scope view(E, it.player);                  // his selection (E+0x49F8, what #249 / #250 read) = the heroes he holds
+    uint32_t ids[16];
+    const int n = ReadSelection(E, ids, 16);
+    char list[128];
+    IdList(ids, n, list, sizeof(list));
+    if (n == 0) {
+        x.skip = "WP-61: CAMP_ACTION(SEND) - the player holds no hero";
+        ObsNote(it.frame, "C skip send player=%u: holds no hero", it.player);
+        return;
+    }
+    {
+        ContextScope context(Ctx::Command, it.player);   // the script's rand() from the shared generator (coop_det)
+        PairScope pair(g_player[it.player]);
+        g_exec = &x;
+        GameFn<PFN_ScriptMsg>(kAddrScriptMsg)(0, kCampMsgSend);   // through coop_sync's hook: another call site - as the game
+        g_exec = nullptr;
+    }
+    ++g_camp.executed;
+    ObsNote(it.frame, "C run send player=%u seq=%u heroes=%s", it.player, it.seq, list);
+}
+
+// test (co campstate T): the camp's state at the command stage of level tick T (before the commands) on every machine that asked
+void CampTestStates(uint8_t* E, uint32_t T) {
+    if ((T % 25) == 0) CampState(E, g_campLine, sizeof(g_campLine));
+    for (int k = 0; k < 4; ++k) {
+        if (g_campStateAt[k] < 0 || static_cast<uint32_t>(g_campStateAt[k]) != T) continue;
+        g_campStateAt[k] = -1;
+        ++g_camp.testStates;
+        char line[256];
+        CampState(E, line, sizeof(line));
+        ObsNote(T, "C state %s", line);
+        Logger::Info("Coop: cmd - WP-61 the camp at level tick %u: %s.", T, line);
+    }
+}
+
 // ---- execution --------------------------------------------------------------------------------------------------
 // WP-31b, the target under the pointer of an ARMED ACTION's click (§9 item 18, §4.4): the action functions of cursor modes
 // 4, 5, 11, 17 and 19 (0x004DF950, 0x004DFB50, 0x004DF7B0, 0x004DFE70, 0x004DFCF0 - from the release 0x004DE290, 5 and 11
@@ -780,6 +921,20 @@ void Execute(const Item& it, uint8_t* E) {
             return;
         }
         ++g_hud.skipped;
+    }
+    else if (it.ev.kind == K_CAMP_ACTION) {
+        // WP-61: CAMP_ACTION(SEND) - the camp script's message 1000 in the player's view (ExecuteCamp)
+        ExecuteCamp(it, E, x);
+        if (!x.skip) {
+            x.done = true;
+            x.nSel = ReadSelection(E, x.sel, 8);
+            std::memcpy(&x.mode, obj + TR_Mode, 2);
+            x.sw17 = obj[TR_Switch17];
+            ++g_n.executed;
+            if (g_obs && g_obs->executed) g_obs->executed(x);
+            return;
+        }
+        ++g_camp.skipped;
     }
     else if (Lock::DropCommand(E, it.player, v.cat, v.code, v.argPtr, &x.skip)) { /* WP-32 (§5.3): a hero he does not hold */ }
     else if (!BuildEvent(ev, v.cat, v.code, v.param, v.argPtr, v.pos)) x.skip = "category";
@@ -984,6 +1139,7 @@ bool StageCommands(Tick::Info& t) {
     Valid::NoteParty(E);                    // WP-21c: the party's ids join this level's set (a hero who leaves stays known)
     FramePreviews(E);                       // WP-31b: the frame's hover of every player with an armed action, in his view
     HudTestStates(E, T);                    // WP-32b test: "co hudstate N T" (nothing without it)
+    CampTestStates(E, T);                   // WP-61 test: "co campstate T" (nothing without it)
     RunFrame(T, E);                         // the frame of T+D was closed at stage 100 (coop_session, WP-21a)
     // the condition of the Tick block 0x004C7633 per player, in his view (his selection): only players whose button is
     // held (+0x1F of their translator) - see StageTickEnd
@@ -1887,6 +2043,53 @@ void DescribeHud(char* out, size_t size) {
                   "partyKeys=%u partyEmpty=%u partyHeroes=%u testStates=%u", g_hudHooks ? "on" : "OFF", g_hud.taken[0], g_hud.taken[1], g_hud.taken[2],
                   g_hud.refusedLive, g_hud.notTaken, g_hud.executed, g_hud.refused, g_hud.skipped, g_hud.panelSkips, g_hud.partyKeys, g_hud.partyEmpty,
                   g_hud.partyHeroes, g_hud.testStates);
+}
+
+// WP-61
+int CampIcon() {
+    if (!g_ok || !OnMainThread() || !LevelActive()) return 0;
+    if (Context() != Ctx::Live) {
+        // never on one machine only: inside a phase (a dialog loop of the tick) the click is dropped
+        ++g_camp.dropped;
+        NoteLimited(g_camp.notes, 20, "WP-61: the camp's icon pressed inside the %s context - dropped (it runs only as a command).", ContextName());
+        return 1;
+    }
+    CaptureCamp(true);
+    return 1;
+}
+bool TestCampSend(bool check) {
+    if (!g_ok || !OnMainThread() || Context() != Ctx::Live || !LevelActive()) return false;
+    return CaptureCamp(check);
+}
+bool TestCampButton(uint32_t offset) {
+    // the camp's buttons as the GUI sends them: 0x005107A0(pGame, {2 = a click, the button}) - the icon +0x21E4, the strip's
+    // arrows +0x1C48 / +0x1D14, V +0x27D0 (its window waits for the drawing; the campaign map is modal - not here)
+    if (!g_ok || !OnMainThread() || Context() != Ctx::Live || !LevelActive() || !InCamp()) return false;
+    if (offset != 0x21E4 && offset != 0x1C48 && offset != 0x1D14 && offset != 0x27D0) return false;
+    if (std::memcmp(reinterpret_cast<const void*>(kAddrHudDispatch), kPrologHudDispatch, sizeof(kPrologHudDispatch)) != 0) return false;
+    uint8_t* g = GameObj();
+    alignas(8) uint32_t notif[8] = {};
+    notif[0] = 2;
+    notif[1] = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(g + offset));
+    ++g_camp.buttons;
+    GameFn<PFN_HudNotify>(kAddrHudDispatch)(g, nullptr, notif);
+    return true;
+}
+bool TestCampState(int32_t levelTick) {
+    for (int k = 0; k < 4; ++k) {
+        if (g_campStateAt[k] >= 0) continue;
+        g_campStateAt[k] = levelTick;
+        return true;
+    }
+    return false;
+}
+void DescribeCamp(char* out, size_t size) {
+    char line[256];
+    std::memcpy(line, g_campLine, sizeof(line));     // written by the game's thread (a torn line at worst - a test print)
+    line[sizeof(line) - 1] = 0;
+    std::snprintf(out, size, "ok camp taken=%u refusedLive=%u dropped=%u executed=%u skipped=%u notInCamp=%u testStates=%u buttons=%u now: %s",
+                  g_camp.taken, g_camp.refusedLive, g_camp.dropped, g_camp.executed, g_camp.skipped, g_camp.notInCamp, g_camp.testStates,
+                  g_camp.buttons, line);
 }
 
 void Note(const char* text) {

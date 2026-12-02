@@ -1,0 +1,39 @@
+# f3_camp.pscn - WP-61 (docs\coop\WP-61.md): the camp's icon "Wybierz druzyne" as CAMP_ACTION(SEND) of each player, on
+# fixture F3 (the camp of Sherwood, the slot "Sherwood": a mission chosen). Run with the write barrier on at both
+# (SHERWOODFIX_COOP_BARRIER=deep passes) and the full hash every tick: zero violations, equal hashes; the "C" lines of both
+# execution logs (C run / C skip / C state = the team at a level tick) equal.
+#   tools\coop_lab.ps1 -Pair -Names A,B -Fixture F3 -LoadSlot Sherwood -HostRec -Session c1 -PairScenario f3_camp -Ticks 1400
+# "co campbtn 21E4" = the icon as the GUI sends it (RHGame's HUD notifications 0x005107A0 -> the call site 0x00510CBD, the
+# hook); "co campsend nocheck" = the command sent with nothing selected (the execution's skip). (The first lines fire late.)
+40   host   co campstate 100
+40   client co campstate 100
+# PHASE 1: the client holds nothing - the icon: refused before sending (the real call site), then sent unchecked (skipped
+# at the execution on both)
+60   client co campbtn 21E4
+70   client co campsend nocheck at 90
+# PHASE 2: the host takes heroes 2 + 3, the client 4; both press the icon in the same session tick
+120  host   co hero 2
+120  client co hero 4
+140  host   co hero 3 add
+170  host   co locks
+170  client co locks
+180  host   co campbtn 21E4 at 220
+180  client co campbtn 21E4 at 220
+200  host   co campstate 260
+200  client co campstate 260
+# the strip's arrows at the client (local - no command; the barrier must stay silent)
+300  client co campbtn 1C48
+320  client co campbtn 1D14
+340  host   co campstate 600
+340  client co campstate 600
+# PHASE 3: the client takes hero 5 as well and presses the icon again (only his 4 + 5 walk; 4 is in the zone already)
+640  client co hero 5 add
+680  client co campbtn 21E4 at 700
+720  host   co campstate 1000
+720  client co campstate 1000
+900  host   co campstate 1300
+900  client co campstate 1300
+1320 host   co camp
+1320 client co camp
+1330 host   co locks
+1330 client co locks

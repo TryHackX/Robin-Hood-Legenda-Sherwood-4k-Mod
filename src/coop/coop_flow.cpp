@@ -37,15 +37,21 @@ constexpr uintptr_t kRetHudB        = 0x00510B82;   // +0x28BC (mission 0xEE 42 
 constexpr uintptr_t kRetHudC        = 0x00510BF9;   // +0x28BC (the other branch)
 constexpr int W_Code = 0xBC, W_HudFlag = 0xC0;      // the window: its event's code, which HUD button
 constexpr int G_State = 0x3550;
+// WP-61: V in the camp ([pGame+0x5A], [pGame+0x57] == 0) saves "Sherwood" BEFORE its question (0x00510AC2) - the save's side
+// effects (D17: finished sequences out, the translator reset, the grid's id counter) would stay on one machine only
+constexpr uintptr_t kAddrCampSave   = 0x0050F3D0;   // the camp's save "Sherwood", thiscall(pGame), ret (only caller 0x00510AC2)
+constexpr int G_Camp = 0x5A, G_Exchange = 0x57;
 const uint8_t kPrologQuestion[] = { 0x64, 0xA1, 0x00, 0x00, 0x00, 0x00, 0x6A, 0xFF, 0x68, 0xD1, 0x61, 0x66, 0x00, 0x50 };
 const uint8_t kPrologMakeMsg[]  = { 0x6A, 0xFF, 0x68, 0x2B, 0x23, 0x66, 0x00, 0x64, 0xA1, 0x00, 0x00, 0x00, 0x00, 0x50 };
 const uint8_t kPrologMap[]      = { 0x64, 0xA1, 0x00, 0x00, 0x00, 0x00, 0x6A, 0xFF, 0x68, 0x16, 0x23, 0x66, 0x00, 0x50 };
+const uint8_t kPrologCampSave[] = { 0x6A, 0xFF, 0x68, 0xC8, 0x23, 0x66, 0x00, 0x64, 0xA1, 0x00, 0x00, 0x00, 0x00, 0x50 };
 constexpr int kStageAfter = 905;                    // after the session's Complete (900)
 constexpr int kPulse = 420;                         // after coop_modal (400), before coop_lan's line (450)
 
 using PFN_Question = void(__fastcall*)(uint8_t* win, void* edx);
 using PFN_MakeMsg  = void(__fastcall*)(uint8_t* game, void* edx, uint32_t text, uint32_t code, uint32_t flag);
 using PFN_Map      = void(__fastcall*)(uint8_t* game, void* edx);
+using PFN_CampSave = void(__fastcall*)(uint8_t* game, void* edx);
 using PFN_MsgShow  = void(__fastcall*)(uint8_t* win, void* edx, uint32_t open);
 using PFN_HudBtn   = void(__fastcall*)(uint8_t* game, void* edx, uint32_t on);
 using PFN_ObjDone  = void(__fastcall*)(uint8_t* E, void* edx, uint32_t ask);
@@ -55,6 +61,7 @@ using PFN_Hide     = void(__fastcall*)(uint8_t* win, void* edx, uint32_t a);
 using PFN_Text     = void*(__cdecl*)(void* out, uint32_t id);
 constexpr uintptr_t kAddrText = 0x005E23D0;         // the game's text by id into a string object: cdecl(out, id) -> out
 PFN_Question o_Question = nullptr;
+PFN_CampSave o_CampSave = nullptr;
 PFN_MakeMsg  o_MakeMsg = nullptr;
 PFN_Map      o_Map = nullptr;
 
@@ -91,7 +98,7 @@ uint32_t  g_verbCode = 0;
 
 struct Counters {
     uint32_t qHost, qClient, yes, no, confirmQueued, confirmExec, confirmClosed, hudRefused, mapHost, mapRefused, mapResync,
-             endsClient, endsHost, storyWindows, storyCloses, testWin, testTake, asks;
+             endsClient, endsHost, storyWindows, storyCloses, testWin, testTake, asks, campSaveSkipped, campNoResync;
     double   lastStoryMs;
 };
 Counters  g_n = {};
@@ -183,6 +190,13 @@ void __fastcall Hook_Question(uint8_t* win, void* edx) {
     } else {
         ++g_n.no;
         if (maker == kRetTick && s.inEpoch && Cmd::QueueSessionCommand(LockProto::C_CONFIRM_CLOSE)) ++g_n.confirmQueued;
+        // WP-61: NO to V in the camp - the "Sherwood" save before the question ran at the host only (D17) - a SYNC of the camp
+        uint8_t* g = Game();
+        if (maker == kRetHudA && code == 41 && g && g[G_Camp] == 1 && !g[G_Exchange] && Cmd::LevelActive() &&
+            Session::HostResync("the camp's V question answered no (its Sherwood save ran at the host only)")) {
+            ++g_n.campNoResync;
+            Logger::Info("Coop: flow - the camp's V answered NO: its Sherwood save changed the host only - a SYNC of the camp follows.");
+        }
     }
     Logger::Info("Coop: flow - the host answered %s (code %u)%s.", yes ? "YES" : "NO", code,
                  (!yes && maker == kRetTick) ? " - CONFIRM_CLOSE closes the window at every machine" : "");
@@ -210,6 +224,21 @@ void __fastcall Hook_MakeMsg(uint8_t* game, void* edx, uint32_t text, uint32_t c
         g_clientWin = nullptr;
     }
     o_MakeMsg(game, edx, text, code, flag);
+}
+
+// WP-61: the camp's "Sherwood" save of V (0x00510AC2) - at a client in a session not made: only the host starts the mission
+// (its V saves, asks and starts; Hook_MakeMsg refuses the client's window right after this)
+void __fastcall Hook_CampSave(uint8_t* game, void* edx) {
+    if (OnMainThread()) {
+        Session::LanState s;
+        Session::GetLanState(s);
+        if (ClientInSession(s)) {
+            ++g_n.campSaveSkipped;
+            Logger::Info("Coop: flow - the client's V in the camp: its Sherwood save skipped (only the host's V saves and starts the mission).");
+            return;
+        }
+    }
+    o_CampSave(game, edx);
 }
 
 void __fastcall Hook_Map(uint8_t* game, void* edx) {
@@ -396,6 +425,20 @@ bool Verbs(const char* verb, const char* args, char* out, size_t size) {
     char key[16] = {};
     unsigned code = 0;
     std::sscanf(args ? args : "", "%15s %u", key, &code);
+    if (!std::strcmp(key, "answer")) {
+        // WP-61 test: the host's next answers (as SHERWOODFIX_COOP_ANSWER) - "co flow answer yes|no [MS]"
+        char yn[8] = {};
+        unsigned ms = 0;
+        if (!TestHarness::Enabled()) { std::snprintf(out, size, "err test mode only"); return true; }
+        if (std::sscanf(args, "%*15s %7s %u", yn, &ms) < 1 || (std::strcmp(yn, "yes") && std::strcmp(yn, "no"))) {
+            std::snprintf(out, size, "err usage: co flow answer yes|no [MS]");
+            return true;
+        }
+        g_answer = yn[0] == 'y' ? 1 : 2;
+        if (ms) g_answerMs = static_cast<int>(ms);
+        std::snprintf(out, size, "ok flow answer %s after %d ms", g_answer == 1 ? "yes" : "no", g_answerMs);
+        return true;
+    }
     if (!std::strcmp(key, "ask") || !std::strcmp(key, "win") || !std::strcmp(key, "take")) {
         if (!TestHarness::Enabled()) { std::snprintf(out, size, "err test mode only"); return true; }
         g_verbCode = !std::strcmp(key, "win") ? 1u : (!std::strcmp(key, "take") ? 2u : (code ? code : 41u));
@@ -405,11 +448,11 @@ bool Verbs(const char* verb, const char* args, char* out, size_t size) {
     }
     std::snprintf(out, size,
                   "ok flow qHost=%u qClient=%u yes=%u no=%u confirm=%u/%u/%u hudRefused=%u map=%u/%u/%u ends=%u/%u story=%u closes=%u lastStoryMs=%.0f "
-                  "test=%u/%u/%u waiting=%d ended=%d choosing=%d goingOn=%d status=%u,%u epochsWithOthers=%d storyClose=%d",
+                  "test=%u/%u/%u waiting=%d ended=%d choosing=%d goingOn=%d status=%u,%u epochsWithOthers=%d storyClose=%d campSaveSkipped=%u campNoResync=%u",
                   g_n.qHost, g_n.qClient, g_n.yes, g_n.no, g_n.confirmQueued, g_n.confirmExec, g_n.confirmClosed, g_n.hudRefused, g_n.mapHost,
                   g_n.mapRefused, g_n.mapResync, g_n.endsHost, g_n.endsClient, g_n.storyWindows, g_n.storyCloses, g_n.lastStoryMs, g_n.asks,
                   g_n.testTake, g_n.testWin, g_clientWaiting ? 1 : 0, g_missionEnded ? 1 : 0, g_hostChoosing ? 1 : 0, g_hostGoingOn ? 1 : 0,
-                  Session::PeerStatus(0), Session::PeerStatus(1), g_epochsWithOthers, Session::StoryCloseSec());
+                  Session::PeerStatus(0), Session::PeerStatus(1), g_epochsWithOthers, Session::StoryCloseSec(), g_n.campSaveSkipped, g_n.campNoResync);
     return true;
 }
 } // namespace
@@ -472,13 +515,15 @@ bool Install() {
                       reinterpret_cast<void**>(&o_MakeMsg), "the message window made", "coop_flow") ? 1 : 0;
     hooks += HookGame(kAddrMap, kPrologMap, sizeof(kPrologMap), reinterpret_cast<void*>(&Hook_Map), reinterpret_cast<void**>(&o_Map),
                       "the campaign map", "coop_flow") ? 1 : 0;
+    hooks += HookGame(kAddrCampSave, kPrologCampSave, sizeof(kPrologCampSave), reinterpret_cast<void*>(&Hook_CampSave),
+                      reinterpret_cast<void**>(&o_CampSave), "the camp's Sherwood save (V)", "coop_flow") ? 1 : 0;   // WP-61
     const bool stage = Tick::AddStage(kStageAfter, "flow: the mission's end at a client - its level kept, the host's SYNC brings the next", nullptr,
                                       &AfterTick);
     const bool pulse = Tick::AddPulse(kPulse, "flow: STATUS, StoryClose, the test script", &Pulse);
     AddCommands("coop_flow", &Verbs);
-    Logger::Info("Coop: flow - installed (WP-41): %d of 3 hooks, stage %s, pulse %s; StoryClose %d s (the host's).", hooks, stage ? "ok" : "NOT",
+    Logger::Info("Coop: flow - installed (WP-41, WP-61): %d of 4 hooks, stage %s, pulse %s; StoryClose %d s (the host's).", hooks, stage ? "ok" : "NOT",
                  pulse ? "ok" : "NOT", Config().storyClose);
-    return hooks == 3 && stage && pulse;
+    return hooks == 4 && stage && pulse;
 }
 } // namespace Coop::Flow
 #endif

@@ -1,0 +1,18 @@
+# f3_click.pscn - WP-61 control run (docs\coop\WP-61.md): the same heroes walked into the camp's exit zone by CLICKS (move
+# orders through the translator, no icon, no CAMP_ACTION) - does the core-only difference of c1 / c2 at the first valid team
+# come with clicks too? Hero 82 stands in the zone at the load (1629.78, 334.28).
+#   tools\coop_lab.ps1 -Pair -Names A,B -Fixture F3 -LoadSlot Sherwood -HostRec -Session c3 -PairScenario f3_click -Ticks 1000
+40   host   co campstate 100
+40   client co campstate 100
+120  host   co hero 3
+120  client co hero 4
+180  host   co wclick 1645 345 at 220
+180  client co wclick 1615 325 at 220
+200  host   co campstate 260
+200  client co campstate 260
+340  host   co campstate 600
+340  client co campstate 600
+700  host   co campstate 900
+700  client co campstate 900
+940  host   co camp
+940  client co camp

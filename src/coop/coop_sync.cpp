@@ -48,6 +48,7 @@ constexpr uintptr_t kAddrMenuCtor  = 0x0052E1B0;     // the main menu's construc
 constexpr uintptr_t kAddrInit      = 0x004C3740;     // the level script's Initialize, thiscall(E), ret (only 0x0050F855)
 constexpr uintptr_t kAddrScriptMsg = 0x00578D80;     // a message to the level script, cdecl(a, msg)
 constexpr uintptr_t kRetMsgAfterLoad = 0x0050FD5D;   // Run: after `call 0x00578D80` (1001) that follows the load in the camp
+constexpr uintptr_t kRetMsgCampIcon  = 0x00510CC2;   // WP-61: the HUD's icon +0x21E4 (0x00510CBD: 0x00578D80(0, 1000)) -> coop_cmd
 
 const uint8_t kPrologSaveLoad[] = { 0x6A, 0xFF, 0x68, 0xA0, 0x26, 0x66, 0x00, 0x64, 0xA1, 0x00, 0x00, 0x00, 0x00 };
 const uint8_t kPrologContinue[] = { 0x64, 0xA1, 0x00, 0x00, 0x00, 0x00, 0x6A, 0xFF, 0x68, 0x90, 0x23, 0x66, 0x00 };
@@ -798,6 +799,8 @@ void __fastcall Hook_Init(uint8_t* E, void* edx) {
 // the message 1001 Run sends the camp's script right after a load (0x0050FD3C .. 0x0050FD58): in the phase "loading"
 uint32_t __cdecl Hook_Msg(uint32_t a, uint32_t msg) {
     const uintptr_t ret = reinterpret_cast<uintptr_t>(_ReturnAddress());
+    // WP-61: the camp's icon "Wybierz druzyne" - CAMP_ACTION(SEND) of the local player (coop_cmd), never the script here alone
+    if (ret == kRetMsgCampIcon && msg == 1000 && Cmd::CampIcon()) return 0;
     uint8_t* E = Engine();
     if (ret != kRetMsgAfterLoad || !OnMainThread() || !g_fnOk || !E || !Cmd::LevelActive() || !Cmd::WorldObject()) return o_Msg(a, msg);
     ++g_n.msgs1001;

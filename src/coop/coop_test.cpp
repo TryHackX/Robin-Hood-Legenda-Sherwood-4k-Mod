@@ -64,7 +64,8 @@ uint32_t g_playSkipped = 0;
 // WP-32: `at` >= 0 - the request waits for the loop pass after session tick at-1 (its command lands in the same frame on
 // every instance that asked for the same tick: two players' commands in one tick, the lock's tie)
 struct Request { int kind; float x, y; uint32_t a; bool right; float x1, y1; int32_t at = -1; };
-enum : int { R_WCLICK = 1, R_HERO = 2, R_HCLICK = 3, R_ACT = 4, R_DRAG = 5, R_HUDBTN = 6, R_HUDDROP = 7, R_PARTY = 8 };   // 6..8: WP-32b
+enum : int { R_WCLICK = 1, R_HERO = 2, R_HCLICK = 3, R_ACT = 4, R_DRAG = 5, R_HUDBTN = 6, R_HUDDROP = 7, R_PARTY = 8,   // 6..8: WP-32b
+              R_CAMPBTN = 9, R_CAMPSEND = 10 };                                                                         // WP-61
 Request  g_req[16];
 int      g_reqCount = 0;
 // WP-31a: a drag (a frame of the selection, or a sword stroke while a hero fights) - one step per level tick, so every
@@ -472,6 +473,10 @@ void OnPass(void*) {
                 ok = Cmd::TestHudButton(r.a, !r.right);                    // WP-32b: the panel button +0x5FC (right = no check)
             } else if (r.kind == R_HUDDROP) {
                 ok = Cmd::TestHudDrop(r.a, static_cast<uint32_t>(r.x));    // WP-32b: the armed action dropped on hero r.a's portrait
+            } else if (r.kind == R_CAMPBTN) {
+                ok = Cmd::TestCampButton(r.a);                             // WP-61: a camp button through RHGame's HUD notifications
+            } else if (r.kind == R_CAMPSEND) {
+                ok = Cmd::TestCampSend(!r.right);                          // WP-61: the icon as the hook takes it (right = no check)
             } else if (r.kind == R_PARTY) {
                 ok = Cmd::InjectLive(2, r.a, static_cast<uint32_t>(r.x), 0, nullptr, nullptr);   // WP-32b: a whole-party key
             } else if (r.kind == R_DRAG) {
@@ -729,6 +734,38 @@ bool Verbs(const char* verb, const char* args, char* out, size_t size) {
     // "co hudstate N T" (hero N's button state at level tick T), "co hud" (the counters)
     if (!std::strcmp(verb, "hud")) {
         Cmd::DescribeHud(out, size);
+        return true;
+    }
+    // WP-61: the camp - "co campbtn 21E4|1C48|1D14|27D0 [at S]" (the button as the GUI sends it: the icon, the strip's arrows,
+    // V), "co campsend [nocheck] [at S]" (the icon as the hook takes it), "co campstate T" (the team at level tick T), "co camp"
+    if (!std::strcmp(verb, "camp")) {
+        Cmd::DescribeCamp(out, size);
+        return true;
+    }
+    if (!std::strcmp(verb, "campstate")) {
+        int t = -1;
+        if (std::sscanf(args, "%d", &t) != 1 || t < 0) { std::snprintf(out, size, "err usage: co campstate LEVELTICK"); return true; }
+        if (!Cmd::TestCampState(t)) { std::snprintf(out, size, "err too many states waiting"); return true; }
+        std::snprintf(out, size, "ok the camp's state at level tick %d (its command stage)", t);
+        return true;
+    }
+    if (!std::strcmp(verb, "campbtn") || !std::strcmp(verb, "campsend")) {
+        Request r{};
+        r.at = AtTick(args);
+        if (verb[4] == 'b') {
+            unsigned off = 0;
+            if (std::sscanf(args, "%x", &off) != 1 || (off != 0x21E4 && off != 0x1C48 && off != 0x1D14 && off != 0x27D0)) {
+                std::snprintf(out, size, "err usage: co campbtn 21E4|1C48|1D14|27D0 [at S]");
+                return true;
+            }
+            r.kind = R_CAMPBTN;
+            r.a = off;
+        } else {
+            r.kind = R_CAMPSEND;
+            r.right = std::strstr(args, "nocheck") != nullptr;
+        }
+        if (!AddRequest(r)) { std::snprintf(out, size, "err too many requests waiting"); return true; }
+        std::snprintf(out, size, "ok %s %X%s at the end of %s %d", verb, r.a, r.right ? " nocheck" : "", r.at >= 0 ? "the loop pass of session tick" : "this loop pass", r.at);
         return true;
     }
     if (!std::strcmp(verb, "hudstate")) {

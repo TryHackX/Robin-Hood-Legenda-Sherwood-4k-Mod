@@ -9,8 +9,9 @@ PC (gospodarz)
   1. Dwuklik URUCHOM_HOST.cmd (bez „Uruchom jako administrator”).
   2. Okno pokaże ADRES (np. 192.168.1.10), HASŁO i port 28100 – przepisz je na laptopie.
   3. Gra uruchomi się z Twoimi ustawieniami (także HD). Wczytaj zapis (Graj → Kontynuuj albo Wczytaj),
-     najlepiej z MISJI. Obóz Sherwood też przejdzie synchronizację, ale w obozie się nie gra – zacznij
-     z niego misję (V → „Tak”), laptop wczyta ją sam. Po wczytaniu kliknij „Kontynuuj” w menu pauzy.
+     z misji albo z obozu Sherwood. W obozie każdy zaznacza SWOICH bohaterów i wysyła ich do wyjścia
+     (zielona ikona „Wybierz drużynę” albo kliknięcie), potem PC startuje misję (V → „Tak”), laptop
+     wczyta ją sam. Po wczytaniu kliknij „Kontynuuj” w menu pauzy.
   4. Na górze ekranu: „CO-OP: CZEKAM NA GRACZA”. Świat stoi, dopóki laptop nie dołączy.
   5. Windows może zapytać o Zaporę dla Game.exe: zaznacz „Sieci publiczne” (sieć na PC jest publiczna;
      można zaznaczyć oba pola) i kliknij „Zezwól na dostęp”. Sieci NIE trzeba przełączać na „Prywatna”.
@@ -72,8 +73,13 @@ W grze
     „Nie” na PC zamyka pytanie u obu.
   – klawisze „cała drużyna” działają tylko na Twoich bohaterów (tych, których trzymasz); przycisk
     panelu bohatera i akcja upuszczona na portret dzieją się u obu – przycisk tylko na własnym
-    bohaterze (na cudzym: napis „TRZYMA: …”), akcję można upuścić na każdego. W obozie Sherwood
-    tylko wybór drużyny i start misji.
+    bohaterze (na cudzym: napis „TRZYMA: …”), akcję można upuścić na każdego.
+  – obóz Sherwood (poprawka WP-61): zielona ikona „Wybierz drużynę” działa u OBU – każdy zaznacza swoich
+    bohaterów i klika ikonę; idą do wyjścia u obu naraz, drużynę tworzą wszyscy, którzy tam dojdą.
+    Bez zaznaczonych bohaterów ikona daje napis „ZAZNACZ NAJPIERW SWOICH BOHATERÓW”. Gdy pierwszy
+    wysłany ikoną bohater dojdzie do wyjścia, gra może raz na chwilę zsynchronizować obu (krótki
+    napis o synchronizacji) – to znany, nieszkodliwy przypadek. V (start misji), mapa kampanii i zapis
+    „Sherwood” są tylko na PC; V na laptopie daje krótki napis i niczego nie zapisuje.
   – napis „CO-OP: SYNC NIEUDANY – powód” (na obu ekranach): synchronizacja się nie udała, PC gra sam.
     Na PC wczytaj zapis jeszcze raz (Esc → Wczytaj) – laptop spróbuje sam. Zróbcie zdjęcie napisu.
   – napis „CO-OP: ROZJAZD STANU…” (poprawka 2026-12-01): gry na obu komputerach się rozjechały.

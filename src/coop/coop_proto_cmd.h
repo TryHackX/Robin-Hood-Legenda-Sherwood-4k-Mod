@@ -41,9 +41,10 @@
 //                      mode, arg = the acting hero (the player's first selected), param = the target hero's element id;
 //                      its completion on the release (0x005D7EA0): code kHudFinishSlot -> 0x004A1900(actor, slot = param),
 //                      code kHudFinishInterrupt -> 0x0046BB80(actor), param 0
-// Reserved (the format is fixed now so that it does not change later; executed by a later package):
-//   K_CAMP_ACTION      an action of the camp's interface (0x00578D80(0, 1000) "send", panels ...)      (WP-61)
-//                      code = the action's id, param / arg = its arguments
+// The camp's kind (executed since WP-61 - docs\coop\WP-61.md; category 0, no argument, the world point as for the others):
+//   K_CAMP_ACTION      an action of the camp's interface: code = the action's id - today only kCampSend (the green icon
+//                      "Wybierz druzyne" +0x21E4: 0x00578D80(0, 1000), the camp script's SendToDeploymentZone for every
+//                      selected hero), param 0, arg 0; executed in the issuing player's view (his selection = his heroes)
 // A receiver that does not know a kind yet refuses the command (Decode returns D_RESERVED).
 
 #include <cstddef>
@@ -58,7 +59,7 @@ enum : uint8_t {
     K_TRANSLATOR       = 0x01,
     K_HUD_HERO_STATE   = 0x02,   // WP-32b
     K_HUD_PANEL_ACTION = 0x03,   // WP-32b
-    K_CAMP_ACTION      = 0x04,   // reserved (WP-61)
+    K_CAMP_ACTION      = 0x04,   // WP-61
 };
 
 // WP-32b: the HUD kinds' values
@@ -67,6 +68,8 @@ inline constexpr uint16_t kHudFinishInterrupt = 0x80;    // K_HUD_PANEL_ACTION c
 inline constexpr uint16_t kHudFinishSlot      = 0x81;    // K_HUD_PANEL_ACTION code: the completion 0x004A1900(actor, slot)
 inline bool HudDropMode(uint32_t code) { return code == 6 || code == 7 || code == 16; }
 inline bool IsHudKind(uint8_t kind) { return kind == K_HUD_HERO_STATE || kind == K_HUD_PANEL_ACTION; }
+// WP-61: K_CAMP_ACTION's ids (code)
+inline constexpr uint16_t kCampSend = 1;                 // the icon +0x21E4: the player's selected heroes to the camp's exit zone
 
 enum : uint8_t {
     F_ARG_MASK    = 0x03,
@@ -163,7 +166,7 @@ inline DecodeResult Decode(const uint8_t* in, size_t len, CmdEvent& e) {
     e.world[0] = GetF32(in + 41);   e.world[1] = GetF32(in + 45);
     e.nSel = in[49];
     e.selHash = GetU32(in + 50);
-    if (e.kind != K_TRANSLATOR && !IsHudKind(e.kind)) return D_RESERVED;
+    if (e.kind != K_TRANSLATOR && !IsHudKind(e.kind) && e.kind != K_CAMP_ACTION) return D_RESERVED;
     if (e.cat > 2) return D_CATEGORY;
     if (e.flags & ~F_KNOWN) return D_FLAGS;
     const uint8_t argKind = e.flags & F_ARG_MASK;
@@ -171,6 +174,10 @@ inline DecodeResult Decode(const uint8_t* in, size_t len, CmdEvent& e) {
         // WP-32b: category 0, the acting hero always an element id (the ranges: coop_valid.h CheckHud)
         if (e.cat != 0) return D_CATEGORY;
         if (argKind != F_ARG_ELEMENT || e.arg == 0) return D_FLAGS;
+    } else if (e.kind == K_CAMP_ACTION) {
+        // WP-61: category 0, no argument (the ids and ranges: coop_valid.h CheckCamp)
+        if (e.cat != 0) return D_CATEGORY;
+        if (argKind != F_ARG_NONE || e.arg != 0) return D_FLAGS;
     } else {
         if (e.cat != 2 && (argKind != F_ARG_NONE || e.arg != 0)) return D_FLAGS;
         if (e.cat == 2 && argKind != F_ARG_NONE && argKind != F_ARG_ELEMENT) return D_FLAGS;

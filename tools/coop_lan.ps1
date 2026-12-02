@@ -1,4 +1,4 @@
-# WP-LAN-1 (docs\coop\WP-LAN-1.md, docs\coop\TEST_LAN_PL.md): the package for the first co-op test of two people on a home
+﻿# WP-LAN-1 (docs\coop\WP-LAN-1.md, docs\coop\TEST_LAN_PL.md): the package for the first co-op test of two people on a home
 # network - release\coop\SherwoodCoopLAN.zip (untracked): the co-op build of winmm.dll (tools\out\coop\build), the release
 # INI (for a computer without one), tools\coop_lan\lan.ps1 with URUCHOM_HOST.cmd / URUCHOM_KLIENT.cmd / PRZYWROC.cmd and
 # CZYTAJ.txt. Reads the build and the project; writes only under release\coop\ (and with -Proba under coopmirror\).
@@ -62,7 +62,7 @@ Copy-Item -LiteralPath $dllFull -Destination (Join-Path $stage 'pliki\winmm.dll'
 Copy-Item -LiteralPath (Join-Path $project 'release\SherwoodFix.ini') -Destination (Join-Path $stage 'pliki\SherwoodFix_lan.ini')
 $dllSha = Get-Sha $dllFull
 [ordered]@{
-    package = 'SherwoodCoopLAN'; version = $Version; built = (Get-Date -Format 'yyyy-MM-dd HH:mm'); wp = 'WP-32b'
+    package = 'SherwoodCoopLAN'; version = $Version; built = (Get-Date -Format 'yyyy-MM-dd HH:mm'); wp = 'WP-61'
     dll_sha256 = $dllSha; dll_size = (Get-Item -LiteralPath $dllFull).Length
     copy_root = $copyRoot; copy_data_dirs = $dataDirs; copy_data_files = $dataFiles
 } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $stage 'pliki\lan.json') -Encoding UTF8

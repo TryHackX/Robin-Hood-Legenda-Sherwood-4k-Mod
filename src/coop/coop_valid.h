@@ -34,7 +34,7 @@ enum Reason : uint8_t {
     V_OK = 0,
     V_STRUCTURE,      // the INPUT frame's structure (lengths, counts)
     V_SIZE,           // an event of another size than CmdProto::kCmdEventSize
-    V_KIND,           // a kind that does not exist, or a reserved one (HUD / camp commands: WP-32, WP-61)
+    V_KIND,           // a kind that does not exist, or a reserved one
     V_CATEGORY,       // a category other than 0 / 1 / 2
     V_FLAGS,          // unknown flag bits, F_HAS_TARGET (plan B), an argument kind that does not fit, no world point
     V_FLOAT,          // a float that is not finite or out of its bounds
@@ -197,9 +197,20 @@ inline uint8_t CheckHud(const CmdEvent& e, char* why, size_t whySize) {
     return CheckFloats(e, why, whySize);
 }
 
+// WP-61: the camp's kind - category 0, no argument, the world point (the sender's view), no other flag; code kCampSend with
+// parameter 0 (the only id today)
+inline uint8_t CheckCamp(const CmdEvent& e, char* why, size_t whySize) {
+    if (e.cat != 0) { Why(why, whySize, "a camp command of a category other than 0"); return V_CATEGORY; }
+    if (e.flags != CmdProto::F_HAS_WORLD) { Why(why, whySize, "a camp command's flags (the world point only, no argument)"); return V_FLAGS; }
+    if (e.arg != 0) { Why(why, whySize, "a camp command takes no argument"); return V_ARG; }
+    if (e.code != CmdProto::kCampSend || e.param != 0) { Why(why, whySize, "CAMP_ACTION: SEND (code 1, parameter 0) only"); return V_PARAM; }
+    return CheckFloats(e, why, whySize);
+}
+
 inline uint8_t CheckEvent(const CmdEvent& e, bool fromHost, char* why, size_t whySize) {
     if (CmdProto::IsHudKind(e.kind)) return CheckHud(e, why, whySize);
-    if (e.kind != CmdProto::K_TRANSLATOR) { Why(why, whySize, "a reserved kind (camp commands come with WP-61)"); return V_KIND; }
+    if (e.kind == CmdProto::K_CAMP_ACTION) return CheckCamp(e, why, whySize);
+    if (e.kind != CmdProto::K_TRANSLATOR) { Why(why, whySize, "a kind this build does not know"); return V_KIND; }
     if (e.cat > 2) { Why(why, whySize, "category above 2"); return V_CATEGORY; }
     const Rule r = RuleOf(e.cat, e.code, fromHost);
     if (r.refuse != V_OK) {
@@ -276,7 +287,7 @@ inline uint8_t CheckEventBytes(const uint8_t* p, size_t n, bool fromHost, CmdEve
         case CmdProto::D_OK:       break;
         case CmdProto::D_SIZE:     Why(why, whySize, "an event of another size"); return V_SIZE;
         case CmdProto::D_KIND:     Why(why, whySize, "a kind that does not exist"); return V_KIND;
-        case CmdProto::D_RESERVED: Why(why, whySize, "a reserved kind (camp commands come with WP-61)"); return V_KIND;
+        case CmdProto::D_RESERVED: Why(why, whySize, "a reserved kind (not executed by this build)"); return V_KIND;
         case CmdProto::D_CATEGORY: Why(why, whySize, "category above 2 (a HUD command: other than 0)"); return V_CATEGORY;
         case CmdProto::D_FLAGS:    Why(why, whySize, "flags / the argument's kind"); return V_FLAGS;
         case CmdProto::D_FLOAT:    Why(why, whySize, "a float that is not finite or out of +-1e6 / the zoom out of 0.01..100"); return V_FLOAT;
@@ -364,7 +375,9 @@ enum : uint8_t { ST_NONE = 0, ST_READING = 1, ST_CHOOSING = 2, ST_GOING_ON = 3, 
 // HELLO / WELCOME / SYNC_GO as in 5
 // WP-32b: protocol 8 - the INPUT frames carry the HUD's kinds K_HUD_HERO_STATE / K_HUD_PANEL_ACTION (coop_proto_cmd.h,
 // CheckHud) - a build of protocol 7 would refuse them as reserved kinds (a protocol error of the sender)
-inline constexpr uint16_t kSessionProto = 8;    // WP-41: STATUS, CONFIRM_CLOSE; WP-32b: the HUD's commands
+// WP-61: protocol 9 - the INPUT frames carry the camp's kind K_CAMP_ACTION (SEND, CheckCamp); a build of protocol 8 would
+// refuse it as a reserved kind
+inline constexpr uint16_t kSessionProto = 9;    // WP-41: STATUS, CONFIRM_CLOSE; WP-32b: the HUD's commands; WP-61: CAMP_ACTION
 // the file of a SYNC: FILE_* kind 1, host -> client, a save of the game ("GSHR", version 0x30), at most 8 MB; tag0 = the
 // SYNC's id, tag1 = the level id of the header (+8)
 inline constexpr uint8_t  kFileSave = 0x01;

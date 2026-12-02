@@ -26,6 +26,10 @@
 #   -Smoke   [-Names ..] [-Ticks N] [-Keep] [-NoReset]   saves from the fixture, start, load the fixture's Continue point,
 #                                            play N engine ticks (default 500), check, stop (unless -Keep); verdict
 #                                            PASS / FAIL / DEFERRED (too slow to tell) and a result file in tools\out\coop\lab
+#   -MemSoak -Names M [-Fixture F2] [-Minutes 30] [-Entries 0,1,2,3,4] [-HdRoot] [-Keep] [-NoReset]   the 2 GB address
+#                                            space (docs\MEMORY_2GB.md): one instance plays rounds of camera, zoom and lupa,
+#                                            each with a level change through the load screen (its entries -Entries in turn);
+#                                            the DLL's "Memory (...)" lines -> tools\out\coop\mem2gb
 #   -BadCwdTest [-Names A]                   proof of the DLL's guard: start with a wrong working directory (an empty folder
 #                                            inside coopmirror\) - the instance must end itself with a log line
 #
@@ -150,7 +154,7 @@ param(
     [switch]$KillClient, [string]$HostEnv = '', [string]$ClientEnv = '',
     [string]$Actions = '', [string]$Attack = '', [int]$AttackAt = 300, [string]$CorruptClient = '', [switch]$Handshake, [string]$Cases = '',
     [switch]$HostRec, [int]$JoinAt = 0, [int]$RestartClientAt = 0, [switch]$ExpectDivergence, [switch]$CloseDialog,
-    [switch]$ClientPlay, [string]$PairScenario = '', [switch]$Auto
+    [switch]$ClientPlay, [string]$PairScenario = '', [switch]$Auto, [switch]$MemSoak, [int]$Minutes = 30, [string]$Entries = '0,1,2,3,4'
 )
 $dumpEveryGiven = $PSBoundParameters.ContainsKey('DumpEvery')
 # -Coop 1: the instances run with co-op on - the probe is not installed (WP-00), -Run records and replays through the
@@ -679,6 +683,89 @@ function Enter-FromMenu([string]$name) {
         $t1 = Get-Tick $name
     }
     return "the engine does not tick after 'Kontynuuj' (tick $t2)"
+}
+
+# ---------------------------------------------------------------- the 2 GB address space (docs\MEMORY_2GB.md)
+# A long session in ONE instance (-HdRoot for the full HD mode): the fixture's Continue point, then rounds of play (the
+# camera, the game's zoom 2.0 <-> 1.0, the smooth zoom "lupa") and a level change through the pause menu's load screen,
+# its entries in turn (fixture F2: the camp, two quick saves, two missions; entry k at frame y = 497 + 15 k). The DLL's
+# "Memory (...)" lines give the address space. FAIL: the game's out-of-memory, an HD picture that could not be mapped,
+# a failed 4x picture, the process's end. Report tools\out\coop\mem2gb\memsoak_<stamp>_<name>.txt (+ the log).
+function Invoke-MemSoak {
+    $name = @(Get-NameList)[0]
+    $memOut = Join-Path $project 'tools\out\coop\mem2gb'
+    New-Item -ItemType Directory -Force $memOut | Out-Null
+    $stamp = Get-Date -Format 'yyyyMMdd_HHmmss'
+    $resultFile = Join-Path $memOut "memsoak_${stamp}_$name.txt"
+    $report = New-Object System.Collections.Generic.List[string]
+    $laa = (([IO.File]::ReadAllBytes((Join-Path (Get-MirrorDir $name) 'Game.exe')))[0x116] -band 0x20) -ne 0
+    $report.Add("coop_lab memsoak ${stamp}: instance $name, fixture $Fixture, $Minutes min, its Game.exe LARGE_ADDRESS_AWARE=$laa")
+    $fail = @()
+    $p = $null
+    $round = 0; $loads = 0
+    try {
+        if (-not $NoReset) { $report.Add((Reset-Saves $name $Fixture)) }
+        $p = Start-Instance $name
+        $report.Add("started $name PID=$($p.Id)")
+        $err = Enter-Mission $name
+        if ($err) { throw "entering the mission: $err" }
+        $sw = [Diagnostics.Stopwatch]::StartNew()
+        $play = @('key 0xCD 700', 'lupa 3', 'sleep 3', 'key 0xD0 700', 'lupa 1', 'sleep 2', 'zoomout', 'sleep 3', 'key 0xCB 900',
+                  'zoomin', 'sleep 3', 'lupa 4', 'key 0xC8 900', 'sleep 3', 'lupa 1', 'sleep 2')
+        while ($sw.Elapsed.TotalMinutes -lt $Minutes) {
+            $round++
+            foreach ($c in $play) {
+                if (-not (Get-Process -Id $p.Id -ErrorAction SilentlyContinue)) { break }
+                if ($c -match '^sleep (\d+)$') { Start-Sleep -Seconds ([int]$matches[1]); continue }
+                [void](Send-Lab $name $c 15000)
+                Start-Sleep -Milliseconds 400
+            }
+            if (-not (Get-Process -Id $p.Id -ErrorAction SilentlyContinue)) { $fail += "the process ended in round $round"; break }
+            $list = @(Get-ListOf $Entries | ForEach-Object { [int]$_ })
+            $entry = $list[($round - 1) % $list.Count]
+            foreach ($c in @('key 0x01', 'sleep 2', 'moveto 1516 776', 'click', 'sleep 2', ("moveto 1007 {0}" -f (497 + 15 * $entry)), 'click', 'sleep 1',
+                             'moveto 1514 857', 'click', 'sleep 12')) {
+                if ($c -match '^sleep (\d+)$') { Start-Sleep -Seconds ([int]$matches[1]); continue }
+                [void](Send-Lab $name $c 15000)
+                Start-Sleep -Milliseconds 300
+            }
+            if (-not (Get-Process -Id $p.Id -ErrorAction SilentlyContinue)) { $fail += "the process ended loading entry $entry in round $round"; break }
+            # a load that stands in the pause menu: "Kontynuuj"
+            $t1 = Get-Tick $name; Start-Sleep -Milliseconds 1500; $t2 = Get-Tick $name
+            if ($t2 -ge 0 -and $t2 -eq $t1) { [void](Send-Lab $name 'moveto 1516 734'); [void](Send-Lab $name 'click'); Start-Sleep -Seconds 2 }
+            $loads++
+            $st = Send-Lab $name 'stat' 5000
+            $mem = @(Read-MirrorLog $name | Where-Object { $_ -match 'Memory \(' }) | Select-Object -Last 1
+            $report.Add(("round {0,3} {1,5:F1} min, entry {2}: map={3} tick={4} | {5}" -f $round, $sw.Elapsed.TotalMinutes, $entry, (Get-Field $st 'map'),
+                         (Get-Field $st 'tick'), $(if ($mem) { $mem.Substring([Math]::Min(15, $mem.Length)) } else { '-' })))
+        }
+        if ($p -and (Get-Process -Id $p.Id -ErrorAction SilentlyContinue)) {
+            $va = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'va_map.ps1') -ProcessId $p.Id -MinMB 4 -Top 30 `
+                     -Out (Join-Path $memOut "memsoak_${stamp}_${name}_vamap.txt") | Select-Object -First 1)
+            $report.Add("address space at the end (va_map.ps1): $va")
+            $audio = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'audio_check.ps1') -ProcessId $p.Id -Seconds 3 | Out-String).Trim()
+            $report.Add("audio: $audio")
+            if ($audio -notmatch 'no audio session') { $fail += "audio: $audio" }
+        }
+    } catch {
+        $fail += "script error: $($_.Exception.Message)"
+    } finally {
+        if (-not $Keep) { $report.Add((Stop-Instance $name)) }
+    }
+    $log = @(Read-MirrorLog $name)
+    foreach ($pattern in @('out of memory', 'could not be mapped', 'cannot be read', 'no texture of', 'ExitProcess\([1-9]', 'EXCEPTION ', 'FATAL')) {
+        $hits = @($log | Where-Object { $_ -match $pattern })
+        if ($hits.Count -gt 0) { $fail += "log: $($hits.Count) x '$pattern' (first: $($hits[0]))" }
+    }
+    foreach ($l in @($log | Where-Object { $_ -match 'Memory: |Memory \((grew|largest|after)|MemoryOpt|lowered|start notice|in use \(|4x level' })) { $report.Add("  log| $l") }
+    $peak = @($log | Where-Object { $_ -match 'Memory \(' }) | Select-Object -Last 1
+    $line = "MEMSOAK {0}: {1} - {2} rounds, {3} level loads; last: {4}" -f $name, $(if ($fail.Count) { 'FAIL' } else { 'PASS' }), $round, $loads, $peak
+    if ($fail.Count) { $line += ' | ' + ($fail -join '; ') }
+    $report.Add($line)
+    Copy-Item -LiteralPath (Join-Path (Get-MirrorDir $name) 'SherwoodFix.log') -Destination (Join-Path $memOut "memsoak_${stamp}_$name.log") -Force -ErrorAction SilentlyContinue
+    Set-Content -LiteralPath $resultFile -Value $report -Encoding utf8
+    Write-Output $line
+    Write-Output "($resultFile)"
 }
 
 function Invoke-Smoke {
@@ -2292,6 +2379,7 @@ try {
         Write-Output $(if ($gone -and $code -eq 4 -and $line -match 'NOT the folder of Game.exe') { 'BadCwdTest: PASS' } else { 'BadCwdTest: FAIL' })
     }
     if ($Smoke)  { Invoke-Smoke }
+    if ($MemSoak)      { Invoke-MemSoak }
     if ($UserFiles)    { Invoke-UserFiles }
     if ($Tempo)        { Invoke-Tempo }
     if ($Run)          { Write-RunSummary (Invoke-RunCore @(Get-NameList) @(Get-ListOf $Busy) $Mode $Tag $Scenario $RecFrom) }

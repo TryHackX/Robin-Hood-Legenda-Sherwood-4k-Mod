@@ -6,6 +6,7 @@
 #include "../config.h"
 #include "../diag.h"
 #include "../logger.h"
+#include "../memory_opt.h"
 #include "../render_ddraw.h"
 #include "../test_harness.h"
 #include "../timing.h"
@@ -71,6 +72,7 @@ namespace {
         HANDLE   file = INVALID_HANDLE_VALUE;
         Load     state = Load::Missing;
         uint32_t lastUse = 0;
+        bool     noSpace = false;           // the last Map failed for want of address space (not a bad file)
     };
     std::deque<HdMap> g_maps;               // deque: entries never move (g_current points into it)
     uint32_t g_useCounter = 0;
@@ -364,8 +366,82 @@ namespace {
                      list.empty() ? "(none)" : list.c_str(), g_variantName);
     }
 
+    // ---- With 2 GB of address space (Game.exe without LARGE_ADDRESS_AWARE): one place kept for the HD picture of the
+    // level in use, as large as the largest picture (docs\MEMORY_2GB.md). A player's game found no free block of 58 MB
+    // for the fifth level's picture after 35 minutes (the game's own allocations and the views of other levels had cut
+    // the address space into pieces); a reserved place is taken by nothing else. Released before a view goes in,
+    // reserved again when it leaves (the part a smaller picture leaves free is reserved meanwhile); another thread
+    // taking it in between only costs the place - the picture is then mapped wherever there is room, as before.
+    struct Place { uintptr_t base = 0; size_t size = 0, used = 0; };     // used: the view's part (0 = free)
+    Place g_place;
+    bool  g_placeTried = false;
+    constexpr size_t kGranule = 64 * 1024;
+
+    size_t LargestMapFile() {
+        size_t largest = 0;
+        for (const auto& v : g_variants) {
+            WIN32_FIND_DATAA fd{};
+            HANDLE f = FindFirstFileA((HdBase() + "hd\\maps\\" + v + "\\*.hdmap").c_str(), &fd);
+            if (f == INVALID_HANDLE_VALUE) continue;
+            do {
+                if (fd.nFileSizeHigh == 0 && fd.nFileSizeLow < (256u << 20) && fd.nFileSizeLow > largest) largest = fd.nFileSizeLow;
+            } while (FindNextFileA(f, &fd));
+            FindClose(f);
+        }
+        return (largest + kGranule - 1) & ~(kGranule - 1);
+    }
+
+    void ReservePlace() {
+        if (g_placeTried) return;
+        g_placeTried = true;
+        if (MemoryOpt::LargeAddressAware()) return;
+        const size_t size = LargestMapFile();
+        void* p = size ? VirtualAlloc(nullptr, size, MEM_RESERVE, PAGE_NOACCESS) : nullptr;
+        if (p) {
+            g_place.base = reinterpret_cast<uintptr_t>(p);
+            g_place.size = size;
+        }
+        Logger::Info("HD: 2 GB of address space - %s %u MB kept for the HD picture of the level in use.", p ? "a place of" : "NO place of",
+                     static_cast<unsigned>(size >> 20));
+    }
+
+    // a read-only view of the whole file: in the kept place when it is free and large enough, else wherever there is room
+    const void* MapWhole(HANDLE mapping, uint64_t fileSize) {
+        if (g_place.base && !g_place.used && fileSize > 0 && fileSize <= g_place.size) {
+            void* base = reinterpret_cast<void*>(g_place.base);
+            const size_t part = (static_cast<size_t>(fileSize) + kGranule - 1) & ~(kGranule - 1);
+            if (VirtualFree(base, 0, MEM_RELEASE)) {
+                if (const void* v = MapViewOfFileEx(mapping, FILE_MAP_READ, 0, 0, 0, base)) {
+                    g_place.used = part;
+                    if (part < g_place.size && !VirtualAlloc(reinterpret_cast<void*>(g_place.base + part), g_place.size - part, MEM_RESERVE, PAGE_NOACCESS)) {
+                        g_place.used = g_place.size;    // (the rest was taken: the place shrinks to this view)
+                    }
+                    return v;
+                }
+                if (!VirtualAlloc(base, g_place.size, MEM_RESERVE, PAGE_NOACCESS)) {
+                    Logger::Warn("HD: the place kept for the HD picture was taken - pictures go where there is room.");
+                    g_place = Place{};
+                }
+            }
+        }
+        return MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, 0);
+    }
+
+    void UnmapWhole(const void* view) {
+        if (!view) return;
+        UnmapViewOfFile(view);
+        if (g_place.used && reinterpret_cast<uintptr_t>(view) == g_place.base) {
+            if (g_place.used < g_place.size) VirtualFree(reinterpret_cast<void*>(g_place.base + g_place.used), 0, MEM_RELEASE);
+            g_place.used = 0;
+            if (!VirtualAlloc(reinterpret_cast<void*>(g_place.base), g_place.size, MEM_RESERVE, PAGE_NOACCESS)) {
+                Logger::Warn("HD: the place kept for the HD picture was taken - pictures go where there is room.");
+                g_place = Place{};
+            }
+        }
+    }
+
     void Unmap(HdMap& m) {
-        if (m.view) UnmapViewOfFile(m.view);
+        UnmapWhole(m.view);
         if (m.mapping) CloseHandle(m.mapping);
         if (m.file != INVALID_HANDLE_VALUE) CloseHandle(m.file);
         m.view = nullptr;
@@ -389,10 +465,12 @@ namespace {
             }
             return false;
         }
-        m.mapping = CreateFileMappingA(m.file, nullptr, PAGE_READONLY, 0, 0, nullptr);
-        m.view = m.mapping ? MapViewOfFile(m.mapping, FILE_MAP_READ, 0, 0, 0) : nullptr;
         LARGE_INTEGER size{};
         GetFileSizeEx(m.file, &size);
+        m.mapping = CreateFileMappingA(m.file, nullptr, PAGE_READONLY, 0, 0, nullptr);
+        m.view = m.mapping ? MapWhole(m.mapping, static_cast<uint64_t>(size.QuadPart)) : nullptr;
+        const DWORD mapError = m.view ? 0 : GetLastError();
+        m.noSpace = m.mapping && !m.view;   // the address space: no free block as large as the picture
         struct Header { char magic[4]; uint32_t version, width, height, reserved; };
         const auto* hdr = static_cast<const Header*>(m.view);
         if (m.view && size.QuadPart >= static_cast<LONGLONG>(sizeof(Header)) && std::memcmp(hdr->magic, "HDMP", 4) == 0 &&
@@ -407,14 +485,65 @@ namespace {
             }
             return true;
         }
-        Logger::Warn("HD: %s does not fit this level (%dx%d), is damaged, or could not be mapped (error %lu) - ignored.",
-                     name, baseW, baseH, GetLastError());
+        if (m.noSpace) {
+            Logger::Warn("HD: %s could not be mapped (error %lu: no free block of %lld MB in the address space).", name, mapError,
+                         static_cast<long long>(size.QuadPart >> 20));
+        } else {
+            Logger::Warn("HD: %s does not fit this level (%dx%d), is damaged, or could not be mapped (error %lu) - ignored.",
+                         name, baseW, baseH, mapError ? mapError : GetLastError());
+        }
         Unmap(m);
-        m.state = Load::Missing;
+        m.state = m.noSpace ? Load::Unloaded : Load::Missing;   // (no room now: asked again at the next level change)
         return false;
     }
 
+    // HD pictures other than `keep` mapped at most (the oldest go first)
+    void TrimMapped(const HdMap* keep, int maxOthers) {
+        for (;;) {
+            int mapped = 0;
+            HdMap* oldest = nullptr;
+            for (HdMap& m : g_maps) {
+                if (m.state != Load::Mapped || &m == keep) continue;
+                ++mapped;
+                if (!oldest || m.lastUse < oldest->lastUse) oldest = &m;
+            }
+            if (mapped <= maxOthers || !oldest) break;
+            Unmap(*oldest);
+        }
+    }
+
+    // MemoryOpt's relief (main thread; the game's surface creation or a level change - never while a frame is drawn):
+    // 1 the HD pictures of other levels; 2, the last step before the game's own "out of memory", also the one in use
+    // (the level is shown in its original pixels until the next level change) and the place kept for it
+    size_t ReliefMaps(int urgency) {
+        if (!Diag::IsMainThread()) return 0;
+        size_t freed = 0;
+        for (const HdMap& m : g_maps) {
+            if (m.state == Load::Mapped && (urgency >= 2 || &m != g_current)) freed += static_cast<size_t>(m.w) * m.h * 2;
+        }
+        TrimMapped(g_current, 0);
+        if (urgency < 2) return freed;
+        if (g_current && g_current->state == Load::Mapped) {
+            HdMap& cur = *const_cast<HdMap*>(g_current);
+            Unmap(cur);
+            cur.state = Load::Missing;      // not mapped again for this level (it would take the room back at once)
+            ++g_levelPicturesSerial;
+            MemoryOpt::NoteLowered("TLO POZIOMU BEZ HD");
+            Logger::Warn("HD: the HD picture of the level in use was let go to leave the game room - original pixels until the next level.");
+        }
+        if (g_place.base && !g_place.used) {
+            VirtualFree(reinterpret_cast<void*>(g_place.base), 0, MEM_RELEASE);
+            freed += g_place.size;
+            g_place = Place{};
+            g_placeTried = false;           // kept again at the next level change, if there is room then
+        }
+        return freed;
+    }
+
     const HdMap* Resolve(int variant, uint64_t key, int baseW, int baseH) {
+        static const bool s_relief = (MemoryOpt::AddRelief(&ReliefMaps), true);
+        (void)s_relief;
+        ReservePlace();
         HdMap* entry = nullptr;
         for (HdMap& m : g_maps) {
             if (m.variant == variant && m.key == key) entry = &m;
@@ -426,22 +555,38 @@ namespace {
             entry->variant = variant;
             entry->key = key;
         }
-        if (entry->state == Load::Unloaded || firstTime) {
-            Map(*entry, baseW, baseH, firstTime);
-        }
         entry->lastUse = ++g_useCounter;
-        // keep the address space use bounded (32-bit process)
-        for (;;) {
-            int mapped = 0;
-            HdMap* oldest = nullptr;
-            for (HdMap& m : g_maps) {
-                if (m.state != Load::Mapped) continue;
-                ++mapped;
-                if (&m != entry && (!oldest || m.lastUse < oldest->lastUse)) oldest = &m;
+        // Keep the address space use bounded (32-bit process): the other pictures go BEFORE the new one is mapped, so
+        // its view can take their place. With 2 GB of address space (Game.exe without LARGE_ADDRESS_AWARE) only the
+        // picture in use stays mapped - a player's game ran out of address space after five level changes with three
+        // 60 MB views kept (docs\MEMORY_2GB.md); going back to a level maps its file again (a few ms).
+        const int keepMapped = MemoryOpt::LargeAddressAware() ? kMaxMapped : 1;
+        if (entry->state == Load::Unloaded || firstTime) {
+            TrimMapped(entry, keepMapped - 1);
+            if (!Map(*entry, baseW, baseH, firstTime) && entry->noSpace) {
+                // graceful: every other picture and the mod's caches go, then once more; still no room = original pixels
+                TrimMapped(entry, 0);
+                MemoryOpt::Relieve(2, "an HD picture of a level could not be mapped");
+                if (Map(*entry, baseW, baseH, false)) {
+                    Logger::Info("HD: the level's HD picture (%dx%d) mapped after the mod freed its caches.", entry->w, entry->h);
+                } else {
+                    Logger::Warn("HD: no room for the level's HD picture in the address space - the level is shown in its original pixels.");
+                    MemoryOpt::NoteLowered("TLO POZIOMU BEZ HD");
+                }
             }
-            if (mapped <= kMaxMapped || !oldest) break;
-            Unmap(*oldest);
         }
+        TrimMapped(entry, keepMapped - 1);
+        // the address space at every level change (docs\MEMORY_2GB.md): the HD pictures' views and the rest
+        int views = 0;
+        size_t viewBytes = 0;
+        for (const HdMap& m : g_maps) {
+            if (m.state == Load::Mapped) { ++views; viewBytes += static_cast<size_t>(m.w) * m.h * 2; }
+        }
+        Logger::Info("Memory: level change - HD picture %s%s; %d HD picture view(s) mapped, %u MB%s.",
+                     entry->px ? "mapped" : "none", entry->px && g_place.used && entry->view == reinterpret_cast<const void*>(g_place.base) ? " (in the kept place)" : "",
+                     views, static_cast<unsigned>(viewBytes >> 20),
+                     g_place.base ? "" : (MemoryOpt::LargeAddressAware() ? "" : "; no kept place"));
+        MemoryOpt::Report("level change", false);
         return entry;
     }
 
@@ -2424,6 +2569,16 @@ void OnGameTick() {
         }
         RenderDDraw::ShowNotice(text, 7.0);
         Logger::Info("HD: start notice \"%s\".", text);
+    }
+    // 2 GB of address space and something had to be lowered (docs\MEMORY_2GB.md): the same line, once per new item
+    // (instead of the keys' hint when it is there from the start)
+    static unsigned s_loweredShown = 0;
+    if (s_hintShown && MemoryOpt::LoweredCount() != s_loweredShown) {
+        s_loweredShown = MemoryOpt::LoweredCount();
+        char text[128];
+        std::snprintf(text, sizeof(text), "GRAFIKA HD: 2 GB PAMIECI - %s", MemoryOpt::Lowered());
+        RenderDDraw::ShowNotice(text, 10.0);
+        Logger::Info("HD: start notice \"%s\" (Game.exe without LARGE_ADDRESS_AWARE: 2 GB of address space).", text);
     }
 
     const int req = g_request.exchange(kReqNone);

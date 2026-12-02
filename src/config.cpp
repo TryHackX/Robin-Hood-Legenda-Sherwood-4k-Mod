@@ -242,6 +242,7 @@ void SherwoodConfig::Load(const std::string& iniPath) {
     threadOptimization        = ReadBool("Performance", "ThreadOptimization", threadOptimization, p);
     useSSE2Blit               = ReadBool("Performance", "UseSSE2Blit", useSSE2Blit, p);
     forceSystemMemorySurfaces = ReadBool("Performance", "ForceSystemMemorySurfaces", forceSystemMemorySurfaces, p);
+    spriteBankFromFile        = (std::min)((std::max)(ReadInt("Performance", "SpriteBankFromFile", spriteBankFromFile, p), 0), 2);
 
     // [Input]
     rawMouseInput      = ReadBool("Input", "RawMouseInput", rawMouseInput, p);

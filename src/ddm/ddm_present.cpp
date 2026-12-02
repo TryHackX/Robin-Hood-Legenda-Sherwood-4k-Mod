@@ -665,21 +665,28 @@ namespace {
         td.ArraySize = 1;
         td.Format = DXGI_FORMAT_B5G6R5_UNORM;
         td.SampleDesc.Count = 1;
-        td.Usage = D3D11_USAGE_IMMUTABLE;
+        td.Usage = D3D11_USAGE_DEFAULT;
         td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-        D3D11_SUBRESOURCE_DATA sd{};
+        // filled in bands of at most 4 MB, as the 4x picture: the whole picture as initial data (up to 62 MB) could
+        // need as large a block of the 32-bit address space for the driver's copy (docs\MEMORY_2GB.md)
+        auto fill = [](ID3D11Texture2D* tex, const uint16_t* px, int w, int h) {
+            constexpr size_t kBand = 4u << 20;
+            const int rows = (std::max)(1, static_cast<int>(kBand / (static_cast<size_t>(w) * 2)));
+            for (int y = 0; y < h; y += rows) {
+                const D3D11_BOX box{ 0, static_cast<UINT>(y), 0, static_cast<UINT>(w), static_cast<UINT>((std::min)(h, y + rows)), 1 };
+                g_ctx->UpdateSubresource(tex, 0, &box, px + static_cast<size_t>(y) * w, static_cast<UINT>(w * 2), 0);
+            }
+        };
         td.Width = static_cast<UINT>(lp.hdW);
         td.Height = static_cast<UINT>(lp.hdH);
-        sd.pSysMem = lp.hd;
-        sd.SysMemPitch = static_cast<UINT>(lp.hdW * 2);
-        bool ok = SUCCEEDED(g_dev->CreateTexture2D(&td, &sd, &g_lvlHdTex)) &&
+        bool ok = SUCCEEDED(g_dev->CreateTexture2D(&td, nullptr, &g_lvlHdTex)) &&
                   SUCCEEDED(g_dev->CreateShaderResourceView(g_lvlHdTex, nullptr, &g_lvlHdSrv));
+        if (ok) fill(g_lvlHdTex, lp.hd, lp.hdW, lp.hdH);
         td.Width = static_cast<UINT>(lp.levelW);
         td.Height = static_cast<UINT>(lp.levelH);
-        sd.pSysMem = lp.level;
-        sd.SysMemPitch = static_cast<UINT>(lp.levelW * 2);
-        ok = ok && SUCCEEDED(g_dev->CreateTexture2D(&td, &sd, &g_lvl1xTex)) &&
+        ok = ok && SUCCEEDED(g_dev->CreateTexture2D(&td, nullptr, &g_lvl1xTex)) &&
              SUCCEEDED(g_dev->CreateShaderResourceView(g_lvl1xTex, nullptr, &g_lvl1xSrv));
+        if (ok) fill(g_lvl1xTex, lp.level, lp.levelW, lp.levelH);
         if (!ok) {
             ReleaseLevel();
             static bool once = false;
@@ -895,6 +902,10 @@ namespace {
             g_l4Rows += s.rows;
             s.full = false;
             break;
+        }
+        if (g_l4Rows >= g_l4H) {
+            // all of it on the card, the reader idle: its two strips (8 MB) give their memory back (docs\MEMORY_2GB.md)
+            for (Strip4k& s : g_r4.strips) std::vector<uint16_t>().swap(s.px);
         }
         lk.unlock();
         g_r4.cv.notify_all();

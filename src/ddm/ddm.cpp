@@ -9,6 +9,7 @@
 #include "../config.h"
 #include "../diag.h"
 #include "../logger.h"
+#include "../memory_opt.h"
 #include "../window_manager.h"
 #include "../input_fix.h"
 #include "../save_thumbs.h"
@@ -1203,9 +1204,19 @@ HRESULT CreateSurfaceImpl(const DDSURFACEDESC2* desc, Surface** out) {
 
     std::lock_guard<std::recursive_mutex> lock(g.lock);
     auto* s = new Surface(w, h, caps);
-    if (!s->Alloc()) {
+    // Graceful (docs\MEMORY_2GB.md): no room for the game's surface - the mod's caches go first (the HD pictures of
+    // other levels, the HD frames), then everything it can rebuild, before the game is told (its "out of memory" ends it).
+    bool ok = s->Alloc();
+    for (int urgency = 1; !ok && urgency <= 2 && Diag::IsMainThread(); ++urgency) {
+        char why[96];
+        std::snprintf(why, sizeof(why), "no room for the game's %dx%d surface", w, h);
+        MemoryOpt::Relieve(urgency, why);
+        ok = s->Alloc();
+    }
+    if (!ok) {
         delete s;
         Logger::Error("DDM: out of memory creating a %dx%d surface.", w, h);
+        MemoryOpt::Report("a surface could not be made", true);
         return DDERR_OUTOFMEMORY;
     }
     if ((flags & DDSD_CKSRCBLT)) {

@@ -2,7 +2,9 @@
 #include "ddm.h"
 #include "ddm_hd.h"
 #include "../config.h"
+#include "../diag.h"
 #include "../logger.h"
+#include "../memory_opt.h"
 #include "../motion_smooth.h"
 #include "../timing.h"
 
@@ -15,6 +17,7 @@
 #include <cstring>
 #include <list>
 #include <mutex>
+#include <new>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -299,8 +302,35 @@ namespace {
     bool   g_iconsTried = false;
 
     // ---- frames ready to draw
+    // Their pixels live in a heap of their own (docs\MEMORY_2GB.md): freed frames go back to a heap, and a heap keeps
+    // its address space - when memory runs short (MemoryOpt's relief) the whole heap is destroyed, which gives it back.
+    HANDLE g_cacheHeap = nullptr;
+    template <class T> struct CacheAlloc {
+        using value_type = T;
+        CacheAlloc() = default;
+        template <class U> CacheAlloc(const CacheAlloc<U>&) noexcept {}
+        T* allocate(size_t n) {
+            if (!g_cacheHeap) g_cacheHeap = HeapCreate(0, 0, 0);
+            void* p = g_cacheHeap ? HeapAlloc(g_cacheHeap, 0, n * sizeof(T)) : nullptr;
+            if (!p) throw std::bad_alloc();
+            return static_cast<T*>(p);
+        }
+        void deallocate(T* p, size_t) noexcept {
+            if (p && g_cacheHeap) HeapFree(g_cacheHeap, 0, p);
+        }
+        template <class U> bool operator==(const CacheAlloc<U>&) const noexcept { return true; }
+        template <class U> bool operator!=(const CacheAlloc<U>&) const noexcept { return false; }
+    };
+    std::vector<uint16_t> g_readScratch;    // a frame as read, before it goes into the cache (main thread)
+    void NoRoom() {                         // (logged at the first time and every 1000th after)
+        static unsigned s_count = 0;
+        if (s_count++ % 1000 == 0) {
+            Logger::Warn("HD sprites: no room in the address space for an HD frame (%u times) - drawn as the game draws it.", s_count);
+        }
+    }
+
     struct Ready {
-        std::vector<uint16_t> px;
+        std::vector<uint16_t, CacheAlloc<uint16_t>> px;
         int      w = 0, h = 0;
         std::list<uint64_t>::iterator lru;  // its place in g_lru
         mutable int figX = -1, figY = -1;   // centre of the figure's opaque pixels (FigureCentre; -1 = not yet)
@@ -317,6 +347,10 @@ namespace {
         g_lru.clear();
         g_readyBytes = 0;
         g_readyMissing.clear();
+        if (g_cacheHeap) {                  // no frame left in it: its address space goes back to the system
+            HeapDestroy(g_cacheHeap);
+            g_cacheHeap = nullptr;
+        }
     }
 
     // a frame used now: last in the eviction order
@@ -607,14 +641,42 @@ namespace {
         }
     }
 
-    void Evict(size_t needed) {
-        while (g_readyBytes + needed > kCacheBudget && !g_lru.empty()) {
+    // With 2 GB of address space (Game.exe without LARGE_ADDRESS_AWARE) half: the frames come back from the store's
+    // file (the system's file cache) when needed again (docs\MEMORY_2GB.md)
+    size_t CacheBudget() {
+        static const size_t budget = MemoryOpt::LargeAddressAware() ? kCacheBudget : kCacheBudget / 2;
+        return budget;
+    }
+
+    void EvictTo(size_t limit) {
+        while (g_readyBytes > limit && !g_lru.empty()) {
             const auto it = g_ready.find(g_lru.front());
             g_lru.pop_front();
             if (it == g_ready.end()) continue;
             g_readyBytes -= it->second.px.size() * 2;
             g_ready.erase(it);
         }
+    }
+
+    void Evict(size_t needed) {
+        EvictTo(CacheBudget() > needed ? CacheBudget() - needed : 0);
+    }
+
+    // MemoryOpt's relief (main thread only - the frames are drawn there; called from the game's surface creation or a
+    // level change, never while a frame is drawn): every ready frame goes and its heap with them - freed blocks inside a
+    // heap would not give the address space back. They are read again from the stores as they are drawn.
+    size_t ReliefCache(int) {
+        if (!Diag::IsMainThread()) return 0;
+        const size_t before = g_readyBytes;
+        g_ready.clear();
+        g_lru.clear();
+        g_readyBytes = 0;
+        if (g_cacheHeap) {
+            HeapDestroy(g_cacheHeap);
+            g_cacheHeap = nullptr;
+        }
+        std::vector<uint16_t>().swap(g_readScratch);
+        return before;
     }
 
     // The HD frame as it has to be drawn: marker pixels replaced by the shadow colour where the
@@ -655,24 +717,31 @@ namespace {
         Ready r;
         r.w = rec.fw * 2;
         r.h = rec.fh * 2;
-        const bool found = runTime ? ReadIcon(rec.content, r.w, r.h, r.px)
-                                   : (ReadFrame(g_stores[0], rec.frame, r.w, r.h, r.px) || ReadFrame(g_stores[1], rec.frame, r.w, r.h, r.px));
+        std::vector<uint16_t>& px = g_readScratch;
+        const bool found = runTime ? ReadIcon(rec.content, r.w, r.h, px)
+                                   : (ReadFrame(g_stores[0], rec.frame, r.w, r.h, px) || ReadFrame(g_stores[1], rec.frame, r.w, r.h, px));
         if (!found) {
             if (runTime) NoteWanted(rec.frame, rec.content);
             NoteMissing(key);
             return nullptr;
         }
-        Evict(r.px.size() * 2);
+        Evict(px.size() * 2);
         if (rec.flag) {
             // what 0x005E3919 does at low resolution: marker -> shadow colour, and a real pixel
             // that happens to have that colour is nudged away from it
-            for (uint16_t& p : r.px) {
+            for (uint16_t& p : px) {
                 if (p == kMarker) p = shadowColor;
                 else if (p == shadowColor && p != kKey) p = static_cast<uint16_t>(p + 1);
             }
         }
         if (rec.tone == 1 || rec.tone == 2) {
-            TintFrame(r.px, rec.tone, shadowColor, rec.flag != 0);
+            TintFrame(px, rec.tone, shadowColor, rec.flag != 0);
+        }
+        try {
+            r.px.assign(px.begin(), px.end());
+        } catch (...) {                     // (no room in the address space: drawn as the game draws it)
+            NoRoom();
+            return nullptr;
         }
         return AddReady(key, std::move(r));
     }
@@ -856,12 +925,19 @@ namespace {
         Ready r;
         r.w = it->w;
         r.h = it->h;
-        if (!ReadEntry(dat, IndexEntry{ it->offset, it->size, it->w, it->h }, r.w, r.h, r.px)) {
+        std::vector<uint16_t>& px = g_readScratch;
+        if (!ReadEntry(dat, IndexEntry{ it->offset, it->size, it->w, it->h }, r.w, r.h, px)) {
             NoteMissing(key);
             return nullptr;
         }
-        Evict(r.px.size() * 2);
-        if (tone == 1 || tone == 2) TintFrame(r.px, tone, 0, false);
+        Evict(px.size() * 2);
+        if (tone == 1 || tone == 2) TintFrame(px, tone, 0, false);
+        try {
+            r.px.assign(px.begin(), px.end());
+        } catch (...) {
+            NoRoom();
+            return nullptr;
+        }
         return AddReady(key, std::move(r));
     }
 
@@ -1445,6 +1521,8 @@ namespace {
 
 // main thread, once per game tick
 void OnGameTick() {
+    static const bool s_relief = (MemoryOpt::AddRelief(&ReliefCache), true);
+    (void)s_relief;
     const int missLeft = g_missTicks.load(std::memory_order_relaxed);
     if (missLeft > 0) {
         std::string path;

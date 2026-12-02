@@ -69,6 +69,10 @@ struct SherwoodConfig {
     bool threadOptimization = false; // pin threads to fixed cores (measured to cause erratic slowdowns; off)
     bool useSSE2Blit = true;
     bool forceSystemMemorySurfaces = true;
+    // the sprite bank Data\RobinHood.bks (565 MB) read from the file - the game's own way when its whole-file view does
+    // not fit - instead of mapped whole: 1 only with 2 GB of address space (Game.exe without LARGE_ADDRESS_AWARE),
+    // 0 never, 2 always (docs\MEMORY_2GB.md)
+    int spriteBankFromFile = 1;
 
     // [Input]
     bool rawMouseInput = true;       // unused (kept so old INI files still read)

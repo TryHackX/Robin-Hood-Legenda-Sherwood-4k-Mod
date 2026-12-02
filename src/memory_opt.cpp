@@ -5,10 +5,15 @@
 #include <MinHook.h>
 #include <windows.h>
 #include <emmintrin.h>
+#include <intrin.h>
+#include <atomic>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
+#include <mutex>
 
 namespace {
+    uint32_t g_totalMB = 0;             // the process's address space (VerifyLargeAddressAware)
     using Memcpy_t = void* (__cdecl*)(void* dst, const void* src, size_t count);
     Memcpy_t g_OrigCrtMemcpy = nullptr;
 
@@ -40,6 +45,130 @@ namespace {
         // keeps its large pictures out of the 2 GB address space (strips, textures on the graphics card).
         Logger::Info("MemoryOpt: LARGE_ADDRESS_AWARE=%s | Virtual Address Space=%u MB.",
                      laaHeaderSet ? "ENABLED" : "DISABLED", totalVirtualMB);
+        g_totalMB = totalVirtualMB;
+    }
+
+    // ---- the sprite bank (2026-12-02, docs\MEMORY_2GB.md). The game opens Data\RobinHood.bks through a mapped-file
+    // object (0x005F5D60, called only by the bank's loader 0x00504195) that maps the WHOLE file: 565 MB of a 2 GB address
+    // space in one block. When that view fails, the loader itself switches to reading the file (0x005041BB: flag
+    // [bank+0xE8] = 1, file object 0x005F5090) - a lab run whose free blocks were all smaller than 565 MB played 30 minutes
+    // and 37 level changes that way (same tick rate, same sounds, HD sprites). With 2 GB the view is refused at this one
+    // call, so the bank never takes a quarter of the address space.
+    constexpr uintptr_t kIatMapViewOfFile = 0x0067720C;
+    constexpr uintptr_t kBankMapCall      = 0x005F5EB4;     // FF 15 0C 72 67 00  call [MapViewOfFile]
+    using MapViewOfFile_t = LPVOID(WINAPI*)(HANDLE, DWORD, DWORD, DWORD, SIZE_T);
+    MapViewOfFile_t g_origMapView = nullptr;
+
+    LPVOID WINAPI Hook_MapViewOfFile(HANDLE mapping, DWORD access, DWORD offHigh, DWORD offLow, SIZE_T bytes) {
+        if (reinterpret_cast<uintptr_t>(_ReturnAddress()) == kBankMapCall + 6) {
+            Logger::Info("Memory: the sprite bank Data\\RobinHood.bks is read from its file, not mapped whole (SpriteBankFromFile) - "
+                         "about 565 MB of address space stay free.");
+            SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+            return nullptr;
+        }
+        return g_origMapView(mapping, access, offHigh, offLow, bytes);
+    }
+
+    void InstallBankFromFile() {
+        static const uint8_t kCall[6] = { 0xFF, 0x15, 0x0C, 0x72, 0x67, 0x00 };
+        if (std::memcmp(reinterpret_cast<const void*>(kBankMapCall), kCall, sizeof(kCall)) != 0) {
+            Logger::Warn("Memory: the sprite bank's MapViewOfFile call is not at 0x%08X - the bank stays mapped.", static_cast<unsigned>(kBankMapCall));
+            return;
+        }
+        g_origMapView = *reinterpret_cast<MapViewOfFile_t*>(kIatMapViewOfFile);
+        const auto hook = &Hook_MapViewOfFile;
+        if (!g_origMapView || !Memory::PatchBytes(kIatMapViewOfFile, &hook, sizeof(hook))) {
+            Logger::Warn("Memory: the import of MapViewOfFile could not be replaced - the sprite bank stays mapped.");
+        }
+    }
+
+    // ---- the address space watch (2026-12-02, docs\MEMORY_2GB.md)
+    std::atomic<uint32_t> g_peakUsedMB{0};
+    std::atomic<uint32_t> g_lowLargestMB{0xFFFFFFFFu};
+    std::mutex g_reliefLock;
+    MemoryOpt::ReliefFn g_relief[16]{};
+    int g_reliefCount = 0;
+    char g_lowered[160]{};
+    unsigned g_loweredCount = 0;
+
+    using GetMappedFileNameA_t = DWORD(WINAPI*)(HANDLE, LPVOID, LPSTR, DWORD);
+
+    struct Allocation { uintptr_t base; uint32_t size, commit; DWORD type; };
+
+    // the allocations of the address space, one per reservation (its regions follow each other)
+    int ListAllocations(Allocation* out, int cap, MemoryOpt::Space& s) {
+        SYSTEM_INFO si{};
+        GetSystemInfo(&si);
+        auto addr = reinterpret_cast<uintptr_t>(si.lpMinimumApplicationAddress);
+        const auto end = reinterpret_cast<uintptr_t>(si.lpMaximumApplicationAddress);
+        uint64_t priv = 0, privCommit = 0, mapped = 0, image = 0, freeB = 0, largest = 0;
+        int n = 0;
+        MEMORY_BASIC_INFORMATION mbi{};
+        while (addr < end && VirtualQuery(reinterpret_cast<void*>(addr), &mbi, sizeof(mbi)) == sizeof(mbi)) {
+            const uint64_t size = mbi.RegionSize;
+            if (mbi.State == MEM_FREE) {
+                freeB += size;
+                if (size > largest) largest = size;
+            } else {
+                if (mbi.Type == MEM_PRIVATE) {
+                    priv += size;
+                    if (mbi.State == MEM_COMMIT) privCommit += size;
+                } else if (mbi.Type == MEM_MAPPED) {
+                    mapped += size;
+                } else {
+                    image += size;
+                }
+                const auto base = reinterpret_cast<uintptr_t>(mbi.AllocationBase);
+                if (out && n > 0 && out[n - 1].base == base) {
+                    out[n - 1].size += static_cast<uint32_t>(size);
+                    if (mbi.State == MEM_COMMIT) out[n - 1].commit += static_cast<uint32_t>(size);
+                } else if (out && n < cap) {
+                    out[n++] = Allocation{ base, static_cast<uint32_t>(size), mbi.State == MEM_COMMIT ? static_cast<uint32_t>(size) : 0u, mbi.Type };
+                }
+            }
+            const uintptr_t next = reinterpret_cast<uintptr_t>(mbi.BaseAddress) + mbi.RegionSize;
+            if (next <= addr) break;
+            addr = next;
+        }
+        constexpr uint64_t MB = 1024 * 1024;
+        s.totalMB = g_totalMB;
+        s.privateMB = static_cast<uint32_t>(priv / MB);
+        s.privateCommitMB = static_cast<uint32_t>(privCommit / MB);
+        s.mappedMB = static_cast<uint32_t>(mapped / MB);
+        s.imageMB = static_cast<uint32_t>(image / MB);
+        s.usedMB = static_cast<uint32_t>((priv + mapped + image) / MB);
+        s.freeMB = static_cast<uint32_t>(freeB / MB);
+        s.largestFreeMB = static_cast<uint32_t>(largest / MB);
+        return n;
+    }
+
+    void NoteSpace(const MemoryOpt::Space& s) {
+        uint32_t p = g_peakUsedMB.load();
+        while (s.usedMB > p && !g_peakUsedMB.compare_exchange_weak(p, s.usedMB)) {}
+        uint32_t l = g_lowLargestMB.load();
+        while (s.largestFreeMB < l && !g_lowLargestMB.compare_exchange_weak(l, s.largestFreeMB)) {}
+    }
+
+    // Every second: the peak. A line every 5 minutes; with the largest allocations when the use reaches a new high
+    // 128 MB above the last one told (the first after the start: 1 GB), and when the largest free block falls below
+    // 160 MB (again at every further 32 MB). The level changes and every fallback add their own lines.
+    DWORD WINAPI WatchThread(void*) {
+        uint32_t detailAt = 1024 - 128;
+        uint32_t warnedLargest = 0xFFFFFFFFu;
+        DWORD lastLine = 0;
+        for (;;) {
+            const MemoryOpt::Space s = MemoryOpt::Measure();
+            const DWORD now = GetTickCount();
+            const bool grew = s.usedMB >= detailAt + 128;
+            const bool low = s.largestFreeMB < 160 && s.largestFreeMB + 32 <= warnedLargest;
+            if (grew || low || lastLine == 0 || now - lastLine >= 300000) {
+                MemoryOpt::Report(grew ? "a new high" : (low ? "the largest free block is small" : "every 5 minutes"), grew || low);
+                lastLine = now;
+                if (grew) detailAt = s.usedMB;
+                if (low) warnedLargest = s.largestFreeMB;
+            }
+            Sleep(1000);
+        }
     }
 
     // SSE2-accelerated Fog of War rectangle clear (fills rows with 0xFFFFFFFF)
@@ -176,8 +305,126 @@ void* __cdecl FastMemcpy_SSE2(void* dst, const void* src, size_t count) {
     return dst;
 }
 
+Space Measure() {
+    Space s;
+    ListAllocations(nullptr, 0, s);
+    NoteSpace(s);
+    return s;
+}
+
+bool LargeAddressAware() { return g_totalMB > 2100; }
+
+uint32_t PeakUsedMB() { return g_peakUsedMB.load(); }
+
+void Report(const char* why, bool detail) {
+    static Allocation s_list[4096];                 // (no allocation while memory may be short)
+    static std::mutex s_lock;
+    std::lock_guard<std::mutex> lk(s_lock);
+    Space s;
+    const int n = ListAllocations(detail ? s_list : nullptr, 4096, s);
+    NoteSpace(s);
+    Logger::Info("Memory (%s): used %u of %u MB (private %u, of it committed %u; mapped files %u; programs %u), free %u MB, "
+                 "largest free block %u MB; peak used %u MB, smallest largest free block %u MB.",
+                 why, s.usedMB, s.totalMB, s.privateMB, s.privateCommitMB, s.mappedMB, s.imageMB, s.freeMB, s.largestFreeMB,
+                 g_peakUsedMB.load(), g_lowLargestMB.load());
+    if (!detail || n <= 0) return;
+    static GetMappedFileNameA_t s_name = reinterpret_cast<GetMappedFileNameA_t>(
+        GetProcAddress(GetModuleHandleA("kernel32.dll"), "K32GetMappedFileNameA"));
+    // the 14 largest allocations, and how many of at least 1 MB there are
+    bool used[4096]{};
+    uint64_t big = 0;
+    int bigCount = 0;
+    for (int i = 0; i < n; ++i) {
+        if (s_list[i].size >= (1u << 20)) { big += s_list[i].size; ++bigCount; }
+    }
+    char line[512];
+    int len = std::snprintf(line, sizeof(line), "Memory:   %d allocations of 1 MB or more (%u MB); the largest:", bigCount,
+                            static_cast<unsigned>(big >> 20));
+    Logger::Info("%s", line);
+    for (int k = 0; k < 14; ++k) {
+        int best = -1;
+        for (int i = 0; i < n; ++i) {
+            if (!used[i] && s_list[i].size >= (4u << 20) && (best < 0 || s_list[i].size > s_list[best].size)) best = i;
+        }
+        if (best < 0) break;
+        used[best] = true;
+        const Allocation& a = s_list[best];
+        char file[MAX_PATH] = "";
+        if (a.type != MEM_PRIVATE && s_name) {
+            char full[MAX_PATH] = "";
+            if (s_name(GetCurrentProcess(), reinterpret_cast<void*>(a.base), full, MAX_PATH)) {
+                const char* slash = std::strrchr(full, '\\');
+                std::snprintf(file, sizeof(file), " %s", slash ? slash + 1 : full);
+            }
+        }
+        len = std::snprintf(line, sizeof(line), "Memory:   %4u MB at %08X %s%s (committed %u MB)", a.size >> 20,
+                            static_cast<unsigned>(a.base), a.type == MEM_PRIVATE ? "private" : (a.type == MEM_MAPPED ? "mapped" : "program"),
+                            file, a.commit >> 20);
+        (void)len;
+        Logger::Info("%s", line);
+    }
+    // the heaps (the game's, the process heap with the mod's and the DLLs' small blocks, the HD frames' own ...) - only in
+    // the background test mode: a heap made without serialisation by other code is not this thread's to look into
+    static const bool s_test = GetEnvironmentVariableA("SHERWOODFIX_TEST", nullptr, 0) > 0;
+    if (!s_test) return;
+    struct HeapSummaryInfo { DWORD cb; SIZE_T allocated, committed, reserved, maxReserve; };
+    using HeapSummary_t = BOOL(WINAPI*)(HANDLE, DWORD, HeapSummaryInfo*);
+    static HeapSummary_t s_summary = reinterpret_cast<HeapSummary_t>(GetProcAddress(GetModuleHandleA("kernel32.dll"), "HeapSummary"));
+    HANDLE heaps[64];
+    const DWORD nh = GetProcessHeaps(64, heaps);
+    for (DWORD i = 0; s_summary && i < nh && i < 64; ++i) {
+        HeapSummaryInfo hs{ sizeof(HeapSummaryInfo) };
+        if (!s_summary(heaps[i], 0, &hs) || hs.reserved < (8u << 20)) continue;
+        Logger::Info("Memory:   heap %08X%s: reserved %u MB, committed %u MB, in use %u MB", static_cast<unsigned>(reinterpret_cast<uintptr_t>(heaps[i])),
+                     heaps[i] == GetProcessHeap() ? " (the process heap)" : "", static_cast<unsigned>(hs.reserved >> 20),
+                     static_cast<unsigned>(hs.committed >> 20), static_cast<unsigned>(hs.allocated >> 20));
+    }
+}
+
+void AddRelief(ReliefFn fn) {
+    std::lock_guard<std::mutex> lk(g_reliefLock);
+    if (g_reliefCount < static_cast<int>(sizeof(g_relief) / sizeof(g_relief[0]))) g_relief[g_reliefCount++] = fn;
+}
+
+size_t Relieve(int urgency, const char* why) {
+    ReliefFn list[16]{};
+    int n = 0;
+    {
+        std::lock_guard<std::mutex> lk(g_reliefLock);
+        n = g_reliefCount;
+        for (int i = 0; i < n; ++i) list[i] = g_relief[i];
+    }
+    size_t freed = 0;
+    for (int i = 0; i < n; ++i) freed += list[i](urgency);
+    Logger::Warn("Memory: %s - the mod freed %u MB of its caches (urgency %d).", why, static_cast<unsigned>(freed >> 20), urgency);
+    Report("after freeing", true);
+    return freed;
+}
+
+void NoteLowered(const char* what) {
+    if (!what || !*what) return;
+    const size_t len = std::strlen(g_lowered);
+    if (std::strstr(g_lowered, what)) return;
+    std::snprintf(g_lowered + len, sizeof(g_lowered) - len, "%s%s", len ? ", " : "", what);
+    ++g_loweredCount;
+    Logger::Info("Memory: %s of address space - lowered: %s.", LargeAddressAware() ? "4 GB" : "2 GB (Game.exe without LARGE_ADDRESS_AWARE)", what);
+}
+
+const char* Lowered() { return g_lowered; }
+
+unsigned LoweredCount() { return g_loweredCount; }
+
 void Initialize() {
     VerifyLargeAddressAware();
+    const int bankFromFile = SherwoodConfig::Get().spriteBankFromFile;
+    if (bankFromFile == 2 || (bankFromFile == 1 && !LargeAddressAware())) InstallBankFromFile();
+    if (!LargeAddressAware()) {
+        Logger::Info("Memory: 2 GB of address space (Game.exe without LARGE_ADDRESS_AWARE) - the sprite bank %s (SpriteBankFromFile=%d), "
+                     "the HD mode keeps only the level in use's HD picture mapped, in one place kept for it, and a 64 MB cache of HD "
+                     "frames; when memory runs short the mod frees its caches before the game is told (docs\\MEMORY_2GB.md).",
+                     bankFromFile ? "is read from its file" : "stays mapped whole", bankFromFile);
+    }
+    if (HANDLE t = CreateThread(nullptr, 64 * 1024, WatchThread, nullptr, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr)) CloseHandle(t);
 
     const auto& cfg = SherwoodConfig::Get();
     HMODULE hGame = GetModuleHandleA(nullptr);

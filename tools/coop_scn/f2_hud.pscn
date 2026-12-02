@@ -1,0 +1,81 @@
+# f2_hud.pscn - WP-32b (docs\coop\WP-32b.md): the HUD's commands and the whole-party keys with two players on fixture F2
+# (party 1..4 = ids 271, 272, 273, 274; hero 4 has actions 1, 6 - slot 1 = action 6, a cursor mode 6 action on a hero, the
+# one F2 action a portrait takes). Run with the write barrier on at both (SHERWOODFIX_COOP_BARRIER=deep passes) and the
+# full hash every tick: zero violations, equal hashes. "co ... at S" = both players' commands in the same tick.
+# Panel faces at 1280x720 (WP-50a): expanded l+33,640, collapsed l+32,660 (271 l=97, 272 l=340, 274 l=583, 273 l=826).
+#   tools\coop_lab.ps1 -Pair -Names A,B -Fixture F2 -LoadSlot Continue -HostRec -Session h1 -PairScenario f2_hud -Ticks 1200
+# (The first lines fire late - about tick 120.)
+# PHASE 1: the host holds 1 + 2, the client 4, hero 3 is free
+30   host   co hero 1
+30   client co hero 4
+50   host   co hero 2 add
+# the button's state (as the hero's own code makes it) for heroes 1, 3, 4 at level tick 200 - at both, the same tick
+60   host   co hudstate 1 200
+60   client co hudstate 1 200
+60   host   co hudstate 3 200
+60   client co hudstate 3 200
+60   host   co hudstate 4 200
+60   client co hudstate 4 200
+160  host   co locks
+160  client co locks
+# the panel button +0x5FC: own (host 1, client 4); the other's (host on 4 unchecked - refused at execution; client on 1 -
+# refused before sending with WP-50a's hint); free (client on 3 unchecked - refused at execution)
+240  host   co hudbtn 1 at 240
+240  client co hudbtn 4 at 240
+260  host   co hudbtn 4 nocheck at 260
+260  client co hudbtn 1 at 260
+280  client co hudbtn 3 nocheck at 280
+300  host   co hud
+300  client co hud
+# an action dropped on a portrait: the client arms hero 4's slot 1 (mode 6) and drops it on the host's 271 (the drop's
+# call as the hook takes it), then arms again and clicks the portrait of the free 273 for real (press = drop, release =
+# its completion)
+340  client co act 1
+380  client co huddrop 1 6 at 380
+440  client co act 1
+470  client moveto 858 660
+480  client click
+520  host   co hud
+520  client co hud
+# whole-party keys: the host's 1(0, slot 0) - his 271 + 272 only; the client's 4(0, slot 1) - his 274 only
+560  host   co acts
+560  client co acts
+580  host   co party 1 0 at 580
+580  client co party 4 1 at 580
+620  host   co acts
+620  client co acts
+# PHASE 2: the client takes 3 (274 free), the host takes 4 alone (271, 272 free)
+660  client co hero 3 at 660
+680  host   co hero 4 at 680
+700  host   co hudstate 4 780
+700  client co hudstate 4 780
+700  host   co hudstate 2 780
+700  client co hudstate 2 780
+720  host   co locks
+720  client co locks
+# the host drops hero 4's action on the client's 273 (a held hero may be another player's target), then clicks the free
+# 272's portrait for real
+740  host   co act 1
+770  host   co huddrop 3 6 at 770
+820  host   co act 1
+850  host   moveto 372 660
+860  host   click
+# buttons again: own (host 4) and the other's (client on 4 unchecked) in the same tick; free 272 (client unchecked - at
+# execution, host checked - before sending)
+900  host   co hudbtn 4 at 900
+900  client co hudbtn 4 nocheck at 900
+920  client co hudbtn 2 nocheck at 920
+920  host   co hudbtn 2 at 920
+# whole-party keys of phase 2: host 4(0, slot 0) - his 274; client 1(0, slot 0) - his 273
+960  host   co acts
+960  client co acts
+980  host   co party 4 0 at 980
+980  client co party 1 0 at 980
+1020 host   co acts
+1020 client co acts
+1080 host   co hud
+1080 client co hud
+1090 host   co locks
+1090 client co locks
+1100 host   co marks
+1100 client co marks

@@ -406,21 +406,32 @@ Verdict OnExecute(uint8_t* E, const CmdEvent& e, uint8_t player, Exec& out, Info
         NoteLast("execution", player, info);
         return Verdict::Refuse;
     }
+    const bool hud = CmdProto::IsHudKind(e.kind);
     const Rule rule = RuleOf(e.cat, e.code, fromHost);
+    out.kind = e.kind;
     out.cat = e.cat;
     out.code = e.code;
     out.param = e.param;
-    if (e.cat == 2 && e.arg) {
-        out.argPtr = TeamById(E, e.arg);
-        if (!out.argPtr) {
-            const bool known = Known(e.arg);
-            Why(info.why, sizeof(info.why), known ? "the hero is not in the party any more" : "the id was never a hero of this level's party");
-            FillInfo(info, V_ARG, &e, -1);
-            if (known) { ++g_n.execSkipped; return Verdict::Skip; }
-            ++g_n.execRefused;
-            NoteLast("execution", player, info);
-            return Verdict::Refuse;
-        }
+    // a hero id -> the hero of THIS machine's party (a hero who left: Skip everywhere; an id never seen: Refuse)
+    auto resolve = [&](uint32_t id, uint32_t& ptr) -> Verdict {
+        ptr = TeamById(E, id);
+        if (ptr) return Verdict::Ok;
+        const bool known = Known(id);
+        Why(info.why, sizeof(info.why), known ? "the hero is not in the party any more" : "the id was never a hero of this level's party");
+        FillInfo(info, V_ARG, &e, -1);
+        if (known) { ++g_n.execSkipped; return Verdict::Skip; }
+        ++g_n.execRefused;
+        NoteLast("execution", player, info);
+        return Verdict::Refuse;
+    };
+    if (hud) {
+        // WP-32b: the acting hero, and a drop's target hero (CheckHud: both ids present)
+        Verdict vr = resolve(e.arg, out.argPtr);
+        if (vr == Verdict::Ok && CmdProto::HudDropMode(e.code)) vr = resolve(e.param, out.targetPtr);
+        if (vr != Verdict::Ok) return vr;
+    } else if (e.cat == 2 && e.arg) {
+        const Verdict vr = resolve(e.arg, out.argPtr);
+        if (vr != Verdict::Ok) return vr;
         if (rule.param == PR_ACTION_REQ || (rule.param == PR_ACTION && e.param != 0)) {
             if (!HasAction(out.argPtr, e.param)) {
                 Why(info.why, sizeof(info.why), "not one of the hero's three actions");

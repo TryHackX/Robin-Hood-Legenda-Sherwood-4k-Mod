@@ -170,7 +170,8 @@ static std::vector<Case> MakeCases(uint32_t hero) {
     ev("unknown2_77", Ev(2, 77), VP::V_UNKNOWN, "category 2 code 77: on no list");
     ev("subtype9",    Ev(1, 9), VP::V_UNKNOWN, "category 1 subtype 9");
     ev("category3",   Ev(3, 1), VP::V_CATEGORY, "category 3");
-    { CP::CmdEvent e = BaseEvent(); e.kind = CP::K_HUD_HERO_STATE; ev("kindHud", e, VP::V_KIND, "kind HUD_HERO_STATE (reserved for WP-32)"); }
+    // WP-32b: HUD_HERO_STATE is a real kind now (protocol 8) - a base event's flags are wrong for it, so CheckHud refuses
+    { CP::CmdEvent e = BaseEvent(); e.kind = CP::K_HUD_HERO_STATE; ev("kindHud", e, VP::V_FLAGS, "kind HUD_HERO_STATE with a base event's fields (CheckHud, WP-32b)"); }
     { CP::CmdEvent e = BaseEvent(); e.kind = 9; ev("kind9", e, VP::V_KIND, "kind 9"); }
     ev("slot7",       Ev(2, 1, 7), VP::V_PARAM, "category 2 code 1: action slot 7 (0..2)");
     ev("hud65535",    Ev(2, 9, 0xFFFF), VP::V_PARAM, "category 2 code 9: HUD panel 65535 (0..2; 0x005D8F20 calls through it)");

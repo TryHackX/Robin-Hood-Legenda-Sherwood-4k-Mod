@@ -140,6 +140,18 @@ namespace Coop::Cmd {
     // (between the ticks: the next one)
     void Note(const char* text);
 
+    // WP-32b: the HUD's commands (docs\coop\WP-32b.md). The hooks of 0x004A05A0 / 0x005D7530 / 0x004E17C0 / 0x004A1900 /
+    // 0x0046BB80 take the HUD's direct calls (recognised by the call site, live context) as K_HUD_HERO_STATE /
+    // K_HUD_PANEL_ACTION commands; a whole-party key (category 2 codes 1 / 3 / 4 / 10 with argument 0) runs once per hero the
+    // player holds. Test helpers (coop_test; game thread, Live context, as the hooks take them): the button +0x5FC of a
+    // hero's panel (`check` false = no lock check before sending: the execution's refusal is tested), an armed action
+    // dropped on a hero's portrait (the actor = the local player's first selected), the button's state at a level tick
+    // (party index; the command stage of that tick, before the commands - every machine that asked).
+    bool TestHudButton(uint32_t hero, bool check);
+    bool TestHudDrop(uint32_t target, uint32_t mode);
+    bool TestHudState(int partyIndex, int32_t levelTick);
+    void DescribeHud(char* out, size_t size);           // "co hud"
+
     // ---- for later modules: the dialog loop opened inside a phase (§3.3; det / cam / view put their part aside) ----
     using DialogFn = void (*)(bool entering, Ctx phase);
     bool AddDialogObserver(DialogFn fn);

@@ -70,7 +70,9 @@ W grze
     koniec misji – laptop stoi z napisem „MISJA ZAKOŃCZONA – CZEKAM NA: …”, aż PC przejdzie
     podsumowanie i wczyta następny etap (obóz albo misję), wtedy laptop wczyta go sam.
     „Nie” na PC zamyka pytanie u obu.
-  – na razie unikajcie: klawiszy „cała drużyna” i przycisku panelu bohatera; w obozie Sherwood
+  – klawisze „cała drużyna” działają tylko na Twoich bohaterów (tych, których trzymasz); przycisk
+    panelu bohatera i akcja upuszczona na portret dzieją się u obu – przycisk tylko na własnym
+    bohaterze (na cudzym: napis „TRZYMA: …”), akcję można upuścić na każdego. W obozie Sherwood
     tylko wybór drużyny i start misji.
   – napis „CO-OP: SYNC NIEUDANY – powód” (na obu ekranach): synchronizacja się nie udała, PC gra sam.
     Na PC wczytaj zapis jeszcze raz (Esc → Wczytaj) – laptop spróbuje sam. Zróbcie zdjęcie napisu.

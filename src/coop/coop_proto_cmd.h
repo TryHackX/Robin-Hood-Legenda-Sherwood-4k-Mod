@@ -34,11 +34,14 @@
 // The element under the pointer is NOT sent: clicks find their target again from the draw list, the selection
 // and the translator's state (docs\COOP_PLAN.md 3.3). Floats must be finite; the receiver also bounds them.
 //
-// Reserved kinds (the format is fixed now so that it does not change later; executed by later packages):
-//   K_HUD_HERO_STATE   a HUD button that calls the logic around the translator: 0x004A05A0(pc)     (WP-32)
-//                      arg = the hero (element id), param = the button
-//   K_HUD_PANEL_ACTION an action of cursor mode 6 / 7 / 16 dropped on a portrait (0x004E17C0 ...)     (WP-32)
-//                      code = the cursor mode, arg = the acting hero, param = the target hero's element id
+// The HUD's kinds (executed since WP-32b - docs\coop\WP-32b.md; category 0, F_ARG_ELEMENT, the acting hero in `arg`):
+//   K_HUD_HERO_STATE   the panel's button +0x5FC, which calls the logic around the translator: 0x004A05A0(pc) and the
+//                      panel's 0x005D7530 - code 0, param = kHudHeroStateButton, arg = the hero (element id)
+//   K_HUD_PANEL_ACTION an action of cursor mode 6 / 7 / 16 dropped on a portrait (0x005D9F00 -> 0x004E17C0): code = the
+//                      mode, arg = the acting hero (the player's first selected), param = the target hero's element id;
+//                      its completion on the release (0x005D7EA0): code kHudFinishSlot -> 0x004A1900(actor, slot = param),
+//                      code kHudFinishInterrupt -> 0x0046BB80(actor), param 0
+// Reserved (the format is fixed now so that it does not change later; executed by a later package):
 //   K_CAMP_ACTION      an action of the camp's interface (0x00578D80(0, 1000) "send", panels ...)      (WP-61)
 //                      code = the action's id, param / arg = its arguments
 // A receiver that does not know a kind yet refuses the command (Decode returns D_RESERVED).
@@ -53,10 +56,17 @@ inline constexpr size_t kCmdEventSize = 54;
 
 enum : uint8_t {
     K_TRANSLATOR       = 0x01,
-    K_HUD_HERO_STATE   = 0x02,   // reserved (WP-32)
-    K_HUD_PANEL_ACTION = 0x03,   // reserved (WP-32)
+    K_HUD_HERO_STATE   = 0x02,   // WP-32b
+    K_HUD_PANEL_ACTION = 0x03,   // WP-32b
     K_CAMP_ACTION      = 0x04,   // reserved (WP-61)
 };
+
+// WP-32b: the HUD kinds' values
+inline constexpr uint32_t kHudHeroStateButton = 0x5FC;   // K_HUD_HERO_STATE param: the panel's child +0x5FC
+inline constexpr uint16_t kHudFinishInterrupt = 0x80;    // K_HUD_PANEL_ACTION code: the completion 0x0046BB80(actor)
+inline constexpr uint16_t kHudFinishSlot      = 0x81;    // K_HUD_PANEL_ACTION code: the completion 0x004A1900(actor, slot)
+inline bool HudDropMode(uint32_t code) { return code == 6 || code == 7 || code == 16; }
+inline bool IsHudKind(uint8_t kind) { return kind == K_HUD_HERO_STATE || kind == K_HUD_PANEL_ACTION; }
 
 enum : uint8_t {
     F_ARG_MASK    = 0x03,
@@ -153,13 +163,19 @@ inline DecodeResult Decode(const uint8_t* in, size_t len, CmdEvent& e) {
     e.world[0] = GetF32(in + 41);   e.world[1] = GetF32(in + 45);
     e.nSel = in[49];
     e.selHash = GetU32(in + 50);
-    if (e.kind != K_TRANSLATOR) return D_RESERVED;
+    if (e.kind != K_TRANSLATOR && !IsHudKind(e.kind)) return D_RESERVED;
     if (e.cat > 2) return D_CATEGORY;
     if (e.flags & ~F_KNOWN) return D_FLAGS;
     const uint8_t argKind = e.flags & F_ARG_MASK;
-    if (e.cat != 2 && (argKind != F_ARG_NONE || e.arg != 0)) return D_FLAGS;
-    if (e.cat == 2 && argKind != F_ARG_NONE && argKind != F_ARG_ELEMENT) return D_FLAGS;
-    if (e.cat == 2 && (argKind == F_ARG_NONE) != (e.arg == 0)) return D_FLAGS;
+    if (IsHudKind(e.kind)) {
+        // WP-32b: category 0, the acting hero always an element id (the ranges: coop_valid.h CheckHud)
+        if (e.cat != 0) return D_CATEGORY;
+        if (argKind != F_ARG_ELEMENT || e.arg == 0) return D_FLAGS;
+    } else {
+        if (e.cat != 2 && (argKind != F_ARG_NONE || e.arg != 0)) return D_FLAGS;
+        if (e.cat == 2 && argKind != F_ARG_NONE && argKind != F_ARG_ELEMENT) return D_FLAGS;
+        if (e.cat == 2 && (argKind == F_ARG_NONE) != (e.arg == 0)) return D_FLAGS;
+    }
     const float* f[] = { &e.pointer[0], &e.pointer[1], &e.camera[0], &e.camera[1], &e.zoom, &e.viewport[0],
                          &e.viewport[1], &e.world[0], &e.world[1] };
     for (const float* v : f) if (!SaneFloat(*v)) return D_FLOAT;

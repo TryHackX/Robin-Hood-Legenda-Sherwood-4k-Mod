@@ -175,8 +175,31 @@ inline void Why(char* why, size_t size, const char* text) {
 
 // What the bytes of ONE command decide (after CmdProto::Decode said D_OK): the code's class, the parameter's range, the
 // argument's kind, the flags, the floats. The hero behind an id and his actions need the game's state (Valid::*).
+// the floats of a command (CmdProto::Decode checked finite and +-1e6)
+inline uint8_t CheckFloats(const CmdEvent& e, char* why, size_t whySize);
+
+// WP-32b: the HUD's kinds - category 0, the acting hero (an element id) in `arg`, the world point (the sender's view, as for
+// the translator's events), no other flag; K_HUD_HERO_STATE: code 0, param the button +0x5FC; K_HUD_PANEL_ACTION: code 6 /
+// 7 / 16 (a drop: param = the target hero's id), kHudFinishSlot (param = the slot, u16), kHudFinishInterrupt (param 0)
+inline uint8_t CheckHud(const CmdEvent& e, char* why, size_t whySize) {
+    if (e.cat != 0) { Why(why, whySize, "a HUD command of a category other than 0"); return V_CATEGORY; }
+    if (e.flags != (CmdProto::F_ARG_ELEMENT | CmdProto::F_HAS_WORLD)) { Why(why, whySize, "a HUD command's flags (a hero and the world point only)"); return V_FLAGS; }
+    if (!e.arg) { Why(why, whySize, "a HUD command without its hero"); return V_ARG; }
+    if (e.kind == CmdProto::K_HUD_HERO_STATE) {
+        if (e.code != 0 || e.param != CmdProto::kHudHeroStateButton) { Why(why, whySize, "HUD_HERO_STATE: code 0 and the button +0x5FC only"); return V_PARAM; }
+    } else if (CmdProto::HudDropMode(e.code)) {
+        if (!e.param) { Why(why, whySize, "HUD_PANEL_ACTION: a drop without its target hero"); return V_ARG; }
+    } else if (e.code == CmdProto::kHudFinishSlot) {
+        if (e.param > 0xFFFF) { Why(why, whySize, "HUD_PANEL_ACTION: the slot is out of its range"); return V_PARAM; }
+    } else if (e.code == CmdProto::kHudFinishInterrupt) {
+        if (e.param != 0) { Why(why, whySize, "HUD_PANEL_ACTION: the completion without a slot takes parameter 0"); return V_PARAM; }
+    } else { Why(why, whySize, "HUD_PANEL_ACTION: a code other than 6 / 7 / 16 / 0x80 / 0x81"); return V_PARAM; }
+    return CheckFloats(e, why, whySize);
+}
+
 inline uint8_t CheckEvent(const CmdEvent& e, bool fromHost, char* why, size_t whySize) {
-    if (e.kind != CmdProto::K_TRANSLATOR) { Why(why, whySize, "a reserved kind (HUD / camp commands come with WP-32 / WP-61)"); return V_KIND; }
+    if (CmdProto::IsHudKind(e.kind)) return CheckHud(e, why, whySize);
+    if (e.kind != CmdProto::K_TRANSLATOR) { Why(why, whySize, "a reserved kind (camp commands come with WP-61)"); return V_KIND; }
     if (e.cat > 2) { Why(why, whySize, "category above 2"); return V_CATEGORY; }
     const Rule r = RuleOf(e.cat, e.code, fromHost);
     if (r.refuse != V_OK) {
@@ -227,7 +250,10 @@ inline uint8_t CheckEvent(const CmdEvent& e, bool fromHost, char* why, size_t wh
             if (argKind != CmdProto::F_ARG_ELEMENT || e.arg == 0) { Why(why, whySize, "a hero of the party is required"); return V_ARG; }
             break;
     }
-    // floats (CmdProto::Decode checked finite and +-1e6)
+    return CheckFloats(e, why, whySize);
+}
+
+inline uint8_t CheckFloats(const CmdEvent& e, char* why, size_t whySize) {
     if (!InRange(e.pointer[0], kPointerMin, kPointerMax) || !InRange(e.pointer[1], kPointerMin, kPointerMax)) {
         Why(why, whySize, "the pointer is outside any game frame"); return V_FLOAT;
     }
@@ -250,8 +276,8 @@ inline uint8_t CheckEventBytes(const uint8_t* p, size_t n, bool fromHost, CmdEve
         case CmdProto::D_OK:       break;
         case CmdProto::D_SIZE:     Why(why, whySize, "an event of another size"); return V_SIZE;
         case CmdProto::D_KIND:     Why(why, whySize, "a kind that does not exist"); return V_KIND;
-        case CmdProto::D_RESERVED: Why(why, whySize, "a reserved kind (HUD / camp commands come with WP-32 / WP-61)"); return V_KIND;
-        case CmdProto::D_CATEGORY: Why(why, whySize, "category above 2"); return V_CATEGORY;
+        case CmdProto::D_RESERVED: Why(why, whySize, "a reserved kind (camp commands come with WP-61)"); return V_KIND;
+        case CmdProto::D_CATEGORY: Why(why, whySize, "category above 2 (a HUD command: other than 0)"); return V_CATEGORY;
         case CmdProto::D_FLAGS:    Why(why, whySize, "flags / the argument's kind"); return V_FLAGS;
         case CmdProto::D_FLOAT:    Why(why, whySize, "a float that is not finite or out of +-1e6 / the zoom out of 0.01..100"); return V_FLOAT;
     }
@@ -336,7 +362,9 @@ enum : uint8_t { ST_NONE = 0, ST_READING = 1, ST_CHOOSING = 2, ST_GOING_ON = 3, 
 // SYNC from it, sync id 0), both bytes checked (an unknown value = V_CTL); category 1 subtype 3 flags may hold the
 // MIDDLE button (0x04 click, 0x20 double click, 0x100 pressed - Pointer::Update 0x00628210), subset of 0x1FF.
 // HELLO / WELCOME / SYNC_GO as in 5
-inline constexpr uint16_t kSessionProto = 7;    // WP-41: STATUS, CONFIRM_CLOSE
+// WP-32b: protocol 8 - the INPUT frames carry the HUD's kinds K_HUD_HERO_STATE / K_HUD_PANEL_ACTION (coop_proto_cmd.h,
+// CheckHud) - a build of protocol 7 would refuse them as reserved kinds (a protocol error of the sender)
+inline constexpr uint16_t kSessionProto = 8;    // WP-41: STATUS, CONFIRM_CLOSE; WP-32b: the HUD's commands
 // the file of a SYNC: FILE_* kind 1, host -> client, a save of the game ("GSHR", version 0x30), at most 8 MB; tag0 = the
 // SYNC's id, tag1 = the level id of the header (+8)
 inline constexpr uint8_t  kFileSave = 0x01;
@@ -527,8 +555,10 @@ namespace Coop::Valid {
     // error of its sender (an id that was never a hero of this level, an action the hero does not have).
     enum class Verdict : uint8_t { Ok, Skip, Refuse };
     struct Exec {
+        uint8_t  kind;              // CmdProto::K_* (WP-32b: the HUD's kinds too)
         uint32_t cat, code, param;
         uint32_t argPtr;            // the hero (pointer of THIS machine) or 0
+        uint32_t targetPtr;         // WP-32b: K_HUD_PANEL_ACTION's drop - the target hero (pointer of THIS machine)
         float    pos[2];            // category 1: the event's position
         float    camera[2], zoom, viewport[2], world[2];
         bool     hasWorld;

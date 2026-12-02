@@ -64,7 +64,7 @@ uint32_t g_playSkipped = 0;
 // WP-32: `at` >= 0 - the request waits for the loop pass after session tick at-1 (its command lands in the same frame on
 // every instance that asked for the same tick: two players' commands in one tick, the lock's tie)
 struct Request { int kind; float x, y; uint32_t a; bool right; float x1, y1; int32_t at = -1; };
-enum : int { R_WCLICK = 1, R_HERO = 2, R_HCLICK = 3, R_ACT = 4, R_DRAG = 5 };
+enum : int { R_WCLICK = 1, R_HERO = 2, R_HCLICK = 3, R_ACT = 4, R_DRAG = 5, R_HUDBTN = 6, R_HUDDROP = 7, R_PARTY = 8 };   // 6..8: WP-32b
 Request  g_req[16];
 int      g_reqCount = 0;
 // WP-31a: a drag (a frame of the selection, or a sword stroke while a hero fights) - one step per level tick, so every
@@ -468,6 +468,12 @@ void OnPass(void*) {
                 }
             } else if (r.kind == R_ACT) {
                 ok = Cmd::InjectLive(2, 21, r.a, 0, nullptr, nullptr);     // the action key of slot r.a (needs one hero selected)
+            } else if (r.kind == R_HUDBTN) {
+                ok = Cmd::TestHudButton(r.a, !r.right);                    // WP-32b: the panel button +0x5FC (right = no check)
+            } else if (r.kind == R_HUDDROP) {
+                ok = Cmd::TestHudDrop(r.a, static_cast<uint32_t>(r.x));    // WP-32b: the armed action dropped on hero r.a's portrait
+            } else if (r.kind == R_PARTY) {
+                ok = Cmd::InjectLive(2, r.a, static_cast<uint32_t>(r.x), 0, nullptr, nullptr);   // WP-32b: a whole-party key
             } else if (r.kind == R_DRAG) {
                 if (!g_drag.on) {
                     g_drag.on = true; g_drag.step = 0; g_drag.lastTick = Cmd::LevelTick() - 1;
@@ -717,6 +723,42 @@ bool Verbs(const char* verb, const char* args, char* out, size_t size) {
         r.kind = R_DRAG; r.x = xy[0] + dx0; r.y = xy[1] + dy0; r.x1 = xy[0] + dx1; r.y1 = xy[1] + dy1;
         if (!AddRequest(r)) { std::snprintf(out, size, "err too many requests waiting"); return true; }
         std::snprintf(out, size, "ok a drag %.1f,%.1f -> %.1f,%.1f (hero %d) over the next 5 level ticks", r.x, r.y, r.x1, r.y1, n);
+        return true;
+    }
+    // WP-32b: the HUD's commands - "co hudbtn N [nocheck] [at S]", "co huddrop N MODE [at S]", "co party CODE SLOT [at S]",
+    // "co hudstate N T" (hero N's button state at level tick T), "co hud" (the counters)
+    if (!std::strcmp(verb, "hud")) {
+        Cmd::DescribeHud(out, size);
+        return true;
+    }
+    if (!std::strcmp(verb, "hudstate")) {
+        int n = 0, t = -1;
+        if (std::sscanf(args, "%d %d", &n, &t) != 2 || n < 1 || n > 16 || t < 0) { std::snprintf(out, size, "err usage: co hudstate N LEVELTICK"); return true; }
+        if (!Cmd::TestHudState(n - 1, t)) { std::snprintf(out, size, "err too many states waiting"); return true; }
+        std::snprintf(out, size, "ok hero %d into the button's state at level tick %d (its command stage)", n, t);
+        return true;
+    }
+    if (!std::strcmp(verb, "hudbtn") || !std::strcmp(verb, "huddrop") || !std::strcmp(verb, "party")) {
+        const bool btn = verb[3] == 'b', drop = verb[3] == 'd';
+        int n = 0, m = 0;
+        const int got = std::sscanf(args, "%d %d", &n, &m);
+        Request r{};
+        r.at = AtTick(args);
+        if (btn || drop) {
+            if (got < (drop ? 2 : 1) || n < 1 || n > 16) { std::snprintf(out, size, "err usage: co hudbtn N [nocheck] [at S] | co huddrop N MODE [at S]"); return true; }
+            r.a = ReadHero(n - 1);
+            if (!r.a) { std::snprintf(out, size, "err no hero %d in the party", n); return true; }
+            r.kind = btn ? R_HUDBTN : R_HUDDROP;
+            r.right = btn && std::strstr(args, "nocheck") != nullptr;
+            r.x = static_cast<float>(m);
+        } else {
+            if (got != 2 || (n != 1 && n != 3 && n != 4 && n != 10) || m < 0 || m > 2) { std::snprintf(out, size, "err usage: co party CODE(1|3|4|10) SLOT(0..2) [at S]"); return true; }
+            r.kind = R_PARTY;
+            r.a = static_cast<uint32_t>(n);
+            r.x = static_cast<float>(m);
+        }
+        if (!AddRequest(r)) { std::snprintf(out, size, "err too many requests waiting"); return true; }
+        std::snprintf(out, size, "ok %s %d %d%s at the end of %s %d", verb, n, m, r.right ? " nocheck" : "", r.at >= 0 ? "the loop pass of session tick" : "this loop pass", r.at);
         return true;
     }
     if (!std::strcmp(verb, "hero")) {

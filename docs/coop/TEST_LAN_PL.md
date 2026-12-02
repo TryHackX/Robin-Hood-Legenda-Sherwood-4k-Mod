@@ -97,8 +97,11 @@ Zapisuj, co działało, a co nie, z godziną. Logi i tak zbiorą się same.
   musi najpierw zamknąć tekst misji, dopiero potem laptop dostaje synchronizację.
 - **Zapis / wczytanie / „Powtórz misję” z menu Esc** ma tylko PC. Laptop dostaje napis i gra dalej. „Wyjdź” na laptopie
   kończy jego udział w sesji (PC gra dalej sam; laptop dołączy znowu dopiero po ponownym uruchomieniu skryptu).
-- **Klawisze „cała drużyna”** (zaznacz wszystkich, rozkaz dla całej drużyny) ruszają także bohaterów drugiego gracza.
-- **Przycisk panelu bohatera** (rozwijany panel przy portrecie) zmienia stan tylko u klikającego, co daje rozjazd.
+- **Klawisze „cała drużyna”** (rozkaz dla całej drużyny) działają od WP-32b tylko na bohaterów, których trzyma naciskający
+  (nigdy na bohaterów drugiego gracza ani wolnych); „zaznacz wszystkich” bierze tylko wolnych (WP-32).
+- **Przycisk panelu bohatera** (rozwijany panel przy portrecie) i **akcja upuszczona na portret** idą od WP-32b jako
+  polecenia u obu. Przycisk działa tylko na własnym bohaterze (na cudzym napis „TRZYMA: …”, na wolnym nic — najpierw go
+  zaznacz); akcję można upuścić na portret każdego bohatera.
 - **Obóz Sherwood**: synchronizacja przez obóz i start misji z mapy kampanii (V) działają (laptop dostaje misję sam),
   ale samej gry w obozie co-op jeszcze nie obsługuje. Misję zaczyna PC.
 - **Okno „cele wykonane / opuścić poziom?”** obsługuje tylko PC (WP-41: na laptopie pytanie się nie otwiera, „Tak” PC

@@ -11,6 +11,7 @@
 #include "coop_view.h"
 #include "coop_modal.h"
 #include "coop_flow.h"
+#include "coop_marks.h"
 #include "../logger.h"
 
 #include <windows.h>
@@ -62,6 +63,28 @@ constexpr uintptr_t kAddrFrameAim       = 0x004C9DA0;   // thiscall(E), ret: the
                                                         // (0x004D0A82, its only caller): an action mode's aim (modes 1..19)
 const uint8_t kPrologFrameAim[]   = { 0x6A, 0xFF, 0x68, 0x40, 0xC8, 0x65, 0x00, 0x64, 0xA1, 0x00, 0x00, 0x00, 0x00 };
 
+// WP-32b: the HUD's direct calls of the simulation (docs\coop\WP-30b.md §4, docs\COOP_PLAN.md §2.16) - hooked, recognised by
+// their CALL SITE (the return address) in the live context and taken as commands; every other caller (the logic: 0x004E3260
+// at a mission's end, the panel's load 0x005D9493, the barrier's control test) passes through. Bytes read from the file with
+// tools\fninfo.py, 2026-12-02
+constexpr uintptr_t kAddrHeroState  = 0x004A05A0;   // thiscall(pc), ret: the panel's button +0x5FC (0x005D8353)
+constexpr uintptr_t kAddrPanelReset = 0x005D7530;   // thiscall(panel), ret -> al 1: right after it (0x005D835A)
+constexpr uintptr_t kAddrPanelState = 0x005D73D0;   // thiscall(panel), ret: the panel into the button's state (test only)
+constexpr uintptr_t kAddrDrop       = 0x004E17C0;   // thiscall(E, target, mode), ret 8: 0x005D9F00's call (0x005DA16B)
+constexpr uintptr_t kAddrFinishSlot = 0x004A1900;   // thiscall(pc, slot), ret 4: the drop's completion (0x005D7FC5)
+constexpr uintptr_t kAddrFinishStop = 0x0046BB80;   // thiscall(pc), ret: ... without an item slot (0x005D7FD2)
+constexpr uintptr_t kAddrVecCtor    = 0x005FC030;   // the temporary point 0x005D9F00 gives the target's check, thiscall(this)
+constexpr uintptr_t kAddrVecDtor    = 0x005FC080;   //   its destructor, thiscall(this)
+constexpr uintptr_t kRetHeroState = 0x005D8358, kRetPanelReset = 0x005D835F, kRetDrop = 0x005DA170, kRetFinishSlot = 0x005D7FCA,
+                    kRetFinishStop = 0x005D7FD7;
+const uint8_t kPrologHeroState[]  = { 0x56, 0x8B, 0xF1, 0x6A, 0x01, 0x6A, 0x00, 0x8B, 0x86, 0x00, 0x06, 0x00, 0x00 };
+const uint8_t kPrologPanelReset[] = { 0x56, 0x8B, 0xF1, 0x6A, 0x01, 0x8B, 0x86, 0xA0, 0x00, 0x00, 0x00 };
+const uint8_t kPrologPanelState[] = { 0x6A, 0xFF, 0x68, 0x00, 0x1B, 0x67, 0x00 };
+const uint8_t kPrologDrop[]       = { 0x64, 0xA1, 0x00, 0x00, 0x00, 0x00, 0x6A, 0xFF, 0x68, 0xF0, 0xEA, 0x65, 0x00 };
+const uint8_t kPrologFinishSlot[] = { 0x53, 0x55, 0x8B, 0x6C, 0x24, 0x0C, 0x8B, 0xD9, 0x81, 0xE5, 0xFF, 0xFF, 0x00, 0x00 };
+const uint8_t kPrologFinishStop[] = { 0x56, 0x8B, 0xF1, 0x8B, 0x46, 0x50, 0x8B, 0x88, 0x8C, 0x00, 0x00, 0x00 };
+constexpr int PC_Panel = 0x4EC, PC_StateObj = 0x600, E_TwoClick = 0x4D85;
+
 const uint8_t kPrologTranslator[] = { 0x6A, 0xFF, 0x68, 0xD8, 0x7F, 0x66, 0x00, 0x64, 0xA1, 0x00, 0x00, 0x00, 0x00 };
 const uint8_t kPrologEngineL[]    = { 0x64, 0xA1, 0x00, 0x00, 0x00, 0x00, 0x6A, 0xFF, 0x68, 0x63, 0xE4, 0x65, 0x00 };
 const uint8_t kPrologGameL[]      = { 0x64, 0xA1, 0x00, 0x00, 0x00, 0x00, 0x6A, 0xFF, 0x68, 0x78, 0x27, 0x66, 0x00 };
@@ -96,6 +119,11 @@ using PFN_FightEnd   = void(__fastcall*)(void* e, void* edx, uint32_t a, uint32_
 using PFN_SetCamera  = void(__fastcall*)(void* e, void* edx, const float* xy);
 using PFN_Hover      = void(__fastcall*)(void* e, void* edx, const float* world);
 using PFN_FrameAim   = void(__fastcall*)(void* e, void* edx);
+using PFN_HudThis    = uint32_t(__fastcall*)(uint8_t* self, void* edx);                              // 0x004A05A0, 0x005D7530, 0x0046BB80
+using PFN_HudDrop    = uint32_t(__fastcall*)(uint8_t* E, void* edx, uint32_t target, uint32_t mode);  // 0x004E17C0
+using PFN_HudSlot    = uint32_t(__fastcall*)(uint8_t* pc, void* edx, uint32_t slot);                  // 0x004A1900
+using PFN_VecFn      = void*(__fastcall*)(void* self, void* edx);
+using PFN_CanTarget  = uint32_t(__fastcall*)(void* target, void* edx, void* vec, uint32_t actor, uint32_t action);   // vtbl +0x18
 
 template <class F> F GameFn(uintptr_t addr) { return reinterpret_cast<F>(addr); }
 
@@ -108,6 +136,11 @@ PFN_ToWorld    o_ToWorld = nullptr;
 PFN_Swing      o_Swing = nullptr;
 PFN_Hover      o_Hover = nullptr;          // WP-31b: the hover, hooked - its live (drawing) call skipped in an action's cursor mode
 PFN_FrameAim   o_FrameAim = nullptr;       // WP-31b: 0x004C9DA0, hooked the same way
+PFN_HudThis    o_HeroState = nullptr;      // WP-32b: the HUD's direct calls (see kAddrHeroState)
+PFN_HudThis    o_PanelReset = nullptr;
+PFN_HudDrop    o_HudDrop = nullptr;
+PFN_HudSlot    o_FinishSlot = nullptr;
+PFN_HudThis    o_FinishStop = nullptr;
 
 template <class T> T& At(uint8_t* p, int off) { return *reinterpret_cast<T*>(p + off); }
 uint32_t U32(const uint8_t* p, int off) { uint32_t v; std::memcpy(&v, p + off, 4); return v; }
@@ -388,6 +421,196 @@ void AlignLive(const uint8_t* from) {
     for (uint8_t o : kWords) std::memcpy(g_live + o, from + o, 2);
 }
 
+// ---- WP-32b: the HUD's commands ---------------------------------------------------------------------------------
+// The panel's button +0x5FC (0x004A05A0 + 0x005D7530), an armed action of cursor mode 6 / 7 / 16 dropped on a portrait
+// (0x005D9F00 -> 0x004E17C0) and its completion on the release (0x005D7EA0 -> 0x004A1900 / 0x0046BB80) called the simulation
+// straight from the live HUD - on the clicking machine only (R5, docs\coop\WP-12.md, WP-32 §9 items 3-4). Now each call is
+// taken as a command of the local player (K_HUD_HERO_STATE / K_HUD_PANEL_ACTION) and the same call runs in the tick, in his
+// view, on every machine. The lock: the acting hero must be held by the issuing player (refused before sending with WP-50a's
+// hint, and again at execution); a drop's TARGET may be any hero of the party (docs\COOP_PLAN.md §5.3: a held hero may be
+// the target of another player's action).
+struct HudCounters {
+    uint32_t taken[3], refusedLive, notTaken, executed, refused, skipped, partyKeys, partyEmpty, partyHeroes, panelSkips, testStates, notes;
+};
+HudCounters g_hud{};
+bool        g_hudHooks = false;
+bool        g_skipPanelReset = false;      // the button's 0x005D7530 right after its 0x004A05A0 was taken: skipped too
+volatile int32_t g_hudStateAt[4] = { -1, -1, -1, -1 };   // test (co hudstate N T): party index -> level tick
+volatile int32_t g_hudStateIdx[4] = { -1, -1, -1, -1 };
+
+const char* HudName(uint8_t kind, uint32_t code) {
+    if (kind == K_HUD_HERO_STATE) return "button+0x5FC";
+    if (HudDropMode(code)) return code == 6 ? "drop(6)" : (code == 7 ? "drop(7)" : "drop(16)");
+    return code == kHudFinishSlot ? "finish(slot)" : "finish(stop)";
+}
+bool WholePartyCode(uint32_t code) { return code == 1 || code == 3 || code == 4 || code == 10; }
+// the heroes player p holds, in the party's order (E+0x493C)
+int HeldInParty(uint8_t* E, int player, uint32_t* out, int max) {
+    const int n = TeamCount(E);
+    const auto* b = At<uint32_t*>(E, E_TeamBegin);
+    int k = 0;
+    for (int i = 0; i < n && k < max; ++i) if (b[i] && HolderOf(E, b[i]) == player) out[k++] = b[i];
+    return k;
+}
+
+// a HUD call taken as a command of the local player (Live context: the hooks below, the test helpers)
+bool CaptureHud(uint8_t kind, uint16_t code, uint32_t param, uint32_t actor, uint32_t target, bool check) {
+    uint8_t* E = Engine();
+    if (!E || !g_live || !actor || TeamIndexOf(E, actor) < 0 || (target && TeamIndexOf(E, target) < 0)) {
+        NoteLimited(g_hud.notTaken, 20, "WP-32b: a HUD call %s about %08X / %08X - not a hero of the party, not taken.", HudName(kind, code), actor, target);
+        return false;
+    }
+    const int me = LocalPlayer();
+    const int holder = HolderOf(E, actor);
+    if (check && holder != me) {
+        // the lock (WP-32, §5.3) before sending - the execution decides the same way on every machine
+        ++g_hud.refusedLive;
+        if (holder >= 0) Marks::NoteRefused(actor, holder);
+        NoteLimited(g_hud.notes, 40, "WP-32b: HUD %s of hero id %u refused here: %s.", HudName(kind, code), U32(reinterpret_cast<const uint8_t*>(actor), 0x0C),
+                    holder < 0 ? "nobody holds him (select him first)" : "another player holds him");
+        return false;
+    }
+    CmdEvent c{};
+    c.kind = kind;
+    c.cat = 0;
+    c.code = code;
+    c.flags = F_ARG_ELEMENT | F_HAS_WORLD;
+    c.arg = U32(reinterpret_cast<const uint8_t*>(actor), 0x0C);
+    c.param = target ? U32(reinterpret_cast<const uint8_t*>(target), 0x0C) : param;
+    std::memcpy(c.pointer, g_live + TR_Pointer, 8);
+    std::memcpy(c.camera, E + E_Camera, 8);
+    std::memcpy(&c.zoom, E + E_Zoom, 4);
+    std::memcpy(c.viewport, E + E_Viewport, 8);
+    GameFn<PFN_ToWorld>(kAddrScreenToWorld)(E, nullptr, c.world);
+    uint32_t ids[16];
+    const int nSel = ReadSelection(E, ids, 16);
+    c.nSel = static_cast<uint8_t>(U32(E, E_SelCount) > 255 ? 255 : U32(E, E_SelCount));
+    c.selHash = SelectionHash(ids, nSel);
+    for (const float* v : { &c.pointer[0], &c.pointer[1], &c.camera[0], &c.camera[1], &c.zoom, &c.viewport[0], &c.viewport[1], &c.world[0], &c.world[1] }) {
+        if (!SaneFloat(*v)) { NoteLimited(g_hud.notTaken, 20, "WP-32b: HUD %s - a value that is not finite, not taken.", HudName(kind, code)); return false; }
+    }
+    if (g_dropLive) { ++g_n.replayDrop; return false; }
+    AddOpen(c, 0);
+    ++g_hud.taken[kind == K_HUD_HERO_STATE ? 0 : (HudDropMode(code) ? 1 : 2)];
+    NoteLimited(g_hud.notes, 40, "WP-32b: HUD %s of hero id %u (param %u) taken as a command of player %d (about level tick %u).", HudName(kind, code),
+                c.arg, c.param, me, g_levelTick + static_cast<uint32_t>(Delay()));
+    return true;
+}
+
+bool HudLive() { return g_ok && g_hudHooks && OnMainThread() && Context() == Ctx::Live; }
+uint32_t FirstSelected(uint8_t* E) {   // the first hero of the selection in the engine's list now (the view in force)
+    uint32_t id[1], ptr[1] = {};
+    return ReadSelection(E, id, 1, ptr) == 1 ? ptr[0] : 0;
+}
+
+uint32_t __fastcall Hook_HeroState(uint8_t* pc, void* edx) {
+    if (reinterpret_cast<uintptr_t>(_ReturnAddress()) == kRetHeroState && HudLive()) {
+        CaptureHud(K_HUD_HERO_STATE, 0, kHudHeroStateButton, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(pc)), 0, true);
+        g_skipPanelReset = true;       // the panel stays as it is: the command's execution runs 0x005D7530 on every machine
+        return 0;
+    }
+    return o_HeroState(pc, edx);
+}
+uint32_t __fastcall Hook_PanelReset(uint8_t* panel, void* edx) {
+    if (g_skipPanelReset && reinterpret_cast<uintptr_t>(_ReturnAddress()) == kRetPanelReset) {
+        g_skipPanelReset = false;
+        ++g_hud.panelSkips;
+        return 1;
+    }
+    return o_PanelReset(panel, edx);
+}
+uint32_t __fastcall Hook_HudDrop(uint8_t* E, void* edx, uint32_t target, uint32_t mode) {
+    if (reinterpret_cast<uintptr_t>(_ReturnAddress()) == kRetDrop && HudLive()) {
+        // the actor: the first hero of the live view's list (the local player's selection) - what 0x004E0FB0 / 0x004DF550 read
+        CaptureHud(K_HUD_PANEL_ACTION, static_cast<uint16_t>(mode), 0, FirstSelected(E), target, true);
+        return 0;
+    }
+    return o_HudDrop(E, edx, target, mode);
+}
+uint32_t __fastcall Hook_FinishSlot(uint8_t* pc, void* edx, uint32_t slot) {
+    if (reinterpret_cast<uintptr_t>(_ReturnAddress()) == kRetFinishSlot && HudLive()) {
+        CaptureHud(K_HUD_PANEL_ACTION, kHudFinishSlot, slot & 0xFFFFu, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(pc)), 0, true);
+        return 0;
+    }
+    return o_FinishSlot(pc, edx, slot);
+}
+uint32_t __fastcall Hook_FinishStop(uint8_t* pc, void* edx) {
+    if (reinterpret_cast<uintptr_t>(_ReturnAddress()) == kRetFinishStop && HudLive()) {
+        CaptureHud(K_HUD_PANEL_ACTION, kHudFinishInterrupt, 0, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(pc)), 0, true);
+        return 0;
+    }
+    return o_FinishStop(pc, edx);
+}
+
+// 0x005D9F00's check before its call of 0x004E17C0: target->vtbl[0x18](point, actor, 0xD or 0xB) - "does the target take it"
+bool CanTarget(uint32_t target, uint32_t actor, uint32_t action) {
+    alignas(8) uint8_t tmp[32] = {};
+    void* vec = GameFn<PFN_VecFn>(kAddrVecCtor)(tmp, nullptr);
+    void** vtbl = *reinterpret_cast<void***>(static_cast<uintptr_t>(target));
+    const uint32_t r = reinterpret_cast<PFN_CanTarget>(vtbl[0x18 / 4])(reinterpret_cast<void*>(static_cast<uintptr_t>(target)), nullptr, vec, actor, action);
+    GameFn<PFN_VecFn>(kAddrVecDtor)(tmp, nullptr);
+    return (r & 0xFF) != 0;
+}
+
+// the HUD command's call, in the player's view and context (x.skip when a check refuses - the same on every machine)
+void ExecuteHud(const Item& it, uint8_t* E, const Valid::Exec& v, ExecInfo& x) {
+    uint8_t* obj = g_player[it.player];
+    const uint32_t actor = v.argPtr;
+    uint8_t* pc = reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(actor));
+    const int holder = HolderOf(E, actor);
+    if (holder != it.player) {
+        x.skip = holder < 0 ? "WP-32b: a HUD command about a hero nobody holds (a lock)" : "WP-32b: a HUD command about a hero another player holds (a lock)";
+        ++g_hud.refused;
+        if (it.player == LocalPlayer() && holder >= 0) Marks::NoteRefused(actor, holder);
+        ObsNote(it.frame, "Q hud refused %s hero=%u for=%u holder=%d", HudName(v.kind, v.code), it.ev.arg, it.player, holder);
+        return;
+    }
+    View::Scope view(E, it.player);
+    ContextScope context(Ctx::Command, it.player);
+    PairScope pair(obj);
+    g_exec = &x;
+    if (v.kind == K_HUD_HERO_STATE) {
+        uint8_t* st = At<uint8_t*>(pc, PC_StateObj);
+        if (!st || !st[0x16]) x.skip = "WP-32b: the hero is not in the button's state any more ([[pc+0x600]+0x16] = 0)";
+        else {
+            o_HeroState(pc, nullptr);
+            if (uint8_t* panel = At<uint8_t*>(pc, PC_Panel)) o_PanelReset(panel, nullptr);
+        }
+    } else if (HudDropMode(v.code)) {
+        uint16_t mode;
+        std::memcpy(&mode, obj + TR_Mode, 2);
+        if (mode != v.code) x.skip = "WP-32b: the action is not armed in the player's translator any more";
+        else if ((v.code == 6 || v.code == 7) && !E[E_TwoClick]) x.skip = "WP-32b: a two-click action waits for its second click (E+0x4D85 = 0)";
+        else if (FirstSelected(E) != actor) x.skip = "WP-32b: the acting hero is not the first of the player's selection any more";
+        else if (!CanTarget(v.targetPtr, actor, v.code == 16 ? 0xBu : 0xDu)) x.skip = "WP-32b: the target does not take that action now";
+        else o_HudDrop(E, nullptr, v.targetPtr, v.code);
+    } else if (v.code == kHudFinishSlot) o_FinishSlot(pc, nullptr, v.param & 0xFFFFu);
+    else o_FinishStop(pc, nullptr);
+    g_exec = nullptr;
+    if (x.skip) { ObsNote(it.frame, "H skip %s player=%u hero=%u: %s", HudName(v.kind, v.code), it.player, it.ev.arg, x.skip); return; }
+    ++g_hud.executed;
+    ObsNote(it.frame, "H run %s player=%u seq=%u hero=%u param=%u", HudName(v.kind, v.code), it.player, it.seq, it.ev.arg, it.ev.param);
+}
+
+// test (co hudstate N T): at the command stage of level tick T the hero at party index N enters the button's state - the flag
+// [[pc+0x600]+0x16] = 1 and the panel's 0x005D73D0 (as the hero's own code does, 0x00493D6F) - on every machine that asked
+void HudTestStates(uint8_t* E, uint32_t T) {
+    for (int k = 0; k < 4; ++k) {
+        if (g_hudStateAt[k] < 0 || static_cast<uint32_t>(g_hudStateAt[k]) != T) continue;
+        const int idx = g_hudStateIdx[k];
+        g_hudStateAt[k] = -1;
+        if (idx < 0 || idx >= TeamCount(E)) continue;
+        uint8_t* pc = reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(At<uint32_t*>(E, E_TeamBegin)[idx]));
+        uint8_t* st = pc ? At<uint8_t*>(pc, PC_StateObj) : nullptr;
+        uint8_t* panel = pc ? At<uint8_t*>(pc, PC_Panel) : nullptr;
+        if (!st || !panel || std::memcmp(reinterpret_cast<const void*>(kAddrPanelState), kPrologPanelState, sizeof(kPrologPanelState)) != 0) continue;
+        st[0x16] = 1;
+        GameFn<PFN_HudThis>(kAddrPanelState)(panel, nullptr);
+        ++g_hud.testStates;
+        ObsNote(T, "H test state hero=%u (the button's state, at this tick)", U32(pc, 0x0C));
+    }
+}
+
 // ---- execution --------------------------------------------------------------------------------------------------
 // WP-31b, the target under the pointer of an ARMED ACTION's click (§9 item 18, §4.4): the action functions of cursor modes
 // 4, 5, 11, 17 and 19 (0x004DF950, 0x004DFB50, 0x004DF7B0, 0x004DFE70, 0x004DFCF0 - from the release 0x004DE290, 5 and 11
@@ -543,8 +766,34 @@ void Execute(const Item& it, uint8_t* E) {
         if (vd == Valid::Verdict::Refuse) Session::RefuseSender(it.player, vi.reason, vi.why);
     }
     else if (!obj) x.skip = "no translator for that player";
+    else if (IsHudKind(it.ev.kind)) {
+        // WP-32b: a HUD command - the HUD's own call in the player's view (ExecuteHud: the lock, then the game's checks)
+        if (!g_hudHooks) x.skip = "WP-32b: the HUD's calls are not hooked in this process (a HUD command cannot run)";
+        else ExecuteHud(it, E, v, x);
+        if (!x.skip) {
+            x.done = true;
+            x.nSel = ReadSelection(E, x.sel, 8);
+            std::memcpy(&x.mode, obj + TR_Mode, 2);
+            x.sw17 = obj[TR_Switch17];
+            ++g_n.executed;
+            if (g_obs && g_obs->executed) g_obs->executed(x);
+            return;
+        }
+        ++g_hud.skipped;
+    }
     else if (Lock::DropCommand(E, it.player, v.cat, v.code, v.argPtr, &x.skip)) { /* WP-32 (§5.3): a hero he does not hold */ }
     else if (!BuildEvent(ev, v.cat, v.code, v.param, v.argPtr, v.pos)) x.skip = "category";
+    // WP-32b: a whole-party key (category 2 codes 1 / 3 / 4 / 10 with argument 0: the keys +0x17A / +0x17C, the logic's loops
+    // over the whole party - the engine's E+0x48DC, RHGame's 0x00513210 / 0x00513390 and its 8(0, slot)) acts on the heroes the
+    // player holds: the same event once per hero of his, in the party's order (the HUD's per-hero form) - never on another
+    // player's heroes, nor on free ones (docs\COOP_PLAN.md §5.3: a command acts on the heroes in his selection)
+    uint32_t party[16];
+    int nParty = -1;
+    if (!x.skip && v.cat == 2 && !v.argPtr && WholePartyCode(v.code)) {
+        ++g_hud.partyKeys;
+        nParty = HeldInParty(E, it.player, party, 16);
+        if (nParty == 0) { x.skip = "WP-32b: a whole-party key, but the player holds no hero"; ++g_hud.partyEmpty; }
+    }
     if (x.skip) {
         ++g_n.skipped;
         NoteLimited(g_n.anomalies, 20, "command %u of player %u (category %u code %u) not executed at tick %u: %s.", it.seq,
@@ -571,8 +820,22 @@ void Execute(const Item& it, uint8_t* E) {
     {
         ContextScope context(Ctx::Command, it.player);
         PairScope pair(obj);
-        ClickPreview(E, obj, v, it.ev.flags, x);     // WP-31b: an armed action's click - its preview "as one frame"
-        o_Translator(obj, nullptr, ev);
+        if (nParty > 0) {
+            char ids[96];
+            size_t pos = 0;
+            ids[0] = 0;
+            for (int k = 0; k < nParty; ++k) {
+                alignas(8) uint8_t one[0x20];
+                BuildEvent(one, 2, v.code, v.param, party[k], nullptr);
+                o_Translator(obj, nullptr, one);
+                if (pos < sizeof(ids)) pos += static_cast<size_t>(std::snprintf(ids + pos, sizeof(ids) - pos, "%s%u", k ? "," : "", U32(reinterpret_cast<const uint8_t*>(party[k]), 0x0C)));
+            }
+            g_hud.partyHeroes += static_cast<uint32_t>(nParty);
+            ObsNote(it.frame, "P party player=%u seq=%u code=%u param=%u heroes=%s", it.player, it.seq, v.code, v.param, ids);
+        } else {
+            ClickPreview(E, obj, v, it.ev.flags, x);     // WP-31b: an armed action's click - its preview "as one frame"
+            o_Translator(obj, nullptr, ev);
+        }
     }
     g_exec = nullptr;
     g_s2wArmed = false;
@@ -720,6 +983,7 @@ bool StageCommands(Tick::Info& t) {
     if (g_obs && g_obs->phaseStart) g_obs->phaseStart(T, E);
     Valid::NoteParty(E);                    // WP-21c: the party's ids join this level's set (a hero who leaves stays known)
     FramePreviews(E);                       // WP-31b: the frame's hover of every player with an armed action, in his view
+    HudTestStates(E, T);                    // WP-32b test: "co hudstate N T" (nothing without it)
     RunFrame(T, E);                         // the frame of T+D was closed at stage 100 (coop_session, WP-21a)
     // the condition of the Tick block 0x004C7633 per player, in his view (his selection): only players whose button is
     // held (+0x1F of their translator) - see StageTickEnd
@@ -1569,16 +1833,60 @@ bool Install() {
         o_FrameAim = nullptr;
         Logger::Error("Coop: cmd - 0x004C9DA0 could not be hooked - the drawing's aim of an armed action still runs between the ticks.");
     }
+    // WP-32b: the HUD's direct calls - all five or none (without them the HUD's calls stay local, as before WP-32b)
+    {
+        struct H { uintptr_t a; const uint8_t* p; size_t n; void* d; void** o; const char* name; };
+        const H hs[] = {
+            { kAddrHeroState, kPrologHeroState, sizeof(kPrologHeroState), reinterpret_cast<void*>(&Hook_HeroState), reinterpret_cast<void**>(&o_HeroState), "HUD: panel button +0x5FC (0x004A05A0)" },
+            { kAddrPanelReset, kPrologPanelReset, sizeof(kPrologPanelReset), reinterpret_cast<void*>(&Hook_PanelReset), reinterpret_cast<void**>(&o_PanelReset), "HUD: panel reset (0x005D7530)" },
+            { kAddrDrop, kPrologDrop, sizeof(kPrologDrop), reinterpret_cast<void*>(&Hook_HudDrop), reinterpret_cast<void**>(&o_HudDrop), "HUD: action dropped on a portrait (0x004E17C0)" },
+            { kAddrFinishSlot, kPrologFinishSlot, sizeof(kPrologFinishSlot), reinterpret_cast<void*>(&Hook_FinishSlot), reinterpret_cast<void**>(&o_FinishSlot), "HUD: the drop's completion (0x004A1900)" },
+            { kAddrFinishStop, kPrologFinishStop, sizeof(kPrologFinishStop), reinterpret_cast<void*>(&Hook_FinishStop), reinterpret_cast<void**>(&o_FinishStop), "HUD: the drop's completion (0x0046BB80)" },
+        };
+        int ok = 0;
+        while (ok < 5 && HookGame(hs[ok].a, hs[ok].p, hs[ok].n, hs[ok].d, hs[ok].o, hs[ok].name, "coop_cmd")) ++ok;
+        g_hudHooks = ok == 5;
+        if (!g_hudHooks) {
+            while (ok > 0) { --ok; UnhookGame(hs[ok].a, hs[ok].name); *hs[ok].o = nullptr; }
+            Logger::Error("Coop: cmd - WP-32b: the HUD's direct calls could not be hooked - the panel button +0x5FC and an action dropped on a portrait "
+                          "change the game on the clicking machine only (a divergence; do not use them in co-op).");
+        }
+    }
     if (!Tick::AddStage(Tick::kCommands, "cmd: the commands of T from the lockstep (coop_session), world translator in", &StageCommands, nullptr) ||
         !Tick::AddStage(Tick::kLiveBack, "cmd: live translator back, the Tick block seen", nullptr, &StageTickEnd)) {
         Logger::Error("Coop: cmd - a tick stage of the command core could not be registered - see the line above.");
     }
     g_installed = true;
     Logger::Info("Coop: cmd - installed: D0=%d ticks (the lockstep's, coop_session), role %s, ScreenToWorld via %s, swing via %s; the translator objects come with "
-                 "each RHGame.", g_delay, g_host ? "host" : "join", toWorld, swing);
+                 "each RHGame; WP-32b HUD commands %s.", g_delay, g_host ? "host" : "join", toWorld, swing, g_hudHooks ? "on" : "OFF");
     Lock::Install();                // WP-32: the selection locks (coop_lock) - the filter hook, stage 650, its verbs
     Test::Install();
     return true;
+}
+
+bool TestHudButton(uint32_t hero, bool check) {
+    if (!g_ok || !g_hudHooks || !OnMainThread() || Context() != Ctx::Live) return false;
+    return CaptureHud(K_HUD_HERO_STATE, 0, kHudHeroStateButton, hero, 0, check);
+}
+bool TestHudDrop(uint32_t target, uint32_t mode) {
+    if (!g_ok || !g_hudHooks || !OnMainThread() || Context() != Ctx::Live || !HudDropMode(mode)) return false;
+    uint8_t* E = Engine();
+    return E && CaptureHud(K_HUD_PANEL_ACTION, static_cast<uint16_t>(mode), 0, FirstSelected(E), target, true);
+}
+bool TestHudState(int partyIndex, int32_t levelTick) {
+    for (int k = 0; k < 4; ++k) {
+        if (g_hudStateAt[k] >= 0) continue;
+        g_hudStateIdx[k] = partyIndex;
+        g_hudStateAt[k] = levelTick;
+        return true;
+    }
+    return false;
+}
+void DescribeHud(char* out, size_t size) {
+    std::snprintf(out, size, "ok hud hooks=%s taken=btn:%u,drop:%u,finish:%u refusedLive=%u notTaken=%u executed=%u refused=%u skipped=%u panelSkips=%u "
+                  "partyKeys=%u partyEmpty=%u partyHeroes=%u testStates=%u", g_hudHooks ? "on" : "OFF", g_hud.taken[0], g_hud.taken[1], g_hud.taken[2],
+                  g_hud.refusedLive, g_hud.notTaken, g_hud.executed, g_hud.refused, g_hud.skipped, g_hud.panelSkips, g_hud.partyKeys, g_hud.partyEmpty,
+                  g_hud.partyHeroes, g_hud.testStates);
 }
 
 void Note(const char* text) {

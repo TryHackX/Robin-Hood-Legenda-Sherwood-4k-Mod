@@ -133,6 +133,12 @@ namespace Coop::Session {
         unsigned endReason;     // its NetReason (1, 2) / the REJECT's code (3)
         char     endText[160];  // its text (REJECT: the host's reason, Polish ASCII)
         char     syncFail[112]; // WP-LAN-2: the last SYNC that failed and why (Polish ASCII, upper case), "" = none
+        // WP-41
+        uint8_t  waitMask;      // the gate waits for these players' frames (bit p; 0 = it does not wait)
+        uint8_t  syncWaitMask;  // host: clients offered a SYNC whose SYNC_READY has not come; client: 1 = its SYNC_READY went
+                                // out, SYNC_GO not yet
+        bool     syncOwnReady;  // host: its own load's H0 is there (past its PostInitialize) - it waits for the others only
+        uint8_t  status[4];     // the last STATUS of every player (ValidProto ST_*), this machine's own at its index
     };
     void GetLanState(LanState& out);
     // As "co host" / "co join" now ([Coop] and the test variables; a client joins [Coop] Address). false = the network
@@ -140,5 +146,22 @@ namespace Coop::Session {
     bool StartNet(bool host);
     // Host: an epoch waits at its load for the first client (no epoch of the host alone) until an epoch with a client began.
     void SetHoldForPlayer(bool on);
+
+    // ---- WP-41 (coop_flow; docs\coop\WP-41.md): windows for both players, the mission's start and end ----------------------
+    // This machine's STATUS (ValidProto ST_*: reading a window of the level, the host chooses, the host goes on) - sent when it
+    // changes (host: to every welcomed client, with its [Coop] StoryClose; client: to the host). Game thread.
+    void    SetLocalStatus(uint8_t kind);
+    uint8_t PeerStatus(int player);                 // the last STATUS of that player (ST_NONE when none)
+    int     StoryCloseSec();                        // the host's [Coop] StoryClose (host: its own, client: from the host's STATUS)
+    // coop_sync's PostInitialize hook, BEFORE the level script's PostInitialize (docs\COOP_PLAN.md §3.5 step 5, §5.2). Host
+    // with welcomed clients: fresh (this RHGame's load waits for its H0) - the SYNC of that load goes out NOW, so every machine
+    // runs PostInitialize and sees its windows; not fresh (a level that began without a load: the mission's start from the
+    // camp, the next level) - false: the caller skips PostInitialize for now ([pGame+0x58] back to 0), the SYNC's save and
+    // its load in place come first, and PostInitialize runs after that load at every machine. true otherwise. Game thread.
+    bool    PostInitFirst(bool fresh);
+    // host: a SYNC from the state now (coop_flow: after the campaign map); false = not asked
+    bool    HostResync(const char* why);
+    // client: its epoch ends here (coop_flow: the mission ended at this machine - the host goes on and his SYNC brings it)
+    void    EndEpochHere(const char* why);
 }
 #endif

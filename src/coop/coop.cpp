@@ -15,6 +15,7 @@
 #include "coop_session.h"
 #include "coop_lan.h"
 #include "coop_modal.h"
+#include "coop_flow.h"
 #include "../config.h"
 #include "../logger.h"
 #include "../test_harness.h"
@@ -111,6 +112,8 @@ namespace {
         c.allowElevated = GetPrivateProfileIntA("Coop", "AllowElevated", 0, ini) != 0;
         c.markers = GetPrivateProfileIntA("Coop", "Markers", 1, ini) != 0;            // WP-50a: local display only
         c.markerName = GetPrivateProfileIntA("Coop", "MarkerName", 0, ini) != 0;   // WP-LAN-3: 1 = the names always; default 0
+        c.storyClose = static_cast<int>(GetPrivateProfileIntA("Coop", "StoryClose", 0, ini));   // WP-41: seconds, 0 = off (the host's)
+        if (c.storyClose < 0 || c.storyClose > 3600) c.storyClose = 0;
         c.tickMs = 0;
 
         // test mode (SHERWOODFIX_TEST=1): the laboratory switches an instance without editing its INI
@@ -130,6 +133,10 @@ namespace {
             if (Env("SHERWOODFIX_COOP_NAME", v, sizeof(v))) std::snprintf(c.name, sizeof(c.name), "%s", v);   // WP-50a: [Coop] Name
             if (Env("SHERWOODFIX_COOP_MARKERS", v, sizeof(v))) c.markers = v[0] == '1';                      // WP-50a: [Coop] Markers
             if (Env("SHERWOODFIX_COOP_MARKERNAME", v, sizeof(v))) c.markerName = v[0] == '1';                // WP-50a: [Coop] MarkerName
+            if (Env("SHERWOODFIX_COOP_STORYCLOSE", v, sizeof(v))) {                                        // WP-41: [Coop] StoryClose
+                const int sc = std::atoi(v);
+                c.storyClose = (sc >= 0 && sc <= 3600) ? sc : 0;
+            }
             if (Env("SHERWOODFIX_COOP_PASSWORD", v, sizeof(v))) {
                 std::snprintf(c.password, sizeof(c.password), "%s", v);
                 SecureZeroMemory(v, sizeof(v));
@@ -265,6 +272,7 @@ void Install() {
                                     // WP-21b: its transport (coop_net) starts on co host / co join only
     Lan::Install();                 // WP-LAN-1: [Coop] AutoSession - the session without the harness, the status line (coop_lan) - after session
     Modal::Install();               // WP-40: the background without the focus, the level ticking under the Esc menu (coop_modal) - after lan
+    Flow::Install();                // WP-41: windows for both, the host's questions, the mission's start and end (coop_flow) - after modal
     Logger::Info("Coop: installed - %d hooks.", g_hooks.load());
 }
 

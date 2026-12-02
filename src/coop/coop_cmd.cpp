@@ -10,6 +10,7 @@
 #include "coop_valid.h"
 #include "coop_view.h"
 #include "coop_modal.h"
+#include "coop_flow.h"
 #include "../logger.h"
 
 #include <windows.h>
@@ -656,6 +657,12 @@ void ExecuteSession(const Item& it, uint8_t* E) {
         // slot at the host, the slot "CoopGospodarz" of the co-op folder at the others)
         if (Modal::ExecuteMenuSave(it.frame, it.player)) ++g_n.saves;
         ObsNote(it.frame, "S save-named player=%u seq=%u", it.player, it.seq);
+        return;
+    }
+    if (it.ctl == LockProto::C_CONFIRM_CLOSE || it.ctl == LockProto::C_TEST_WIN || it.ctl == LockProto::C_TEST_TAKE) {
+        // WP-41 (coop_flow): the host's "no" to a question of a window Tick made / the test triggers - at this tick everywhere
+        Flow::ExecuteSession(it.ctl, it.frame, E);
+        ObsNote(it.frame, "S flow ctl=%02X player=%u seq=%u", it.ctl, it.player, it.seq);
         return;
     }
     NoteLimited(g_n.anomalies, 20, "session command 0x%02X at tick %u: not executed by this build.", it.ctl, it.frame);
@@ -1468,6 +1475,15 @@ bool AddDialogObserver(DialogFn fn) {
     }
     g_dialogObs[g_dialogObsCount++] = fn;
     return true;
+}
+
+uint32_t SessionTakenCount() { return g_n.sessionTaken; }
+uint32_t DialogsEntered() { return g_n.dialogs; }
+bool TopDialogInPhase() {
+    const int cap = static_cast<int>(sizeof(g_dialog) / sizeof(g_dialog[0]));
+    if (g_dialogDepth <= 0 || g_dialogDepth > cap) return false;
+    const DialogFrame& f = g_dialog[g_dialogDepth - 1];
+    return f.phase && f.dlg && f.dlg != kBackdropDialog;
 }
 
 int OpenDialogs(bool* inPhase, void** top) {

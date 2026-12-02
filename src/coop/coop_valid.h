@@ -269,6 +269,11 @@ inline uint8_t CheckCtl(uint8_t kind, const uint8_t* data, size_t len, bool from
         if (len != 0) { Why(why, whySize, "SAVE_POINT with a payload"); return V_CTL; }
         return V_OK;
     }
+    // WP-41: CONFIRM_CLOSE; the two test kinds pass here and are executed only by a process in test mode (coop_flow)
+    if (kind == LockProto::C_CONFIRM_CLOSE || kind == LockProto::C_TEST_WIN || kind == LockProto::C_TEST_TAKE) {
+        if (len != 0) { Why(why, whySize, "CONFIRM_CLOSE / TEST with a payload"); return V_CTL; }
+        return V_OK;
+    }
     Why(why, whySize, "a control kind this build does not make (DROP_PLAYER, DESELECT_ALL, TEST_CHEAT, unknown)");
     return V_CTL;
 }
@@ -313,7 +318,13 @@ enum : uint8_t {
     T_SYNC_ABORT = 0x35,
     T_PARK       = 0x36,
     T_SYNC_BEGIN = 0x37,   // WP-22: host -> client: a SYNC begins - the file (FILE_* kind kFileSave) follows
+    T_STATUS     = 0x38,   // WP-41: either way: what the sender does now (kStatusLen; ST_*) - the other's status line
 };
+// WP-41: protocol 7 - STATUS (8 B): +0 u8 kind (ST_*) | +1 u8 0 | +2 u16 the host's [Coop] StoryClose in seconds (0 = off;
+// a client sends 0) | +4 u32 0. Sent when the kind changes and to a client right after WELCOME. Session commands
+// CONFIRM_CLOSE (0x45) and the test kinds 0x46 / 0x47 (no payload).
+inline constexpr size_t kStatusLen = 8;
+enum : uint8_t { ST_NONE = 0, ST_READING = 1, ST_CHOOSING = 2, ST_GOING_ON = 3, ST_LAST = ST_GOING_ON };
 // WP-22: protocol 3 - the SYNC with the host's save file (docs\COOP_PLAN.md §3.5, appendix B). HELLO / WELCOME as in 2.
 // WP-INT-1: protocol 4 - HELLO's layout as in 2 / 3, but the HUD band (+116) is no hard condition and out of the identity
 // digest: the simulation's camera limits use the canonical band on every machine (widescreen_patch SetCoopSimBand)
@@ -325,7 +336,7 @@ enum : uint8_t {
 // SYNC from it, sync id 0), both bytes checked (an unknown value = V_CTL); category 1 subtype 3 flags may hold the
 // MIDDLE button (0x04 click, 0x20 double click, 0x100 pressed - Pointer::Update 0x00628210), subset of 0x1FF.
 // HELLO / WELCOME / SYNC_GO as in 5
-inline constexpr uint16_t kSessionProto = 6;
+inline constexpr uint16_t kSessionProto = 7;    // WP-41: STATUS, CONFIRM_CLOSE
 // the file of a SYNC: FILE_* kind 1, host -> client, a save of the game ("GSHR", version 0x30), at most 8 MB; tag0 = the
 // SYNC's id, tag1 = the level id of the header (+8)
 inline constexpr uint8_t  kFileSave = 0x01;

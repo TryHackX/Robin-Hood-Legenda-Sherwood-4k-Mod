@@ -105,6 +105,9 @@ enum : uint8_t {
     C_SAVE_POINT   = 0x42,   // session-defined
     C_TEST_CHEAT   = 0x43,   // session-defined
     C_SAVE_NAMED   = 0x44,   // WP-40: "Save" of the host's Esc menu - a named save on every machine, no payload
+    C_CONFIRM_CLOSE = 0x45,  // WP-41: the host said "no" to the question of a window Tick made - every machine closes it, no payload
+    C_TEST_WIN     = 0x46,   // WP-41 (test mode only): "objectives done, ask" (0x004E3220(E, 1)) at that tick, no payload
+    C_TEST_TAKE    = 0x47,   // WP-41 (test mode only): coop_cam's "take" of the test object at that tick, no payload
     C_LAST_SESSION = 0x7F,
 };
 

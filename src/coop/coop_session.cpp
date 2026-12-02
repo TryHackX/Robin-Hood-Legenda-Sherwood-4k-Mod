@@ -108,6 +108,7 @@ constexpr NetTypeRule kRules[] = {
     { T_SYNC_ABORT, kNetFromHost,   static_cast<uint16_t>(kSyncAbortLen), static_cast<uint16_t>(kSyncAbortLen), 0 },
     { T_PARK,       kNetFromHost,   static_cast<uint16_t>(kParkLen),      static_cast<uint16_t>(kParkLen),      0 },
     { T_SYNC_BEGIN, kNetFromHost,   static_cast<uint16_t>(kSyncBeginLen), static_cast<uint16_t>(kSyncBeginLen), 0 },
+    { T_STATUS,     static_cast<uint8_t>(kNetFromClient | kNetFromHost), static_cast<uint16_t>(kStatusLen), static_cast<uint16_t>(kStatusLen), 0 },  // WP-41
 };
 // WP-22: the only file kind - a save of the game ("GSHR" 0x30), from the host, 64 B .. 8 MB
 NetFileRule FileRule() {
@@ -282,6 +283,12 @@ struct PeerSync {                       // host: client s in the SYNC
     uint8_t  status;
 };
 PeerSync  g_ps[kMaxPlayers] = {};
+// WP-41: the players' STATUS (what each does: reading a window of the level, the host chooses / goes on) - game thread
+uint8_t   g_peerStatus[kMaxPlayers] = {};   // the last STATUS kind of each player (a client: index 0 = the host)
+uint8_t   g_myStatus = 0;                   // this machine's, as last sent
+uint16_t  g_hostStoryClose = 0;             // client: the host's [Coop] StoryClose (seconds) from its STATUS
+bool      g_earlyOffer = false;             // host: the last offer went out before its own PostInitialize (WP-41)
+uint32_t  g_deferred = 0, g_earlyOffers = 0;
 struct ClientSync {
     bool     pending;                   // a SYNC_BEGIN came; its epoch has not begun
     bool     fileOk, readySent, loadAsked;
@@ -1359,6 +1366,17 @@ bool SendMsg(int slot, uint8_t type, const uint8_t* p, size_t n, const char* wha
     return false;
 }
 
+// WP-41: this machine's STATUS to `slot` (the host adds its [Coop] StoryClose, seconds)
+void SendStatusTo(int slot) {
+    uint8_t m[kStatusLen] = {};
+    m[0] = g_myStatus;
+    if (g_role == NR_HOST) {
+        const int sc = Config().storyClose;
+        Put16(m + 2, static_cast<uint16_t>(sc < 0 ? 0 : (sc > 3600 ? 3600 : sc)));
+    }
+    SendMsg(slot, T_STATUS, m, sizeof(m), "STATUS");
+}
+
 void SendHello() {
     uint8_t m[kHelloLen];
     std::memcpy(m, g_id.hello, kHelloLen);
@@ -1504,6 +1522,8 @@ void HostHello(int slot, const uint8_t* m, size_t n) {
         ++g_nc.welcomes;
         Logger::Info("Coop: session - WELCOME to player %d '%s' (D0=%u, the core every %u ticks; the same build, Game.exe code, language, data and "
                      "settings).", slot, name, g_d0, deep);
+        g_peerStatus[slot] = 0;
+        SendStatusTo(slot);                     // WP-41: the host's STATUS and StoryClose before any SYNC_BEGIN
         HostWelcomed(slot, p.returned);         // WP-22: a SYNC brings him in (join / return)
         p.returned = false;
     }
@@ -1803,6 +1823,11 @@ bool HostTryStart(Tick::Info& t) {
         return false;
     }
     // offered: every client offered decided?
+    if (g_earlyOffer) {
+        // WP-41: offered before the host's own PostInitialize (its windows) - the 90 s count from now, when the host is ready
+        g_earlyOffer = false;
+        g_hs.offeredMs = now;
+    }
     bool waiting = false;
     uint8_t members = 1;
     int nOffered = 0, nReady = 0;
@@ -1818,6 +1843,12 @@ bool HostTryStart(Tick::Info& t) {
             continue;
         }
         if (!p.ready) {
+            if (g_peerStatus[s] == ST_READING) {
+                // WP-41: he reads a window of the level's start (PostInitialize) - no timeout while he reads
+                waiting = true;
+                g_hs.offeredMs = now;
+                continue;
+            }
             if (now - g_hs.offeredMs > kSyncTimeoutMs) {
                 ps.decided = true;
                 ++g_hs.timeouts;
@@ -2262,6 +2293,7 @@ void HostEvent(const NetEvent& ev) {
         case NetEventKind::PeerLeft:
             if (!slotOk) break;
             g_peer[s] = Peer{};
+            g_peerStatus[s] = 0;
             Logger::Warn("Coop: session - player %d left (%s); his place is free.", s, Net::ReasonText(static_cast<NetReason>(ev.a)));
             break;
         case NetEventKind::Message:
@@ -2278,6 +2310,16 @@ void HostEvent(const NetEvent& ev) {
                 }
             } else if (ev.type == T_SYNC_READY && ev.data.size() == kSyncReadyLen) {
                 HostReady(s, ev.data.data());
+            } else if (ev.type == T_STATUS && ev.data.size() == kStatusLen) {
+                // WP-41: a client's STATUS (before WELCOME: ignored); a kind out of bounds is a protocol error
+                const uint8_t* m = ev.data.data();
+                if (g_peer[s].st != PS_WELCOMED) break;
+                if (m[0] > ST_LAST || m[1] != 0 || Get16(m + 2) != 0 || Get32(m + 4) != 0) {
+                    DropForProtocol(s, static_cast<uint8_t>(kDropDetail + V_CTL), "a STATUS out of its bounds", "the STATUS's fields");
+                    break;
+                }
+                if (g_peerStatus[s] != m[0]) Logger::Info("Coop: session - STATUS of player %d: %u -> %u.", s, g_peerStatus[s], m[0]);
+                g_peerStatus[s] = m[0];
             } else {
                 NoteLimited(g_st.anomalies, 10, "message 0x%02X (%u bytes) from player %d not expected - ignored.", ev.type,
                             static_cast<unsigned>(ev.data.size()), s);
@@ -2368,6 +2410,18 @@ void ClientEvent(const NetEvent& ev) {
                              "machine's (%016llX).", g_hostName, g_me, g_hostD0, g_hostDeep, static_cast<unsigned long long>(hd));
             } else if (!g_welcomed && (ev.type == T_SYNC_GO || ev.type == T_SYNC_ABORT || ev.type == T_PARK || ev.type == T_SYNC_BEGIN)) {
                 LeaveForProtocol("SYNC_BEGIN / SYNC_GO / SYNC_ABORT / PARK before WELCOME", "the order of the session's messages");
+            } else if (ev.type == T_STATUS && ev.data.size() == kStatusLen) {
+                // WP-41: the host's STATUS and its [Coop] StoryClose (before WELCOME: ignored)
+                const uint8_t* m = ev.data.data();
+                if (!g_welcomed) break;
+                if (m[0] > ST_LAST || m[1] != 0 || Get16(m + 2) > 3600 || Get32(m + 4) != 0) {
+                    LeaveForProtocol("a STATUS out of its bounds", "the STATUS's fields");
+                    break;
+                }
+                if (g_peerStatus[0] != m[0]) Logger::Info("Coop: session - STATUS of the host: %u -> %u.", g_peerStatus[0], m[0]);
+                g_peerStatus[0] = m[0];
+                if (g_hostStoryClose != Get16(m + 2)) Logger::Info("Coop: session - the host's StoryClose: %u s.", Get16(m + 2));
+                g_hostStoryClose = static_cast<uint16_t>(Get16(m + 2));
             } else if (ev.type == T_SYNC_BEGIN && ev.data.size() == kSyncBeginLen) {
                 ClientBegin(ev.data.data());
             } else if (ev.type == T_REJECT && ev.data.size() >= kRejectMin) {
@@ -3368,6 +3422,81 @@ void Describe(char* out, size_t size) {
 
 int LocalPlayer() { return (g_role == NR_CLIENT && g_joined) ? g_me : 0; }
 
+// ---- WP-41 (coop_flow) ----------------------------------------------------------------------------------------------------
+void SetLocalStatus(uint8_t kind) {
+    if (!g_installed || !g_ls || !Coop::OnMainThread() || kind > ST_LAST || kind == g_myStatus) return;
+    Logger::Info("Coop: session - this machine's STATUS: %u -> %u.", g_myStatus, kind);
+    g_myStatus = kind;
+    if (g_role == NR_HOST) {
+        for (int s = 1; s < kMaxPlayers; ++s) if (g_peer[s].st == PS_WELCOMED) SendStatusTo(s);
+    } else if (g_role == NR_CLIENT && g_welcomed) {
+        SendStatusTo(0);
+    }
+}
+
+uint8_t PeerStatus(int player) {
+    if (player < 0 || player >= kMaxPlayers) return ST_NONE;
+    if (g_ls && player == static_cast<int>(LocalPlayer())) return g_myStatus;
+    return g_peerStatus[player];
+}
+
+int StoryCloseSec() {
+    if (g_role == NR_CLIENT) return g_hostStoryClose;
+    const int sc = Config().storyClose;
+    return sc < 0 ? 0 : (sc > 3600 ? 3600 : sc);
+}
+
+bool PostInitFirst(bool fresh) {
+    if (!g_installed || !g_ls || !g_net || g_role != NR_HOST || !Coop::OnMainThread()) return true;
+    int welcomed = 0;
+    for (int s = 1; s < kMaxPlayers; ++s) if (g_peer[s].st == PS_WELCOMED) ++welcomed;
+    if (welcomed == 0) return true;             // nobody to show the windows to: as before (a later player gets a SYNC)
+    Sync::LoadInfo li{};
+    const bool have = Sync::LastLoad(li);
+    if (fresh) {
+        // the load's file goes out now - every client loads it while the host's own PostInitialize (and its windows) runs;
+        // the epoch begins at the host's gate when every one answered SYNC_READY (each after closing his windows)
+        if (!have || !li.ok || li.serial == g_hs.serial || li.serial == g_hs.usedSerial) return true;
+        if (!ReadOffer(li)) return true;        // HostTryStart asks a new save after H0, as before
+        const uint8_t reason = g_hs.reason ? g_hs.reason : SR_START;
+        if (!g_hs.askedMs) g_hs.askedMs = li.doneMs;
+        g_hs.resyncAsked = false;
+        g_hs.serial = li.serial;
+        g_hs.offeredMs = NowMs();
+        g_syncFail[0] = 0;
+        g_earlyOffer = true;
+        ++g_earlyOffers;
+        int offered = 0;
+        for (int s = 1; s < kMaxPlayers; ++s) {
+            if (g_peer[s].st != PS_WELCOMED) continue;
+            g_ps[s] = PeerSync{};
+            if (OfferTo(s, reason)) ++offered;
+        }
+        Logger::Info("Coop: session - WP-41: the SYNC of load %u ('%s') offered to %d client(s) BEFORE the host's PostInitialize - every machine runs "
+                     "it and sees its windows; tick 0 when every one closed them.", li.serial, li.file, offered);
+        LsLine("E sync-early load=%u offered=%d\n", li.serial, offered);
+        return true;
+    }
+    // a level without a load of its own (the mission started from the camp, the next level): its SYNC's save first
+    AskResync(SR_START, "the level began without a load - its SYNC goes before PostInitialize");
+    if (!g_hs.resyncAsked) return true;         // not asked: PostInitialize now, the SYNC after it (as before WP-41)
+    ++g_deferred;
+    Logger::Info("Coop: session - WP-41: PostInitialize of a level that began without a load waits for the SYNC's save and its load in place "
+                 "(deferred %u time(s)).", g_deferred);
+    return false;
+}
+
+bool HostResync(const char* why) {
+    if (!g_installed || !g_ls || g_role != NR_HOST || !Coop::OnMainThread() || !g_ls->InEpoch()) return false;
+    AskResync(SR_RESYNC, why ? why : "coop_flow");
+    return g_hs.resyncAsked;
+}
+
+void EndEpochHere(const char* why) {
+    if (!g_installed || !g_ls || !Coop::OnMainThread() || !g_ls->InEpoch()) return;
+    EndEpochNow(why ? why : "coop_flow");
+}
+
 void PlayerName(int player, char* out, size_t size) {
     if (!out || !size) return;
     char raw[64] = {};
@@ -3434,6 +3563,18 @@ void GetLanState(LanState& o) {
     o.endReason = g_endReason;
     std::snprintf(o.endText, sizeof(o.endText), "%s", g_netEnd);
     if (g_role != NR_OFF) std::snprintf(o.syncFail, sizeof(o.syncFail), "%s", g_syncFail);
+    // WP-41
+    if (o.inEpoch && static_cast<LsGate>(g_gateKind) == LsGate::Wait) o.waitMask = static_cast<uint8_t>(g_gateMask);
+    if (g_role == NR_HOST) {
+        for (int s = 1; s < kMaxPlayers && s < 8; ++s) {
+            if (g_ps[s].offered && !g_ps[s].decided && !g_peer[s].ready) o.syncWaitMask |= static_cast<uint8_t>(1u << s);
+        }
+        Sync::LoadInfo li{};
+        o.syncOwnReady = Sync::LastLoad(li) && li.h0Valid && li.serial == g_hs.serial;
+    } else if (g_role == NR_CLIENT && g_cs.pending && g_cs.readySent) {
+        o.syncWaitMask = 1;
+    }
+    for (int p = 0; p < 4 && p < kMaxPlayers; ++p) o.status[p] = PeerStatus(p);
 }
 
 bool StartNet(bool host) {

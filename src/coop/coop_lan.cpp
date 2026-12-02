@@ -7,6 +7,8 @@
 #include "coop_session.h"
 #include "coop_net.h"
 #include "coop_marks.h"
+#include "coop_flow.h"
+#include "coop_valid.h"
 #include "../logger.h"
 #include "../settings_menu.h"
 
@@ -106,6 +108,18 @@ void SetText(int key, uint16_t colour, const char* fmt, ...) {
     }
 }
 
+// WP-41: player p's name for the line (upper case - the panel's letters), "" when p < 0
+void NameOf(int p, char* out, size_t size) {
+    out[0] = 0;
+    if (p < 0) return;
+    Session::PlayerName(p, out, size);
+    for (char* q = out; *q; ++q) if (*q >= 'a' && *q <= 'z') *q = static_cast<char>(*q - 'a' + 'A');
+}
+int FirstBit(uint8_t mask) {
+    for (int p = 0; p < 8; ++p) if (mask & (1u << p)) return p;
+    return -1;
+}
+
 void BuildText(const Session::LanState& s) {
     const Settings& c = Config();
     if (g_noticeUntil && GetTickCount64() < g_noticeUntil) {        // WP-40: a short notice of coop_modal (the Esc menu)
@@ -113,17 +127,38 @@ void BuildText(const Session::LanState& s) {
         return;
     }
     g_noticeUntil = 0;
+    const int me = Session::LocalPlayer();
+    const bool reading = me >= 0 && me < 4 && s.status[me] == ValidProto::ST_READING;    // WP-41: this player reads a window of the level
+    char who[24];
     if (s.inEpoch && s.members > 1) {
         if (s.waitMs >= kWaitShownMs) {
-            SetText(1, kYellow, "CO-OP: CZEKAM NA DRUGIEGO GRACZA (%u S)", (s.waitMs + 500u) / 1000u);
+            // WP-41: who the gate waits for, and what he does (STATUS)
+            const int p = FirstBit(s.waitMask);
+            const unsigned sec = (s.waitMs + 500u) / 1000u;
+            const uint8_t st = (p >= 0 && p < 4) ? s.status[p] : 0;
+            NameOf(p, who, sizeof(who));
+            if (st == ValidProto::ST_CHOOSING) SetText(3, kYellow, "CO-OP: GOSPODARZ WYBIERA... (%u S)", sec);
+            else if (st == ValidProto::ST_GOING_ON) SetText(4, kYellow, "CO-OP: GOSPODARZ PRZECHODZI DALEJ - CZEKAJ (%u S)", sec);
+            else if (st == ValidProto::ST_READING) SetText(5, kYellow, "CO-OP: CZEKAM NA: %s - CZYTA OKNO (%u S)", who, sec);
+            else if (who[0]) SetText(1, kYellow, "CO-OP: CZEKAM NA: %s (%u S)", who, sec);
+            else SetText(1, kYellow, "CO-OP: CZEKAM NA DRUGIEGO GRACZA (%u S)", sec);
             return;
         }
+        if (!g_host && Flow::ClientWaitsForHost()) { SetText(6, kYellow, "CO-OP: GOSPODARZ WYBIERA - ODPOWIADA ZA OBU"); return; }
+        if (!g_host && s.status[0] == ValidProto::ST_CHOOSING) { SetText(7, kYellow, "CO-OP: GOSPODARZ WYBIERA..."); return; }
+        if (reading) { SetText(8, kWhite, "CO-OP: PRZECZYTAJ I ZAMKNIJ OKNO - DRUGI GRACZ CZEKA"); return; }
         SetText(2, kGreen, "CO-OP: GRA - D=%d, PING %u MS", s.delay, s.rttMs);
         return;
     }
     if (g_host) {
         if (s.role == 1) {
+            const int p = FirstBit(s.syncWaitMask);
+            NameOf(p, who, sizeof(who));
             if (s.lost > 0) SetText(10, kYellow, "CO-OP: GRACZ ROZLACZONY - CZEKAM NA JEGO POWROT");
+            else if (s.syncing && reading) SetText(31, kWhite, "CO-OP: PRZECZYTAJ I ZAMKNIJ OKNO - GRA RUSZY, GDY ZAMKNIE KAZDY");
+            else if (s.syncing && s.syncOwnReady && p >= 0 && p < 4 && s.status[p] == ValidProto::ST_READING)
+                SetText(32, kYellow, "CO-OP: CZEKAM NA: %s - CZYTA OKNO", who);
+            else if (s.syncing && s.syncOwnReady && p >= 0) SetText(33, kYellow, "CO-OP: CZEKAM NA: %s - WCZYTUJE", who);
             else if (s.syncing) SetText(11, kYellow, "CO-OP: SYNCHRONIZACJA...");
             else if (s.syncFail[0]) SetText(19, kRed, "CO-OP: SYNC NIEUDANY - %s", s.syncFail);      // WP-LAN-2: why, never a silent stall
             else if (s.authed > 0) SetText(12, kYellow, "CO-OP: GRACZ SIE LACZY...");
@@ -148,11 +183,21 @@ void BuildText(const Session::LanState& s) {
         return;
     }
     if (s.role == 2) {
+        NameOf(0, who, sizeof(who));
+        bool inPhase = false;
+        const bool dialogs = Cmd::OpenDialogs(&inPhase) > 0 && !inPhase;     // a dialog of the player's own (the pause menu)
         if (s.lost) SetText(21, kYellow, "CO-OP: POLACZENIE UTRACONE - PROBUJE WROCIC");
-        else if (s.syncing && Cmd::LevelActive()) SetText(29, kYellow, "CO-OP: SYNCHRONIZACJA - W MENU PAUZY KLIKNIJ KONTYNUUJ");
+        else if (s.syncing && s.syncWaitMask && s.status[0] == ValidProto::ST_READING) SetText(34, kYellow, "CO-OP: CZEKAM NA: %s - CZYTA OKNO", who);
+        else if (s.syncing && s.syncWaitMask) SetText(35, kYellow, "CO-OP: CZEKAM NA: %s", who);
+        else if (s.syncing && reading) SetText(36, kWhite, "CO-OP: PRZECZYTAJ I ZAMKNIJ OKNO - GRA RUSZY, GDY ZAMKNIE KAZDY");
+        else if (s.syncing && Cmd::LevelActive() && dialogs) SetText(29, kYellow, "CO-OP: SYNCHRONIZACJA - W MENU PAUZY KLIKNIJ KONTYNUUJ");
         else if (s.syncing) SetText(22, kYellow, "CO-OP: SYNCHRONIZACJA - WCZYTUJE STAN GOSPODARZA");
         else if (s.syncFail[0]) SetText(30, kRed, "CO-OP: SYNC NIEUDANY - %s", s.syncFail);      // WP-LAN-2: why, never a silent stall
+        else if (Flow::ClientMissionEnded() && s.status[0] == ValidProto::ST_CHOOSING) SetText(37, kYellow, "CO-OP: MISJA ZAKONCZONA - GOSPODARZ WYBIERA...");
+        else if (Flow::ClientMissionEnded()) SetText(38, kYellow, "CO-OP: MISJA ZAKONCZONA - CZEKAM NA: %s", who);
         else if (s.inEpoch) SetText(23, kWhite, "CO-OP: GRA - GOSPODARZ SAM");
+        else if (s.welcomed && s.status[0] == ValidProto::ST_CHOOSING) SetText(39, kYellow, "CO-OP: GOSPODARZ WYBIERA...");
+        else if (s.welcomed && s.status[0] == ValidProto::ST_GOING_ON) SetText(41, kYellow, "CO-OP: GOSPODARZ PRZECHODZI DALEJ - CZEKAJ");
         else if (s.welcomed) SetText(24, kYellow, "CO-OP: POLACZONO - CZEKAM NA GOSPODARZA");
         else SetText(25, kYellow, "CO-OP: LACZENIE Z %s:%d (PROBA %u)", c.address[0] ? c.address : "127.0.0.1", c.port, g_tries);
         return;

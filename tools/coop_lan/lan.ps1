@@ -680,6 +680,8 @@ if ($interactive -and -not $Imie) {
 }
 $markers = if ($Znaczniki) { $Znaczniki } elseif ((Get-CoopValue $ownIni 'Markers') -eq '0') { '0' } else { '1' }
 $markerName = if ($ImieZnacznika) { $ImieZnacznika } elseif ((Get-CoopValue $ownIni 'MarkerName') -eq '1') { '1' } else { '0' }   # WP-LAN-3: default 0
+$storyClose = Get-CoopValue $ownIni 'StoryClose'                    # WP-41: the player's own value kept; default 0 (off)
+if ($storyClose -notmatch '^\d{1,4}$') { $storyClose = '0' }
 Say ("Imie w grze: {0}; znaczniki: {1}; imiona zawsze nad rombami: {2}." -f $(if ($name) { $name } else { 'domyslne (Gracz 1 / Gracz 2)' }),
      $(if ($markers -eq '1') { 'tak' } else { 'nie' }), $(if ($markerName -eq '1') { 'tak' } else { 'nie' }))
 
@@ -793,6 +795,11 @@ for ($attempt = 1; $attempt -le 2; $attempt++) {
         $coop['Markers'] = $markers
         $coop['; MarkerName=1 - nad rombami postaci drugiego gracza zawsze jego imie; 0 = imie tylko przez 2 s po kliknieciu jego postaci'] = ''
         $coop['MarkerName'] = $markerName
+        if ($Rola -eq 'host') {
+            # WP-41: the host's choice for both - the windows of the mission's script close by themselves after N s (0 = each closes his own)
+            $coop['; StoryClose=N - (tylko PC) okna misji (tekst na starcie, rozmowy) zamkna sie same u obu po N sekundach; 0 = kazdy zamyka swoje'] = ''
+            $coop['StoryClose'] = $storyClose
+        }
         Write-CoopIni $src (Join-Path $root 'SherwoodFix.ini') $coop
         Say ("Ustawienia: {0} + sekcja [Coop] (rola {1}, port {2}, zapisy {3})." -f $(if ($src -like "$pliki*") { 'INI paczki' } else { 'wlasne INI gry' }), $coop.Role, $Port, $saveRoot)
         # ---- the game
@@ -815,7 +822,7 @@ for ($attempt = 1; $attempt -le 2; $attempt++) {
         }
         $shot = Join-Path $root "tools\out\harness\proba_$Rola.bmp"
         if (Test-Path -LiteralPath $shot) { Copy-Item -LiteralPath $shot -Destination (Join-Path $resDir "proba_$Rola.bmp") -Force }
-        $iniLines = @(Get-Content -LiteralPath (Join-Path $root 'SherwoodFix.ini') | Where-Object { $_ -match '^\s*\[|^(Width|Height|Renderer|FullHeightView|UIScale|HDView|WindowWidth|WindowHeight|Enabled|Role|AutoSession|Port|Bind|Address|SaveRoot|Markers|MarkerName)\s*=' })
+        $iniLines = @(Get-Content -LiteralPath (Join-Path $root 'SherwoodFix.ini') | Where-Object { $_ -match '^\s*\[|^(Width|Height|Renderer|FullHeightView|UIScale|HDView|WindowWidth|WindowHeight|Enabled|Role|AutoSession|Port|Bind|Address|SaveRoot|Markers|MarkerName|StoryClose)\s*=' })
         Set-Content -LiteralPath (Join-Path $resDir 'ustawienia.txt') -Value $iniLines -Encoding UTF8
     } catch {
         $m = $_.Exception.Message

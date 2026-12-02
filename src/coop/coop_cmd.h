@@ -147,5 +147,12 @@ namespace Coop::Cmd {
     // WP-40: a session command of the host (coop_proto_lockstep.h C_SAVE_NAMED ...) into the next frame closed - once per
     // frame; false = not the host / no level / one is there already. Game thread, context Live.
     bool QueueSessionCommand(uint8_t ctl);
+    // WP-41 (coop_flow): the top-level events of the SESSION class taken so far (the host's codes 11 / 12 / 41 / 42 / 44) -
+    // grows when the host's answer "yes" of a question went to the translator. Game thread.
+    uint32_t SessionTakenCount();
+    // WP-41: dialog loops entered so far (backdrops too) - a new window when it changes; the innermost open loop was opened
+    // inside a simulation phase (a window of the level's script: PostInitialize's text, a conversation of the tick). Game thread.
+    uint32_t DialogsEntered();
+    bool     TopDialogInPhase();
 }
 #endif

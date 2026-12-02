@@ -68,8 +68,9 @@ Napisy moda na ekranie są bez polskich liter (czcionka panelu ich nie ma), np. 
 4. **Chodzenie**: klikajcie w ziemię jednocześnie, w różne miejsca.
 5. **Walka**: podejdźcie do strażników i spróbujcie gestów miecza.
 6. **Akcje bohaterów** (ikony akcji): łuk, rzut, leczenie. Celem może być także bohater drugiego gracza.
-7. Patrzcie na napis u góry. „CO-OP: CZEKAM NA DRUGIEGO GRACZA (n S)” znaczy, że drugi komputer stoi (okno rozmowy
-   albo tekstu misji, które tamten jeszcze czyta, albo zawieszenie).
+7. Patrzcie na napis u góry. „CO-OP: CZEKAM NA: <imię> – CZYTA OKNO (n S)” (WP-41) znaczy, że drugi czyta okno
+   rozmowy albo tekstu misji – oba okna widzicie obaj, gra idzie dalej, gdy zamkną obaj; „GOSPODARZ WYBIERA…” – PC
+   odpowiada na pytanie albo jest na mapie kampanii; samo „CZEKAM NA: <imię> (n S)” – drugi komputer stoi z innego powodu.
 8. **Menu Esc (WP-40)**: niech jeden z was otworzy menu Esc na 15–20 s, a drugi w tym czasie chodzi i walczy. Drugi
    NIE powinien stanąć; świat u gracza w menu idzie dalej (po zamknięciu menu zobaczy, co się zmieniło).
 9. **Alt+Tab (WP-40)**: jeden przełącza się na inne okno (np. Notatnik) na 15–20 s i coś tam pisze. Gra drugiego idzie
@@ -96,7 +97,8 @@ Zapisuj, co działało, a co nie, z godziną. Logi i tak zbiorą się same.
 - **Przycisk panelu bohatera** (rozwijany panel przy portrecie) zmienia stan tylko u klikającego, co daje rozjazd.
 - **Obóz Sherwood**: synchronizacja przez obóz i start misji z mapy kampanii (V) działają (laptop dostaje misję sam),
   ale samej gry w obozie co-op jeszcze nie obsługuje. Misję zaczyna PC.
-- **Okno „cele wykonane / opuścić poziom?”** obsługuje tylko PC.
+- **Okno „cele wykonane / opuścić poziom?”** obsługuje tylko PC (WP-41: na laptopie pytanie się nie otwiera, „Tak” PC
+  kończy misję u obu, laptop czeka na następny etap z napisem „MISJA ZAKOŃCZONA”; „Nie” zamyka okno u obu).
 - Przy **rozjeździe** (różny stan gry na obu komputerach) PC sam robi resync: krótka synchronizacja i stan wczytany
   od nowa. Jeśli zdarza się często, zanotuj kiedy.
 

@@ -94,6 +94,10 @@ namespace Coop {
         // 2 s after a click on his hero). This machine's display only: read here, never sent
         bool markers;
         bool markerName;
+        // WP-41 (coop_flow): [Coop] StoryClose - the HOST's setting: a window the level's script opens (the mission's start
+        // text, a conversation in the tick) closes by itself at every machine after this many seconds (0 = off, the default:
+        // each player closes his own); the host sends it to the clients (STATUS)
+        int  storyClose;
     };
     const Settings& Config();
     bool OnMainThread();                // the game's thread (the one DllMain ran on)

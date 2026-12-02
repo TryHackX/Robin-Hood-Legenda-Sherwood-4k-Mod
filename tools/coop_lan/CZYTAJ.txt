@@ -45,9 +45,20 @@ W grze
   – Alt+Tab (poprawka 2026-12-01): w menu głównym gra zachowuje się jak zwykle (jak bez co-op);
     w misji świat gra dalej w tle. Po powrocie do gry mysz, klawisze i dźwięk mają działać od
     razu – jeśli nie, zapiszcie, gdzie to było (menu czy misja), i przyślijcie SherwoodFix.log.
-  – nadal zatrzymują: rozmowy i teksty misji (każdy zamyka swoje, szybszy czeka na wolniejszego)
-    oraz okno „cele wykonane”. Na razie unikajcie też: klawiszy „cała drużyna”, przycisku panelu
-    bohatera, gry w obozie Sherwood.
+  – okna misji (poprawka 2026-12-02): tekst na starcie misji i rozmowy w trakcie misji widzą OBAJ,
+    w tej samej chwili. Każdy czyta i zamyka swoje okno; misja rusza (albo gra idzie dalej), gdy
+    zamkną obaj. Kto zamknął wcześniej, widzi u góry „CO-OP: CZEKAM NA: <imię> – CZYTA OKNO”.
+    Na PC w SherwoodFix.ini w [Coop] można ustawić StoryClose=N – wtedy takie okna zamkną się same
+    u obu po N sekundach (domyślnie 0 = każdy zamyka swoje).
+  – decyzje ma PC: start misji z obozu (V → „Chcesz rozpocząć wybraną misję?”), mapa kampanii
+    i pytanie na końcu misji („cele wykonane / opuścić poziom?”) otwierają się tylko na PC.
+    Laptop widzi wtedy „CO-OP: GOSPODARZ WYBIERA…”, a te przyciski na laptopie dają krótki napis.
+    „Tak” na PC prowadzi obu dalej: start misji – obaj wczytują misję i obaj czytają jej tekst;
+    koniec misji – laptop stoi z napisem „MISJA ZAKOŃCZONA – CZEKAM NA: …”, aż PC przejdzie
+    podsumowanie i wczyta następny etap (obóz albo misję), wtedy laptop wczyta go sam.
+    „Nie” na PC zamyka pytanie u obu.
+  – na razie unikajcie: klawiszy „cała drużyna” i przycisku panelu bohatera; w obozie Sherwood
+    tylko wybór drużyny i start misji.
   – napis „CO-OP: SYNC NIEUDANY – powód” (na obu ekranach): synchronizacja się nie udała, PC gra sam.
     Na PC wczytaj zapis jeszcze raz (Esc → Wczytaj) – laptop spróbuje sam. Zróbcie zdjęcie napisu.
   – napis „CO-OP: ROZJAZD STANU…” (poprawka 2026-12-01): gry na obu komputerach się rozjechały.

@@ -10,6 +10,7 @@
 #include "coop_lock.h"
 #include "coop_saveroot.h"
 #include "coop_modal.h"
+#include "coop_session.h"
 #include "../logger.h"
 #include "../test_harness.h"
 
@@ -705,6 +706,18 @@ void __fastcall Hook_PostInit(uint8_t* script, void* edx) {
     if (!OnMainThread() || !E || !Cmd::LevelActive() || !Cmd::WorldObject() || !g_fnOk) {
         o_PostInit(script, edx);
         return;
+    }
+    {
+        // WP-41: the host's SYNC goes BEFORE PostInitialize, so every machine runs it and sees its windows - a load of this
+        // RHGame (H0 still to come): its file is offered now; a level that began without a load: its SYNC's save and load in
+        // place first ([pGame+0x58] back to 0 - Run calls PostInitialize again after that load)
+        uint8_t* game = Game();
+        const bool fresh = g_h0Pending && g_h0Game == game;
+        if (game && !Session::PostInitFirst(fresh)) {
+            game[G_PostInitDone] = 0;
+            FileLine("postinit-deferred level-tick=%u", Cmd::LevelTick());
+            return;
+        }
     }
     ++g_n.postInits;
     const uint64_t shared0 = Det::Counters().shared[3];

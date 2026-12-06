@@ -241,7 +241,12 @@ tick), so there is no "server picture" — every PC draws its own view, in its o
   `CO-OP WYLACZONE - GRA JAKO ADMINISTRATOR` at the top. The GOG installer marks `Game.exe` "Run as administrator".
   Start the game with **`URUCHOM_COOP.cmd`** from the game folder (in the mod archive; it starts `Game.exe` without
   administrator rights and changes nothing), or untick *Run this program as an administrator* in `Game.exe` →
-  *Properties* → *Compatibility* (also under *Change settings for all users*).
+  *Properties* → *Compatibility* (also under *Change settings for all users*);
+- a game in `C:\Program Files (x86)\…` works too, but there Windows keeps what a game without administrator rights
+  writes into its folder — the co-op saves, `SherwoodFix.log`, the F10 changes — in
+  `%LOCALAPPDATA%\VirtualStore\Program Files (x86)\GOG Galaxy\Games\Robin Hood - The Legend of Sherwood\` (paste
+  that into Explorer's address bar; the game started as administrator does not see those files). A game folder outside
+  *Program Files* (for example `C:\GOG Games\…`, chosen when installing) avoids that.
 
 **Setting up — the F10 panel.** F10 → the last row **"KOOPERACJA (GRA WE DWOJE)"** (or the Tab key) opens the co-op
 page; arrows / click choose a row, Enter changes it, text is typed with the keyboard (Enter saves, Esc cancels).
@@ -335,7 +340,8 @@ The page also shows the session's state, the players, the ping, and has **OTWORZ
    - a refusal naming another version → both PCs need the same mod archive;
    - a wrong password → correct it on the F10 page and press DOLACZ.
 6. **When asking for help, attach `SherwoodFix.log`** from the game folder (it is written anew at every start) — for
-   co-op from both PCs.
+   co-op from both PCs. A game in *Program Files* started without administrator rights (co-op) writes it into the
+   `VirtualStore` folder named in "Co-op" above.
 
 ## Recording and streaming (OBS)
 

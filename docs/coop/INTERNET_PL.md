@@ -3,7 +3,10 @@
 **Od wersji 1.4.0 co-op jest w publicznym wydaniu moda:** zamiast skryptów paczki LAN wystarczy panel F10 → „KOOPERACJA”
 (rola, adres, hasło, imię) i start gry przez `URUCHOM_COOP.cmd` z archiwum moda — opis w `README.md`, rozdział „Co-op”.
 Router, Zapora, CGNAT / VPN i zasady dotyczące hasła poniżej są takie same; „okno skryptu” z adresem i hasłem zastępuje
-wtedy strona F10 (hasło: „HASLO - WYGENERUJ NOWE”, adres lokalny PC: polecenie `ipconfig`).
+wtedy strona F10 (hasło: „HASLO - WYGENERUJ NOWE”, adres lokalny PC: polecenie `ipconfig`). Gra w `C:\Program Files (x86)\…`
+działa, ale bez praw administratora Windows odkłada to, co gra zapisuje w swoim folderze (zapisy co-op, `SherwoodFix.log`,
+zmiany z F10), do `%LOCALAPPDATA%\VirtualStore\Program Files (x86)\GOG Galaxy\Games\Robin Hood - The Legend of Sherwood\`
+— tam szukać logu; prościej trzymać grę poza *Program Files* (np. `C:\GOG Games\…`).
 
 Uzupełnienie `docs\coop\TEST_LAN_PL.md` (ta sama paczka `SherwoodCoopLAN.zip`, te same skrypty). Różnica jest jedna: laptop
 nie stoi w Twojej sieci domowej, więc musi trafić do Twojego PC **przez router** — po adresie publicznym i porcie TCP 28100.

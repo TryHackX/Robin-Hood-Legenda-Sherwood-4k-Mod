@@ -61,7 +61,8 @@ Wartości wspólne, zmieniane wyłącznie przez symulację: `E+0xD8` (śledzony 
 `+0x48D0`. Do tego pozycja kamery sesji i **kanoniczny viewport 1280×720 przy zoomie 1,0** — widok świata obu
 konfiguracji laboratorium (2560×1440 przy 2,0 pokazuje to samo). Poza blokiem (lokalne, rysowania): animacja zoomu
 (`+0x4768`, `+0x4790/1` — te zeruje na takt `coop_det`, `+0x48C0`), przewijanie (`+0x4774`, `+0x48B8`), kopia kamery
-`+0x4740`.
+`+0x4740`. **Od R26 (`docs\coop\R26.md`) `+0x48D0` jest poza blokiem** — czyta go tylko rysowanie; w bloku zero z
+wycentrowania we własnym poleceniu gracza szło do kopii sesji, a jego obraz zostawał stary pod nową kamerą.
 - **350 „przed”** (kontekst `Live`, potem faza poleceń): blok lokalny z `E` na bok (jego `+0x45AC` zawsze 0), blok sesji
   do `E`. Kamera / viewport / zoom zostają żywe — każde polecenie wstawia własne (`coop_cmd`, §3.3), więc reguła
   „środkowanie z polecenia zostaje u nadawcy” działa jak w WP-10a.
@@ -70,7 +71,7 @@ konfiguracji laboratorium (2560×1440 przy 2,0 pokazuje to samo). Poza blokiem (
   najpierw, potem `rozkaz->vtbl[3](0, 1)` (jak krok kamery `0x004CE7B1..0x004CE7CD`, `0x004CEBF0..0x004CEC02`); rozkaz,
   który zakończenie od razu wyda, też jest kończony (do 8; licznik `chained` — 0 w pomiarach); (2) zmiany od wejścia
   w fazę → cele dla widoku lokalnego; (3) kamera sesji bierze cele od razu: ruch — pozycja = cel, cele −1,
-  `+0x45B0 = 1,0`, `+0x48D0 = 0` (jak koniec ruchu `0x004CEBC6`); cel zoomu znika (zoom sesji stały — zoom nie
+  `+0x45B0 = 1,0` (jak koniec ruchu `0x004CEBC6`; do R26 też `+0x48D0 = 0`); cel zoomu znika (zoom sesji stały — zoom nie
   zatrzymuje świata, §12 dom. 6); (4) reguła kroku kamery „śledzony NPC / żołnierz (`[el+4] & 0xF == 4`) leży
   (`vtbl[0x48]()` albo `[el+0x1CE]`) → śledzenie wyłączone” (`0x004CE013..0x004CE057`) raz na takt — to, co robi klatka
   między dwoma taktami w grze; (5) widok lokalny z powrotem do `E` i dostaje **tylko cele**, przeliczone funkcjami gry

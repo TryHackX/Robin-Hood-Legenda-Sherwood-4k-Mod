@@ -129,7 +129,7 @@ namespace Coop::Cmd {
     uint32_t TeamHero(int index);               // the hero (pointer) at E+0x493C[index], 0 = none
     uint32_t ElementId(uint32_t element);
     bool  HeroPosition(uint32_t hero, float* xy);   // [hero+0x50]+0x24
-    bool  SetCamera(float x, float y);          // 0x004DB7F0 with the point inside the map; game thread
+    bool  SetCamera(float x, float y);          // 0x004DB7F0 with the point inside the map, the world surface redrawn (R26); game thread
     void  SetTickBlockReplay(bool on);          // the Tick block 0x004C7633 replayed per player after the tick, in his
     bool  TickBlockReplay();                    // view - on by default since WP-31a (§12 default 8); co tickblock skip = off
     void  SetClickPreview(bool on);             // WP-31b: an armed action's click previewed in the command (default on)

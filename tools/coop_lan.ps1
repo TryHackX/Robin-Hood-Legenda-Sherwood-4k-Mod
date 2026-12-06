@@ -62,7 +62,7 @@ Copy-Item -LiteralPath $dllFull -Destination (Join-Path $stage 'pliki\winmm.dll'
 Copy-Item -LiteralPath (Join-Path $project 'release\SherwoodFix.ini') -Destination (Join-Path $stage 'pliki\SherwoodFix_lan.ini')
 $dllSha = Get-Sha $dllFull
 [ordered]@{
-    package = 'SherwoodCoopLAN'; version = $Version; built = (Get-Date -Format 'yyyy-MM-dd HH:mm'); wp = 'R25'
+    package = 'SherwoodCoopLAN'; version = $Version; built = (Get-Date -Format 'yyyy-MM-dd HH:mm'); wp = 'R26'
     dll_sha256 = $dllSha; dll_size = (Get-Item -LiteralPath $dllFull).Length
     copy_root = $copyRoot; copy_data_dirs = $dataDirs; copy_data_files = $dataFiles
 } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $stage 'pliki\lan.json') -Encoding UTF8

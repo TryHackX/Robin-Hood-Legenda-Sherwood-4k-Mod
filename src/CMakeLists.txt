@@ -58,6 +58,7 @@ add_library(winmm SHARED
     key_dialog.cpp
     save_thumbs.cpp
     view_zoom.cpp
+    world_guard.cpp
     ddm/ddm.cpp
     ddm/ddm_blit.cpp
     ddm/ddm_hd.cpp

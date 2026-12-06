@@ -34,7 +34,12 @@ const uint8_t kPrologTake[] = { 0x56, 0x8B, 0xF1, 0x8B, 0x4E, 0x50, 0xC7, 0x86, 
 // engine fields (docs\coop\WP-30a.md §2-§3)
 constexpr int E_Tracked = 0xD8, E_Follow = 0x4719, E_Order = 0x45AC, E_SpeedMul = 0x45B0, E_SpeedIdx = 0x45B4,
               E_Target = 0x4748, E_Raw = 0x4750, E_Speed = 0x4758, E_ZoomTarget = 0x4764, E_TrkOffset = 0x476C,
-              E_TrkSteps = 0x477C, E_Moving = 0x48D0;
+              E_TrkSteps = 0x477C;
+// R26 (docs\coop\R26.md): "the world surface is valid" - read ONLY by the drawing (0x004C8482: 0 -> the full redraw), so
+// it is the local view's and NOT in the session block: a phase's write of 0 (a centring 0x004C7F60 in a player's command,
+// a jump, a load) is the local view's full redraw. In the block it went into the session copy and the local 1 came back
+// at stage 600 - the player's own centring left the rest state blitting the old picture under the new camera.
+constexpr int E_WorldValid = 0x48D0;
 constexpr int E_Viewport = 0x4728, E_Map = 0x4730, E_Camera = 0x4738, E_Zoom = 0x475C;
 constexpr int kElementLists[] = { 0x48D8, 0x4918, 0x49D8, 0x49B8, 0x4998 };   // vectors: begin +4, end +8
 constexpr float kNone = -1.0f;
@@ -64,7 +69,6 @@ struct Block {
     float    zoomTarget;
     float    trkOffset[2];
     uint16_t trkSteps;
-    uint8_t  moving;
 };
 struct Triple { float viewport[2]; float camera[2]; float zoom; };
 
@@ -81,7 +85,6 @@ bool ReadBlock(const uint8_t* E, Block& b) {
         std::memcpy(&b.zoomTarget, E + E_ZoomTarget, 4);
         std::memcpy(b.trkOffset, E + E_TrkOffset, 8);
         std::memcpy(&b.trkSteps, E + E_TrkSteps, 2);
-        b.moving = E[E_Moving];
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }
@@ -100,7 +103,6 @@ bool WriteBlock(uint8_t* E, const Block& b) {
         std::memcpy(E + E_ZoomTarget, &b.zoomTarget, 4);
         std::memcpy(E + E_TrkOffset, b.trkOffset, 8);
         std::memcpy(E + E_TrkSteps, &b.trkSteps, 2);
-        E[E_Moving] = b.moving;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }
@@ -338,7 +340,7 @@ void ApplyToLocal(uint8_t* E, const Changes& c, const char* where) {
         if (Clip(cam, c.center)) {                 // order 7: camera = 0x005758D0(point), +0x48D0 = 0
             Put(E, E_Camera, cam, 8);
             const uint8_t zero = 0;
-            Put(E, E_Moving, &zero, 1);
+            Put(E, E_WorldValid, &zero, 1);        // the local view's full redraw at the new camera
             ++g_n.jumps;
             Line("%u %s jump: the session view's centre %.1f,%.1f -> the local camera %.1f,%.1f", RanTick(), where, c.center[0], c.center[1], cam[0],
                  cam[1]);
@@ -606,8 +608,7 @@ void LeaveAll(uint8_t* E, const char* where) {
     if (b.target[0] != kNone) {
         std::memcpy(scam, b.target, 8);            // the move's end (0x004CEBC6): camera = target, targets none
         s.target[0] = s.target[1] = kNone;
-        s.speedMul = 1.0f;
-        s.moving = 0;
+        s.speedMul = 1.0f;                         // (its +0x48D0 = 0 is a redraw: the local view's, R26)
     }
     if (b.zoomTarget != kNone) s.zoomTarget = kNone;
     if (g_tripleIn && (tr.zoom != kCanonZoom || !Same2(tr.viewport, kCanonViewport))) {

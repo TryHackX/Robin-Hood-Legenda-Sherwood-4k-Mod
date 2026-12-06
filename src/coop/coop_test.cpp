@@ -304,8 +304,9 @@ void OnPhaseStart(uint32_t T, uint8_t* E) {
     if (g_mode == M_PLAY && g_camRec && !g_wander && g_track) {
         // the recorded player's camera at this tick (the session camera block is WP-11c's)
         while (g_trackNext + 1 < g_trackCount && g_track[g_trackNext + 1].tick <= rel) ++g_trackNext;
-        if (g_trackNext < g_trackCount && g_track[g_trackNext].tick <= rel) {
+        if (g_trackNext < g_trackCount && g_track[g_trackNext].tick <= rel && std::memcmp(E + 0x4738, g_track[g_trackNext].cam, 8) != 0) {
             std::memcpy(E + 0x4738, g_track[g_trackNext].cam, 8);
+            E[0x48D0] = 0;      // R26: a jump of the local camera - the world surface drawn anew
         }
     }
     if (g_mode == M_REC && g_cmds) {

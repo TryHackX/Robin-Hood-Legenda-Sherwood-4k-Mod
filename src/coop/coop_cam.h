@@ -17,7 +17,7 @@
 // every machine:
 //   +0xD8 followed element, +0x4719 follow flag, +0x45AC waiting order, the targets +0x4748 (clipped) / +0x4750 (raw) /
 //   +0x4758 (speed) / +0x4764 (zoom target) / +0x45B0 / +0x45B4, and what the follow function and the orders write
-//   beside them (+0x476C, +0x477C, +0x48D0); with it the session camera's position and a fixed viewport and zoom
+//   beside them (+0x476C, +0x477C); with it the session camera's position and a fixed viewport and zoom
 //   (canonical: 1280 x 720 at zoom 1.0 - the world view of both laboratory configurations).
 //   * stage 350 kSessionCam "before" (the command phase follows): the local block aside, the session block in; the
 //     camera / viewport / zoom stay the live ones for the commands (coop_cmd puts each command's own view in, §3.3);
@@ -42,7 +42,10 @@
 //     dead (measured) - the local zoom after a load is WP-22's. WP-13 / WP-22 call AfterLoad() at the exact moment
 //     instead (and for a reload with a new RHGame).
 // Not in the block (local, the drawing's): the zoom animation (+0x4768, +0x4790 / 1 - coop_det zeroes those for the
-// tick, +0x48C0), the scroll state (+0x4774, +0x48B8), the camera copy +0x4740.
+// tick, +0x48C0), the scroll state (+0x4774, +0x48B8), the camera copy +0x4740, and (R26, docs\coop\R26.md) +0x48D0
+// "the world surface is valid": only the drawing reads it (0x004C8482), every 0 written in a phase is the local view's
+// full redraw - in the block (until R26) the centring of a player's own command (0x004C7F60 writes 0 and moves the
+// camera, the move stays his) left the old picture under the new camera.
 //
 // Test (laboratory; "co scam ..." and in test mode SHERWOODFIX_COOP_SCAM="tokens" at the process's start):
 //   co scam                      the state: session and local camera, counters

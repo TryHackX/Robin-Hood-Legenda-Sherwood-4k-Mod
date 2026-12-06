@@ -1877,6 +1877,9 @@ bool SetCamera(float x, float y) {
     if (maxY < 0.0f) maxY = 0.0f;
     const float xy[2] = { x < 0.0f ? 0.0f : (x > maxX ? maxX : x), y < 0.0f ? 0.0f : (y > maxY ? maxY : y) };
     GameFn<PFN_SetCamera>(kAddrSetCamera)(E, nullptr, xy);
+    // R26: a jump - the world surface drawn anew at the next frame, as the game's own jumps do (0x004CA7C6, 0x004C7FBE).
+    // SetCameraPosition alone moves the camera only: the rest state then blitted the old picture under the new camera
+    E[0x48D0] = 0;
     return true;
 }
 

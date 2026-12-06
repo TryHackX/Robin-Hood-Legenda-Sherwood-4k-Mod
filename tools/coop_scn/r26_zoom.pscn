@@ -1,0 +1,44 @@
+# r26_zoom.pscn - R26 (docs\coop\R26.md): a camera moved inside a co-op phase without a redraw - the world picture stale
+# under the figures (the LAN test of 2026-12-02: on the client every sprite off the map by one common vector). Fixture F2
+# (Nottingham at night, heroes 1 Robin, 2 Stuteley, 3 Sly, 4 Merlin together at world ~980,3310); both mirrors at
+# 2560x1440 with UIScale 2 and the smooth zoom (tools\out\coop\wp50a\hd_A.ini / hd_B.ini). The stale world guard
+# (src\world_guard.cpp) logs every frame the rest state would draw over another camera's picture ("WorldGuard: hit").
+#   tools\coop_lab.ps1 -Pair -Names A,B -Fixture F2 -LoadSlot Continue -HostRec -Session z1 -PairScenario r26_zoom -Ticks 900
+30   host   co hero 1
+30   client co hero 3
+# 1. the camera away from the heroes: "co cam" (Cmd::SetCamera, in the command stage)
+60   host   co cam 400 2600
+60   client co cam 400 2600
+# 2. the hero's key again: already selected -> the engine's code 19 -> CenterCameraOn 0x004C7F60 in the player's own
+#    command (the move stays on his machine), while the session camera block is in the engine
+100  host   co hero 1
+100  client co hero 3
+115  client shotout r26_client_centred
+115  host   shotout r26_host_centred
+# 3. the smooth zoom at the client: the engine 2.0 -> 1.0 (lupa 1.5) and back (lupa 3); the wheel about the pointer
+150  client lupa 1.5
+190  client lupa 3
+230  client moveto 700 450
+232  client wheel -2
+262  client wheel -2
+292  client wheel 3
+# 4. away and centred again, at the zoom the wheel left
+330  client co cam 1200 2700
+360  client co hero 3
+# 5. the host: the engine's own zoom animation (as a script starts it), then the smooth zoom
+400  host   lupa gameout
+440  host   lupa gamein
+470  host   lupa 2.5
+# 6. a held tick at the client (its own gate, 2 s): a zoom switch and a key meanwhile (the key runs after it)
+500  client co stall 2000
+500  client lupa 1.5
+500  client co hero 3
+560  client lupa 2
+600  host   co cam 400 2600
+640  host   co hero 1
+680  client co cam 400 2600
+720  client co hero 3
+# 7. the Esc menu at the client (the level ticks under it), Esc again, its state
+780  client key 0x01
+820  client key 0x01
+860  client co modal

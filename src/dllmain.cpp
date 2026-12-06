@@ -28,6 +28,7 @@
 #include "ui_scale.h"
 #include "view_zoom.h"
 #include "watchdog.h"
+#include "world_guard.h"
 #include "ddm/ddm.h"
 #include "ddm/ddm_hd.h"
 
@@ -387,6 +388,7 @@ namespace {
         WidescreenPatch::Initialize();
         UiScale::Install();
         ViewZoom::Install();        // after UiScale: it checks the original bytes of CenterCameraOn
+        WorldGuard::Install();      // Update's rest state: a camera moved without a redraw is drawn in full (docs\coop\R26.md)
         SettingsMenu::Install();
         KeyDialog::Install();       // the mod's keys in the game's key screen (Options -> Keyboard)
         SaveThumbs::Install();      // the saves' pictures from the world seen, the date on the load screen

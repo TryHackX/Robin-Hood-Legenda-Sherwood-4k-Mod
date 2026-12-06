@@ -4,6 +4,7 @@
 #include "ddm/ddm_hd.h"
 #include "ui_scale.h"
 #include "view_zoom.h"
+#include "world_guard.h"
 #include "logger.h"
 #include "pattern.h"
 #include <MinHook.h>
@@ -187,6 +188,7 @@ namespace {
         g_OrigSetCameraPosition(thisPtr, edx, pos);
         // Also ensure stored camera coordinates at +0x4738/+0x473C are never negative after rounding
         EnforceSafeCameraBounds(thisPtr, reinterpret_cast<float*>(thisPtr + 0x4738));
+        WorldGuard::NoteSetCamera(_ReturnAddress(), thisPtr);   // who moved the camera (the stale world guard's log)
     }
 
     // ---- full-height world view (docs\HUD_STRIP.md) -------------------------------------------

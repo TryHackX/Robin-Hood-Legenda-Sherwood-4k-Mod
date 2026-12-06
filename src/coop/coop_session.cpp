@@ -15,6 +15,7 @@
 #include "coop_valid.h"
 #include "coop_saveroot.h"
 #include "../config.h"
+#include "../lang.h"
 #include "../logger.h"
 #include "../test_harness.h"
 #include "../ui_scale.h"
@@ -75,7 +76,7 @@ struct Lock {
 //   T_HELLO      client -> host: who I am (kHelloLen; a protocol-1 HELLO of 112 bytes still passes the transport and is
 //                refused with its reason)
 //   T_WELCOME    host -> client: accepted (player number, D0, N of the hash, the host's name, its identity digest)
-//   T_REJECT     host -> client: refused - u8 reason, u8 0, the reason in Polish; the host drops the link
+//   T_REJECT     host -> client: refused - u8 reason, u8 0, the reason in the host's language (lang.h); the host drops the link
 //   T_SYNC_BEGIN host -> client: a SYNC begins (WP-22): its id, the reason, the file's level, size and CRC, the host's
 //                profile fields - the file follows as FILE_* of kind kFileSave (tag0 = the id, tag1 = the level)
 //   T_SYNC_READY client -> host: the SYNC's file is loaded - H0 (core and session camera; total for the log), or why not
@@ -304,7 +305,7 @@ struct ClientSync {
 };
 ClientSync g_cs = {};
 // WP-LAN-2: no silent SYNC stall - the last SYNC that failed and why, for the status line on both screens (coop_lan via
-// GetLanState; Polish ASCII, upper case - the panel's font). "" = none; cleared by an epoch with the others and by the
+// GetLanState; the mod's language, ASCII upper case - the panel's font). "" = none; cleared by an epoch with the others and by the
 // next SYNC (host: a new load's offer; client: SYNC_BEGIN). Game thread.
 char      g_syncFail[112] = {};
 void NoteSyncFail(const char* fmt, ...) {
@@ -317,19 +318,19 @@ void NoteSyncFail(const char* fmt, ...) {
 // SYNC_READY's status (host: what the client said) / SYNC_ABORT's reason (client: what the host said)
 const char* ReadyStatusText(uint8_t st) {
     switch (st) {
-        case RS_FILE:  return "PLIK STANU DOTARL USZKODZONY";
-        case RS_STORE: return "NIE MOZNA ZAPISAC PLIKU STANU";
-        case RS_LOAD:  return "GRA NIE WCZYTALA STANU";
-        case RS_H0:    return "BRAK HASZU H0 PO WCZYTANIU";
-        default:       return "INNY STAN PO WCZYTANIU (H0)";
+        case RS_FILE:  return Lang::T("PLIK STANU DOTARL USZKODZONY", "THE STATE FILE ARRIVED DAMAGED");
+        case RS_STORE: return Lang::T("NIE MOZNA ZAPISAC PLIKU STANU", "THE STATE FILE COULD NOT BE SAVED");
+        case RS_LOAD:  return Lang::T("GRA NIE WCZYTALA STANU", "THE GAME DID NOT LOAD THE STATE");
+        case RS_H0:    return Lang::T("BRAK HASZU H0 PO WCZYTANIU", "NO H0 HASH AFTER THE LOAD");
+        default:       return Lang::T("INNY STAN PO WCZYTANIU (H0)", "DIFFERENT STATE AFTER THE LOAD (H0)");
     }
 }
 const char* AbortReasonText(uint8_t r) {
     switch (r) {
-        case SA_H0:      return "INNY STAN NIZ U GOSPODARZA (H0)";
-        case SA_CLIENT:  return "TEN KOMPUTER NIE WCZYTAL STANU";
-        case SA_TIMEOUT: return "BRAK ODPOWIEDZI W 90 S";
-        default:         return "GOSPODARZ NIE MA HASZU H0";
+        case SA_H0:      return Lang::T("INNY STAN NIZ U GOSPODARZA (H0)", "NOT THE SAME STATE AS THE HOST (H0)");
+        case SA_CLIENT:  return Lang::T("TEN KOMPUTER NIE WCZYTAL STANU", "THIS COMPUTER DID NOT LOAD THE STATE");
+        case SA_TIMEOUT: return Lang::T("BRAK ODPOWIEDZI W 90 S", "NO ANSWER IN 90 S");
+        default:         return Lang::T("GOSPODARZ NIE MA HASZU H0", "THE HOST HAS NO H0 HASH");
     }
 }
 volatile LONG g_syncNowReq = 0;         // host: "co sync now"
@@ -836,7 +837,7 @@ void DivergenceResync(const char* why) {
         ++g_hs.divInWindow;
         ++g_hs.divResyncs;
         AskResync(SR_DIVERGENCE, why);
-        if (g_hs.resyncAsked) Lan::Notice("ROZJAZD STANU - SYNCHRONIZUJE GRE", 3500);    // WP-LAN-3: the client's line comes with SYNC_BEGIN
+        if (g_hs.resyncAsked) Lan::Notice(Lang::T("ROZJAZD STANU - SYNCHRONIZUJE GRE", "OUT OF SYNC - SYNCING THE GAME"), 3500);    // WP-LAN-3: the client's line comes with SYNC_BEGIN
     } else {
         NoteLimited(g_st.anomalies, 5, "a divergence again - %d SYNCs for divergences within %.0f s already: no more (the session waits).",
                     kMaxDivResyncs, kDivWindowMs / 1000.0);
@@ -893,7 +894,7 @@ void CapAfterTick(uint32_t T) {
             if (!g_ls->FirstDivergence(first, fp)) first = mt;
             g_capSt.first = first;
             CapWrite(first, T);
-            if (g_role == NR_CLIENT) Lan::Notice("ROZJAZD STANU - ZAPISUJE DANE DIAGNOSTYCZNE", 3000);
+            if (g_role == NR_CLIENT) Lan::Notice(Lang::T("ROZJAZD STANU - ZAPISUJE DANE DIAGNOSTYCZNE", "OUT OF SYNC - SAVING DIAGNOSTIC DATA"), 3000);
         }
         if (g_role == NR_HOST && !coreTick && g_ls->InEpoch()) ScheduleDivResync("a divergence (the light hash)");
     }
@@ -1384,8 +1385,9 @@ void MyName(char* out, size_t size) {
     if (clean[0]) { std::snprintf(out, size, "%s", clean); return; }
     const char* lab = g_test ? TestHarness::LabName() : nullptr;
     if (lab && lab[0]) { std::snprintf(out, size, "%s", lab); return; }
-    // WP-50a: "Gracz 1" at the host, "Gracz <n+1>" at client n (HELLO goes after AUTH_OK: the number is known)
-    std::snprintf(out, size, "Gracz %d", (g_role == NR_CLIENT ? static_cast<int>(g_me) : 0) + 1);
+    // WP-50a: "Gracz 1" at the host, "Gracz <n+1>" at client n (HELLO goes after AUTH_OK: the number is known); 1.4.1:
+    // "Player <n>" in English (the name is not a part of the identity digest)
+    std::snprintf(out, size, Lang::T("Gracz %d", "Player %d"), (g_role == NR_CLIENT ? static_cast<int>(g_me) : 0) + 1);
 }
 
 bool SendMsg(int slot, uint8_t type, const uint8_t* p, size_t n, const char* what) {
@@ -1470,7 +1472,8 @@ void HostHello(int slot, const uint8_t* m, size_t n) {
     char text[200];
     if (ver != kSessionProto || n != kHelloLen) {
         Logger::Info("Coop: session - HELLO from player %d '%s': session protocol %u (%u bytes).", slot, name, ver, static_cast<unsigned>(n));
-        std::snprintf(text, sizeof(text), "Inna wersja protokolu sesji: gospodarz %u, klient %u - zainstaluj te sama wersje moda.", kSessionProto, ver);
+        std::snprintf(text, sizeof(text), Lang::T("Inna wersja protokolu sesji: gospodarz %u, klient %u - zainstaluj te sama wersje moda.",
+                                                  "Different session protocol: host %u, client %u - install the same version of the mod."), kSessionProto, ver);
         SendReject(slot, RJ_VERSION, text);
         return;
     }
@@ -1483,19 +1486,22 @@ void HostHello(int slot, const uint8_t* m, size_t n) {
                  Get16(m + H_HEIGHT), Get16(m + H_X87), g_id.x87, cpu, m[H_DELAY], Get32(m + H_TICKMS), Get32(m + H_PROF1C), m[H_PROF51],
                  m[H_PROF53], Get16(m + H_EPOCH), static_cast<unsigned long long>(Get64(m + H_DIGEST)));
     if (Get32(m + H_BUILD_CRC) != g_id.buildCrc || Get32(m + H_BUILD_SIZE) != g_id.buildSize) {
-        std::snprintf(text, sizeof(text), "Inna budowa moda (winmm.dll): gospodarz %08X/%u B, klient %08X/%u B - obaj musza miec ten sam plik.",
+        std::snprintf(text, sizeof(text), Lang::T("Inna budowa moda (winmm.dll): gospodarz %08X/%u B, klient %08X/%u B - obaj musza miec ten sam plik.",
+                                                  "Different build of the mod (winmm.dll): host %08X/%u B, client %08X/%u B - both need the same file."),
                       g_id.buildCrc, g_id.buildSize, Get32(m + H_BUILD_CRC), Get32(m + H_BUILD_SIZE));
         SendReject(slot, RJ_BUILD, text);
         return;
     }
     if (Get32(m + H_EXE_CODE) != Get32(me + H_EXE_CODE)) {
-        std::snprintf(text, sizeof(text), "Inny Game.exe (kod i dane programu): gospodarz %08X, klient %08X - potrzebna ta sama wersja gry (GOG).",
+        std::snprintf(text, sizeof(text), Lang::T("Inny Game.exe (kod i dane programu): gospodarz %08X, klient %08X - potrzebna ta sama wersja gry (GOG).",
+                                                  "Different Game.exe (program code and data): host %08X, client %08X - the same version of the game is needed (GOG)."),
                       Get32(me + H_EXE_CODE), Get32(m + H_EXE_CODE));
         SendReject(slot, RJ_EXE, text);
         return;
     }
     if (Get16(m + H_LANG) != Get16(me + H_LANG)) {
-        std::snprintf(text, sizeof(text), "Inny jezyk gry: gospodarz %u, klient %u - obaj musza miec ta sama wersje jezykowa.", Get16(me + H_LANG),
+        std::snprintf(text, sizeof(text), Lang::T("Inny jezyk gry: gospodarz %u, klient %u - obaj musza miec ta sama wersje jezykowa.",
+                                                  "Different game language: host %u, client %u - both need the same language version."), Get16(me + H_LANG),
                       Get16(m + H_LANG));
         SendReject(slot, RJ_LANG, text);
         return;
@@ -1504,7 +1510,7 @@ void HostHello(int slot, const uint8_t* m, size_t n) {
         int g = 0;
         while (g < kGroups && Get64(m + H_GROUPS + 8 * g) == Get64(me + H_GROUPS + 8 * g)) ++g;
         char group[40];
-        std::snprintf(group, sizeof(group), "%s", g < kGroups ? GroupName(g) : "liczba plikow");
+        std::snprintf(group, sizeof(group), "%s", g < kGroups ? GroupName(g) : Lang::T("liczba plikow", "number of files"));
         if (g == 9 || g == 10) {        // the language folder's groups: its real name
             char* lt = std::strstr(group, "<lang>");
             if (lt) {
@@ -1513,7 +1519,8 @@ void HostHello(int slot, const uint8_t* m, size_t n) {
                 std::snprintf(lt, sizeof(group) - static_cast<size_t>(lt - group), "%u%s", Get16(me + H_LANG), tail);
             }
         }
-        std::snprintf(text, sizeof(text), "Inne pliki danych gry w %s (gospodarz %016llX, klient %016llX; plikow %u / %u) - potrzebna ta sama instalacja.",
+        std::snprintf(text, sizeof(text), Lang::T("Inne pliki danych gry w %s (gospodarz %016llX, klient %016llX; plikow %u / %u) - potrzebna ta sama instalacja.",
+                                                  "Different game data files in %s (host %016llX, client %016llX; files %u / %u) - the same installation is needed."),
                       group, static_cast<unsigned long long>(g < kGroups ? Get64(me + H_GROUPS + 8 * g) : Get64(me + H_MANIFEST)),
                       static_cast<unsigned long long>(g < kGroups ? Get64(m + H_GROUPS + 8 * g) : Get64(m + H_MANIFEST)), Get32(me + H_FILES),
                       Get32(m + H_FILES));
@@ -1521,7 +1528,8 @@ void HostHello(int slot, const uint8_t* m, size_t n) {
         return;
     }
     if (m[H_RENDERER] != 1 || me[H_RENDERER] != 1) {
-        std::snprintf(text, sizeof(text), "Renderer musi byc 1 u obu (gospodarz %u, klient %u) - ustaw Renderer=1 w SherwoodFix.ini.", me[H_RENDERER],
+        std::snprintf(text, sizeof(text), Lang::T("Renderer musi byc 1 u obu (gospodarz %u, klient %u) - ustaw Renderer=1 w SherwoodFix.ini.",
+                                                  "Renderer must be 1 on both (host %u, client %u) - set Renderer=1 in SherwoodFix.ini."), me[H_RENDERER],
                       m[H_RENDERER]);
         SendReject(slot, RJ_SETTINGS, text);
         return;
@@ -1529,8 +1537,8 @@ void HostHello(int slot, const uint8_t* m, size_t n) {
     // WP-INT-1 (protocol 4): FullHeightView / UIScale may differ - the simulation's camera limits use the canonical band
     // (widescreen_patch SetCoopSimBand); the local bands are in the HELLO line of the log
     if (IdentityDigest(m) != g_id.digest) {             // (every hard field compared above; a guard for a field added later)
-        std::snprintf(text, sizeof(text), "Inna tozsamosc (%016llX, gospodarz %016llX).", static_cast<unsigned long long>(IdentityDigest(m)),
-                      static_cast<unsigned long long>(g_id.digest));
+        std::snprintf(text, sizeof(text), Lang::T("Inna tozsamosc (%016llX, gospodarz %016llX).", "Different identity (%016llX, host %016llX)."),
+                      static_cast<unsigned long long>(IdentityDigest(m)), static_cast<unsigned long long>(g_id.digest));
         SendReject(slot, RJ_SETTINGS, text);
         return;
     }
@@ -1743,7 +1751,8 @@ bool HostAloneNoH0(Tick::Info& t, const Sync::LoadInfo& li) {
     }
     Logger::Warn("Coop: session - H0 of the host's load %u ('%s') was NOT taken (%s) - no SYNC from it: %d client(s) told at once (SYNC_ABORT 4), "
                  "the host's epoch begins alone; its next load tries again.", li.serial, li.file, li.h0Why[0] ? li.h0Why : "?", told);
-    NoteSyncFail("GOSPODARZ: BRAK HASZU H0 (%s) - GRASZ SAM; WCZYTAJ ZAPIS PONOWNIE", li.h0Why[0] ? li.h0Why : "?");
+    NoteSyncFail(Lang::T("GOSPODARZ: BRAK HASZU H0 (%s) - GRASZ SAM; WCZYTAJ ZAPIS PONOWNIE", "HOST: NO H0 HASH (%s) - YOU PLAY ALONE; LOAD THE SAVE AGAIN"),
+                 li.h0Why[0] ? li.h0Why : "?");
     EpochPlan plan{};
     plan.epoch = NextEpochNumber(1);
     plan.members = 1;
@@ -1891,7 +1900,8 @@ bool HostTryStart(Tick::Info& t) {
                 SendMsg(s, T_SYNC_ABORT, a, sizeof(a), "SYNC_ABORT");
                 Logger::Warn("Coop: session - player %d gave no SYNC_READY for SYNC %u within %.0f s - the epoch begins without him (PARK).", s, ps.id,
                              kSyncTimeoutMs / 1000.0);
-                NoteSyncFail("GRACZ %d NIE ODPOWIEDZIAL W 90 S - GRASZ SAM; WCZYTAJ ZAPIS, BY SPROBOWAC PONOWNIE", s);
+                NoteSyncFail(Lang::T("GRACZ %d NIE ODPOWIEDZIAL W 90 S - GRASZ SAM; WCZYTAJ ZAPIS, BY SPROBOWAC PONOWNIE",
+                                     "PLAYER %d DID NOT ANSWER IN 90 S - YOU PLAY ALONE; LOAD A SAVE TO TRY AGAIN"), s);
             } else {
                 waiting = true;
             }
@@ -1906,8 +1916,9 @@ bool HostTryStart(Tick::Info& t) {
             const bool retry = ps.retries < 1 && (ps.status == RS_OK || ps.status == RS_FILE);
             uint8_t a[kSyncAbortLen] = {};
             a[0] = ps.status != RS_OK ? SA_CLIENT : SA_H0;
-            if (retry) NoteSyncFail("GRACZ %d: %s - PONOWNA PROBA", s, ReadyStatusText(ps.status));
-            else NoteSyncFail("GRACZ %d: %s - GRASZ SAM; WCZYTAJ ZAPIS, BY SPROBOWAC PONOWNIE", s, ReadyStatusText(ps.status));
+            if (retry) NoteSyncFail(Lang::T("GRACZ %d: %s - PONOWNA PROBA", "PLAYER %d: %s - TRYING AGAIN"), s, ReadyStatusText(ps.status));
+            else NoteSyncFail(Lang::T("GRACZ %d: %s - GRASZ SAM; WCZYTAJ ZAPIS, BY SPROBOWAC PONOWNIE", "PLAYER %d: %s - YOU PLAY ALONE; LOAD A SAVE TO TRY AGAIN"),
+                              s, ReadyStatusText(ps.status));
             a[1] = retry ? 1 : 0;
             Put32(a + 4, li.crc);
             Put64(a + 8, li.h0Core);
@@ -2055,13 +2066,14 @@ void ClientReady(bool failuresOnly = false) {
     Sync::LoadInfo li{};
     if (!Sync::LastLoad(li) || li.serial <= g_cs.loadSerialBefore || _stricmp(li.file, Sync::kSyncSlot) != 0 || li.crc != g_cs.crc) return;
     if (!li.ok) {
-        NoteSyncFail("GRA NIE WCZYTALA STANU GOSPODARZA - CZEKAM NA PONOWNA PROBE GOSPODARZA");
+        NoteSyncFail("%s", Lang::T("GRA NIE WCZYTALA STANU GOSPODARZA - CZEKAM NA PONOWNA PROBE GOSPODARZA",
+                                   "THE GAME DID NOT LOAD THE HOST STATE - WAITING FOR THE HOST TO RETRY"));
         SendReady(RS_LOAD, &li);
         return;
     }
     if (!li.h0Valid) {
         if (!li.h0Tried) return;                // H0 still to come (the load gate)
-        NoteSyncFail("BRAK HASZU H0 PO WCZYTANIU (%s)", li.h0Why[0] ? li.h0Why : "?");
+        NoteSyncFail(Lang::T("BRAK HASZU H0 PO WCZYTANIU (%s)", "NO H0 HASH AFTER THE LOAD (%s)"), li.h0Why[0] ? li.h0Why : "?");
         SendReady(RS_H0, &li);
         return;
     }
@@ -2099,7 +2111,7 @@ void ClientBegin(const uint8_t* m) {
     char lv[3] = { static_cast<char>(level & 0xFF), static_cast<char>((level >> 8) & 0xFF), 0 };
     Logger::Info("Coop: session - SYNC_BEGIN %u from the host (%s): level %s, %u bytes, CRC %08X, its profile +0x1C=%u +0x53=%u - the epoch ended, the file "
                  "comes.", id, SyncReasonText(reason), lv, size, g_cs.crc, g_cs.v1C, g_cs.v53);
-    if (reason == SR_DIVERGENCE) Lan::Notice("ROZJAZD STANU - GOSPODARZ SYNCHRONIZUJE GRE", 3500);   // WP-LAN-3: both screens
+    if (reason == SR_DIVERGENCE) Lan::Notice(Lang::T("ROZJAZD STANU - GOSPODARZ SYNCHRONIZUJE GRE", "OUT OF SYNC - THE HOST SYNCS THE GAME"), 3500);   // WP-LAN-3: both screens
     LsLine("E sync-begin id=%u reason=%u level=%s size=%u\n", id, reason, lv, size);
 }
 
@@ -2284,7 +2296,7 @@ void OnNetInput(const NetEvent& ev) {
 // host: the name of player s for the status line (before his Peer is cleared)
 void NoteGone(int s, int kind) {
     CleanName(g_peer[s].name, g_goneName, sizeof(g_goneName));
-    if (!g_goneName[0]) std::snprintf(g_goneName, sizeof(g_goneName), "Gracz %d", s + 1);
+    if (!g_goneName[0]) std::snprintf(g_goneName, sizeof(g_goneName), Lang::T("Gracz %d", "Player %d"), s + 1);
     g_goneKind = kind;
     g_goneMs = NowMs();
 }
@@ -2555,7 +2567,8 @@ void ClientEvent(const NetEvent& ev) {
             g_endKindNext = ev.kind == NetEventKind::JoinFailed ? 1 : 2;
             g_endReasonNext = ev.a;
             std::snprintf(g_stopWhy, sizeof(g_stopWhy), "%s: %s/%u%s", ev.kind == NetEventKind::JoinFailed ? "joining failed" : "left the session",
-                          Net::ReasonText(r), ev.b, r == NetReason::AuthFailed ? " - zle haslo albo gospodarz odrzuca polaczenia" : "");
+                          Net::ReasonText(r), ev.b, r == NetReason::AuthFailed ? Lang::T(" - zle haslo albo gospodarz odrzuca polaczenia",
+                                                                                         " - wrong password or the host refuses connections") : "");
             g_stopReq = true;
             Logger::Warn("Coop: session - %s.", g_stopWhy);
             break;
@@ -2573,7 +2586,8 @@ void ClientEvent(const NetEvent& ev) {
                 if (Get16(m) != kSessionProto || ev.data.size() != kWelcomeLen || m[W_PLAYER] != g_me) {
                     Logger::Warn("Coop: session - WELCOME with protocol %u (%u bytes) / player %u (this side %u / %u) - the session leaves.",
                                  static_cast<unsigned>(Get16(m)), static_cast<unsigned>(ev.data.size()), m[W_PLAYER], kSessionProto, g_me);
-                    std::snprintf(g_stopWhy, sizeof(g_stopWhy), "Inna wersja protokolu sesji u gospodarza (%u, tu %u) - zainstaluj te sama wersje moda.",
+                    std::snprintf(g_stopWhy, sizeof(g_stopWhy), Lang::T("Inna wersja protokolu sesji u gospodarza (%u, tu %u) - zainstaluj te sama wersje moda.",
+                                                                        "Different session protocol at the host (%u, here %u) - install the same version of the mod."),
                                   static_cast<unsigned>(Get16(m)), kSessionProto);
                     g_endKindNext = 3;
                     g_stopReq = true;
@@ -2585,7 +2599,8 @@ void ClientEvent(const NetEvent& ev) {
                     Logger::Warn("Coop: session - WELCOME from the host '%s' with identity digest %016llX, this machine %016llX - the host did not "
                                  "check the handshake: the session leaves.", g_hostName, static_cast<unsigned long long>(hd),
                                  static_cast<unsigned long long>(g_id.digest));
-                    std::snprintf(g_stopWhy, sizeof(g_stopWhy), "Gospodarz ma inna gre, dane albo ustawienia (tozsamosc %016llX, tu %016llX).",
+                    std::snprintf(g_stopWhy, sizeof(g_stopWhy), Lang::T("Gospodarz ma inna gre, dane albo ustawienia (tozsamosc %016llX, tu %016llX).",
+                                                                        "The host has a different game, data or settings (identity %016llX, here %016llX)."),
                                   static_cast<unsigned long long>(hd), static_cast<unsigned long long>(g_id.digest));
                     g_endKindNext = 3;
                     g_stopReq = true;
@@ -2636,8 +2651,8 @@ void ClientEvent(const NetEvent& ev) {
                 // WP-LAN-2: the reason on this screen too (this machine's own words when it was its failure)
                 char why[sizeof(g_syncFail)];
                 std::snprintf(why, sizeof(why), "%s", (a[0] == SA_CLIENT && g_syncFail[0]) ? g_syncFail : AbortReasonText(a[0]));
-                if (a[1]) NoteSyncFail("%.70s - PONOWNA PROBA", why);
-                else NoteSyncFail("%.60s - GOSPODARZ GRA SAM; PONOWI PRZY SWOIM WCZYTANIU", why);
+                if (a[1]) NoteSyncFail(Lang::T("%.70s - PONOWNA PROBA", "%.70s - TRYING AGAIN"), why);
+                else NoteSyncFail(Lang::T("%.60s - GOSPODARZ GRA SAM; PONOWI PRZY SWOIM WCZYTANIU", "%.60s - HOST PLAYS ALONE, TRIES AGAIN AT THE NEXT LOAD"), why);
             } else if (ev.type == T_PARK && ev.data.size() == kParkLen) {
                 g_cs.pending = false;
                 ++g_nc.parks;
@@ -2742,7 +2757,8 @@ void NetStart(LONG req) {
     }
     if (GamepadMode()) {
         // WP-44 (§5.1): the gamepad object keeps its own copy of the translator pointer and calls the engine outside the events
-        std::snprintf(g_netEnd, sizeof(g_netEnd), "GRA URUCHOMIONA Z -GAMEPAD - CO-OP TEGO NIE OBSLUGUJE; URUCHOM BEZ TEJ OPCJI");
+        std::snprintf(g_netEnd, sizeof(g_netEnd), "%s", Lang::T("GRA URUCHOMIONA Z -GAMEPAD - CO-OP TEGO NIE OBSLUGUJE; URUCHOM BEZ TEJ OPCJI",
+                                                                "GAME STARTED WITH -GAMEPAD - CO-OP DOES NOT SUPPORT IT; START WITHOUT THIS OPTION"));
         Logger::Warn("Coop: session - co %s refused: the game was started with -GAMEPAD, which co-op does not support (docs\\COOP_PLAN.md §5.1).",
                      host ? "host" : "join");
         g_endKind = 3;
@@ -3758,7 +3774,7 @@ void PlayerName(int player, char* out, size_t size) {
     char clean[16];
     CleanName(raw, clean, sizeof(clean));
     if (clean[0]) std::snprintf(out, size, "%s", clean);
-    else std::snprintf(out, size, "Gracz %d", player + 1);
+    else std::snprintf(out, size, Lang::T("Gracz %d", "Player %d"), player + 1);
 }
 
 void RefuseSender(int player, uint8_t reason, const char* why) {

@@ -9,6 +9,7 @@
 #include "coop_marks.h"
 #include "coop_flow.h"
 #include "coop_valid.h"
+#include "../lang.h"
 #include "../logger.h"
 #include "../settings_menu.h"
 
@@ -131,15 +132,18 @@ void BuildText(const Session::LanState& s) {
         // WP-44: never a session from a process with administrator rights (the host never; a client without AllowElevated=1).
         // 1.4.0: the public archive's launcher URUCHOM_COOP.CMD (the LAN test package's scripts start the game without
         // the rights anyway); kept about as long as the old line - the status line is one row of the panel's letters
-        SetText(42, kRed, "CO-OP WYLACZONE - GRA JAKO ADMINISTRATOR: URUCHOM PRZEZ URUCHOM_COOP.CMD ALBO ODZNACZ 'URUCHOM JAKO "
-                          "ADMINISTRATOR' (WLASCIWOSCI GAME.EXE)");
+        SetText(42, kRed, "%s", Lang::T("CO-OP WYLACZONE - GRA JAKO ADMINISTRATOR: URUCHOM PRZEZ URUCHOM_COOP.CMD ALBO ODZNACZ 'URUCHOM JAKO "
+                                        "ADMINISTRATOR' (WLASCIWOSCI GAME.EXE)",
+                                        "CO-OP OFF - GAME RUNS AS ADMINISTRATOR: START IT WITH URUCHOM_COOP.CMD OR UNTICK 'RUN AS "
+                                        "ADMINISTRATOR' (GAME.EXE PROPERTIES)"));
         return;
     }
     char gone[24];                                                  // WP-43: who left / was lost (upper case: the panel's letters)
     std::snprintf(gone, sizeof(gone), "%s", s.goneName);
     for (char* q = gone; *q; ++q) if (*q >= 'a' && *q <= 'z') *q = static_cast<char>(*q - 'a' + 'A');
     if (g_host && s.role == 1 && s.graceLeftMs) {
-        SetText(43, kYellow, "CO-OP: %s ROZLACZONY - GRA RUSZY BEZ NIEGO ZA %u S", gone, (s.graceLeftMs + 999u) / 1000u);
+        SetText(43, kYellow, Lang::T("CO-OP: %s ROZLACZONY - GRA RUSZY BEZ NIEGO ZA %u S", "CO-OP: %s DISCONNECTED - THE GAME GOES ON WITHOUT THEM IN %u S"),
+                gone, (s.graceLeftMs + 999u) / 1000u);
         return;
     }
     const int me = Session::LocalPlayer();
@@ -152,17 +156,25 @@ void BuildText(const Session::LanState& s) {
             const unsigned sec = (s.waitMs + 500u) / 1000u;
             const uint8_t st = (p >= 0 && p < 4) ? s.status[p] : 0;
             NameOf(p, who, sizeof(who));
-            if (st == ValidProto::ST_CHOOSING) SetText(3, kYellow, "CO-OP: GOSPODARZ WYBIERA... (%u S)", sec);
-            else if (st == ValidProto::ST_GOING_ON) SetText(4, kYellow, "CO-OP: GOSPODARZ PRZECHODZI DALEJ - CZEKAJ (%u S)", sec);
-            else if (st == ValidProto::ST_READING) SetText(5, kYellow, "CO-OP: CZEKAM NA: %s - CZYTA OKNO (%u S)", who, sec);
-            else if (who[0]) SetText(1, kYellow, "CO-OP: CZEKAM NA: %s (%u S)", who, sec);
-            else SetText(1, kYellow, "CO-OP: CZEKAM NA DRUGIEGO GRACZA (%u S)", sec);
+            if (st == ValidProto::ST_CHOOSING) SetText(3, kYellow, Lang::T("CO-OP: GOSPODARZ WYBIERA... (%u S)", "CO-OP: HOST IS CHOOSING... (%u S)"), sec);
+            else if (st == ValidProto::ST_GOING_ON) SetText(4, kYellow, Lang::T("CO-OP: GOSPODARZ PRZECHODZI DALEJ - CZEKAJ (%u S)",
+                                                                                "CO-OP: HOST IS MOVING ON - WAIT (%u S)"), sec);
+            else if (st == ValidProto::ST_READING) SetText(5, kYellow, Lang::T("CO-OP: CZEKAM NA: %s - CZYTA OKNO (%u S)",
+                                                                               "CO-OP: WAITING FOR: %s - READING (%u S)"), who, sec);
+            else if (who[0]) SetText(1, kYellow, Lang::T("CO-OP: CZEKAM NA: %s (%u S)", "CO-OP: WAITING FOR: %s (%u S)"), who, sec);
+            else SetText(1, kYellow, Lang::T("CO-OP: CZEKAM NA DRUGIEGO GRACZA (%u S)", "CO-OP: WAITING FOR THE OTHER PLAYER (%u S)"), sec);
             return;
         }
-        if (!g_host && Flow::ClientWaitsForHost()) { SetText(6, kYellow, "CO-OP: GOSPODARZ WYBIERA - ODPOWIADA ZA OBU"); return; }
-        if (!g_host && s.status[0] == ValidProto::ST_CHOOSING) { SetText(7, kYellow, "CO-OP: GOSPODARZ WYBIERA..."); return; }
-        if (reading) { SetText(8, kWhite, "CO-OP: PRZECZYTAJ I ZAMKNIJ OKNO - DRUGI GRACZ CZEKA"); return; }
-        SetText(2, kGreen, "CO-OP: GRA - D=%d, PING %u MS", s.delay, s.rttMs);
+        if (!g_host && Flow::ClientWaitsForHost()) {
+            SetText(6, kYellow, "%s", Lang::T("CO-OP: GOSPODARZ WYBIERA - ODPOWIADA ZA OBU", "CO-OP: HOST IS CHOOSING - ANSWERS FOR YOU BOTH"));
+            return;
+        }
+        if (!g_host && s.status[0] == ValidProto::ST_CHOOSING) { SetText(7, kYellow, "%s", Lang::T("CO-OP: GOSPODARZ WYBIERA...", "CO-OP: HOST IS CHOOSING...")); return; }
+        if (reading) {
+            SetText(8, kWhite, "%s", Lang::T("CO-OP: PRZECZYTAJ I ZAMKNIJ OKNO - DRUGI GRACZ CZEKA", "CO-OP: READ AND CLOSE THE WINDOW - THE OTHER PLAYER WAITS"));
+            return;
+        }
+        SetText(2, kGreen, Lang::T("CO-OP: GRA - D=%d, PING %u MS", "CO-OP: PLAYING - D=%d, PING %u MS"), s.delay, s.rttMs);
         return;
     }
     if (g_host) {
@@ -170,30 +182,36 @@ void BuildText(const Session::LanState& s) {
             const int p = FirstBit(s.syncWaitMask);
             NameOf(p, who, sizeof(who));
             const bool goneShown = s.goneAgoMs < 15000u;
-            if (s.lost > 0) SetText(10, kYellow, "CO-OP: %s ROZLACZONY - GRASZ DALEJ, MIEJSCE CZEKA NA POWROT (%u S)", gone[0] ? gone : "GRACZ",
-                                    (s.returnLeftMs + 999u) / 1000u);
-            else if (s.syncing && reading) SetText(31, kWhite, "CO-OP: PRZECZYTAJ I ZAMKNIJ OKNO - GRA RUSZY, GDY ZAMKNIE KAZDY");
+            if (s.lost > 0) SetText(10, kYellow, Lang::T("CO-OP: %s ROZLACZONY - GRASZ DALEJ, MIEJSCE CZEKA NA POWROT (%u S)",
+                                                         "CO-OP: %s DISCONNECTED - YOU PLAY ON, THEIR PLACE IS KEPT (%u S)"),
+                                    gone[0] ? gone : Lang::T("GRACZ", "PLAYER"), (s.returnLeftMs + 999u) / 1000u);
+            else if (s.syncing && reading) SetText(31, kWhite, "%s", Lang::T("CO-OP: PRZECZYTAJ I ZAMKNIJ OKNO - GRA RUSZY, GDY ZAMKNIE KAZDY",
+                                                                             "CO-OP: READ AND CLOSE THE WINDOW - THE GAME GOES ON WHEN EVERYONE HAS CLOSED IT"));
             else if (s.syncing && s.syncOwnReady && p >= 0 && p < 4 && s.status[p] == ValidProto::ST_READING)
-                SetText(32, kYellow, "CO-OP: CZEKAM NA: %s - CZYTA OKNO", who);
-            else if (s.syncing && s.syncOwnReady && p >= 0) SetText(33, kYellow, "CO-OP: CZEKAM NA: %s - WCZYTUJE", who);
-            else if (s.syncing) SetText(11, kYellow, "CO-OP: SYNCHRONIZACJA...");
-            else if (s.syncFail[0]) SetText(19, kRed, "CO-OP: SYNC NIEUDANY - %s", s.syncFail);      // WP-LAN-2: why, never a silent stall
-            else if (s.authed > 0) SetText(12, kYellow, "CO-OP: GRACZ SIE LACZY...");
-            else if (s.welcomed > 0 && Cmd::LevelActive()) SetText(18, kYellow, "CO-OP: GRACZ POLACZONY - ZAMKNIJ MENU PAUZY (KONTYNUUJ)");
-            else if (s.welcomed > 0) SetText(13, kYellow, "CO-OP: GRACZ POLACZONY - WCZYTAJ ZAPIS MISJI");
-            else if (s.inEpoch && goneShown && s.goneKind == 1) SetText(44, kYellow, "CO-OP: %s WYSZEDL Z GRY - GRASZ DALEJ SAM", gone);
-            else if (s.inEpoch && goneShown && s.goneKind == 4) SetText(45, kYellow, "CO-OP: %s NIE WROCIL - MIEJSCE WOLNE, GRASZ SAM", gone);
-            else if (s.inEpoch) SetText(14, kWhite, "CO-OP: GRASZ SAM - PORT %d", c.port);
-            else SetText(15, kYellow, "CO-OP: CZEKAM NA GRACZA - PORT %d", c.port);
+                SetText(32, kYellow, Lang::T("CO-OP: CZEKAM NA: %s - CZYTA OKNO", "CO-OP: WAITING FOR: %s - READING"), who);
+            else if (s.syncing && s.syncOwnReady && p >= 0) SetText(33, kYellow, Lang::T("CO-OP: CZEKAM NA: %s - WCZYTUJE", "CO-OP: WAITING FOR: %s - LOADING"), who);
+            else if (s.syncing) SetText(11, kYellow, "%s", Lang::T("CO-OP: SYNCHRONIZACJA...", "CO-OP: SYNCING..."));
+            else if (s.syncFail[0]) SetText(19, kRed, Lang::T("CO-OP: SYNC NIEUDANY - %s", "CO-OP: SYNC FAILED - %s"), s.syncFail);      // WP-LAN-2: why, never a silent stall
+            else if (s.authed > 0) SetText(12, kYellow, "%s", Lang::T("CO-OP: GRACZ SIE LACZY...", "CO-OP: PLAYER CONNECTING..."));
+            else if (s.welcomed > 0 && Cmd::LevelActive()) SetText(18, kYellow, "%s", Lang::T("CO-OP: GRACZ POLACZONY - ZAMKNIJ MENU PAUZY (KONTYNUUJ)",
+                                                                                              "CO-OP: PLAYER CONNECTED - CLOSE THE PAUSE MENU (CONTINUE)"));
+            else if (s.welcomed > 0) SetText(13, kYellow, "%s", Lang::T("CO-OP: GRACZ POLACZONY - WCZYTAJ ZAPIS MISJI", "CO-OP: PLAYER CONNECTED - LOAD A MISSION SAVE"));
+            else if (s.inEpoch && goneShown && s.goneKind == 1) SetText(44, kYellow, Lang::T("CO-OP: %s WYSZEDL Z GRY - GRASZ DALEJ SAM",
+                                                                                             "CO-OP: %s LEFT THE GAME - YOU PLAY ON ALONE"), gone);
+            else if (s.inEpoch && goneShown && s.goneKind == 4) SetText(45, kYellow, Lang::T("CO-OP: %s NIE WROCIL - MIEJSCE WOLNE, GRASZ SAM",
+                                                                                             "CO-OP: %s DID NOT RETURN - PLACE FREE, YOU PLAY ALONE"), gone);
+            else if (s.inEpoch) SetText(14, kWhite, Lang::T("CO-OP: GRASZ SAM - PORT %d", "CO-OP: YOU PLAY ALONE - PORT %d"), c.port);
+            else SetText(15, kYellow, Lang::T("CO-OP: CZEKAM NA GRACZA - PORT %d", "CO-OP: WAITING FOR PLAYER - PORT %d"), c.port);
             return;
         }
         if (s.ends > 0) {
             char why[120];
             Clean(s.endText, why, sizeof(why));
-            SetText(16, kRed, "CO-OP: SESJA ZAKONCZONA - %s", why);
+            SetText(16, kRed, Lang::T("CO-OP: SESJA ZAKONCZONA - %s", "CO-OP: SESSION ENDED - %s"), why);
             return;
         }
-        SetText(17, kWhite, "CO-OP GOSPODARZ: WCZYTAJ ZAPIS MISJI - SESJA OTWORZY SIE SAMA");
+        SetText(17, kWhite, "%s", Lang::T("CO-OP GOSPODARZ: WCZYTAJ ZAPIS MISJI - SESJA OTWORZY SIE SAMA",
+                                          "CO-OP HOST: LOAD A MISSION SAVE - THE SESSION OPENS BY ITSELF"));
         return;
     }
     // client
@@ -205,34 +223,44 @@ void BuildText(const Session::LanState& s) {
         NameOf(0, who, sizeof(who));
         bool inPhase = false;
         const bool dialogs = Cmd::OpenDialogs(&inPhase) > 0 && !inPhase;     // a dialog of the player's own (the pause menu)
-        if (s.lost) SetText(21, kYellow, "CO-OP: POLACZENIE Z GOSPODARZEM UTRACONE - PROBUJE WROCIC (%u S)",
+        if (s.lost) SetText(21, kYellow, Lang::T("CO-OP: POLACZENIE Z GOSPODARZEM UTRACONE - PROBUJE WROCIC (%u S)",
+                                                 "CO-OP: CONNECTION TO THE HOST LOST - TRYING TO RETURN (%u S)"),
                             s.hostLostMs < 15000u ? (15000u - s.hostLostMs + 999u) / 1000u : 0u);
-        else if (s.syncing && s.syncWaitMask && s.status[0] == ValidProto::ST_READING) SetText(34, kYellow, "CO-OP: CZEKAM NA: %s - CZYTA OKNO", who);
-        else if (s.syncing && s.syncWaitMask) SetText(35, kYellow, "CO-OP: CZEKAM NA: %s", who);
-        else if (s.syncing && reading) SetText(36, kWhite, "CO-OP: PRZECZYTAJ I ZAMKNIJ OKNO - GRA RUSZY, GDY ZAMKNIE KAZDY");
-        else if (s.syncing && Cmd::LevelActive() && dialogs) SetText(29, kYellow, "CO-OP: SYNCHRONIZACJA - W MENU PAUZY KLIKNIJ KONTYNUUJ");
-        else if (s.syncing) SetText(22, kYellow, "CO-OP: SYNCHRONIZACJA - WCZYTUJE STAN GOSPODARZA");
-        else if (s.syncFail[0]) SetText(30, kRed, "CO-OP: SYNC NIEUDANY - %s", s.syncFail);      // WP-LAN-2: why, never a silent stall
-        else if (Flow::ClientMissionEnded() && s.status[0] == ValidProto::ST_CHOOSING) SetText(37, kYellow, "CO-OP: MISJA ZAKONCZONA - GOSPODARZ WYBIERA...");
-        else if (Flow::ClientMissionEnded()) SetText(38, kYellow, "CO-OP: MISJA ZAKONCZONA - CZEKAM NA: %s", who);
-        else if (s.inEpoch) SetText(23, kWhite, "CO-OP: GRA - GOSPODARZ SAM");
-        else if (s.welcomed && s.status[0] == ValidProto::ST_CHOOSING) SetText(39, kYellow, "CO-OP: GOSPODARZ WYBIERA...");
-        else if (s.welcomed && s.status[0] == ValidProto::ST_GOING_ON) SetText(41, kYellow, "CO-OP: GOSPODARZ PRZECHODZI DALEJ - CZEKAJ");
-        else if (s.welcomed) SetText(24, kYellow, "CO-OP: POLACZONO - CZEKAM NA GOSPODARZA");
-        else SetText(25, kYellow, "CO-OP: LACZENIE Z %s:%d (PROBA %u)", c.address[0] ? c.address : "127.0.0.1", c.port, g_tries);
+        else if (s.syncing && s.syncWaitMask && s.status[0] == ValidProto::ST_READING)
+            SetText(34, kYellow, Lang::T("CO-OP: CZEKAM NA: %s - CZYTA OKNO", "CO-OP: WAITING FOR: %s - READING"), who);
+        else if (s.syncing && s.syncWaitMask) SetText(35, kYellow, Lang::T("CO-OP: CZEKAM NA: %s", "CO-OP: WAITING FOR: %s"), who);
+        else if (s.syncing && reading) SetText(36, kWhite, "%s", Lang::T("CO-OP: PRZECZYTAJ I ZAMKNIJ OKNO - GRA RUSZY, GDY ZAMKNIE KAZDY",
+                                                                         "CO-OP: READ AND CLOSE THE WINDOW - THE GAME GOES ON WHEN EVERYONE HAS CLOSED IT"));
+        else if (s.syncing && Cmd::LevelActive() && dialogs) SetText(29, kYellow, "%s", Lang::T("CO-OP: SYNCHRONIZACJA - W MENU PAUZY KLIKNIJ KONTYNUUJ",
+                                                                                                "CO-OP: SYNCING - CLICK CONTINUE IN THE PAUSE MENU"));
+        else if (s.syncing) SetText(22, kYellow, "%s", Lang::T("CO-OP: SYNCHRONIZACJA - WCZYTUJE STAN GOSPODARZA", "CO-OP: SYNCING - LOADING THE STATE OF THE HOST"));
+        else if (s.syncFail[0]) SetText(30, kRed, Lang::T("CO-OP: SYNC NIEUDANY - %s", "CO-OP: SYNC FAILED - %s"), s.syncFail);      // WP-LAN-2: why, never a silent stall
+        else if (Flow::ClientMissionEnded() && s.status[0] == ValidProto::ST_CHOOSING)
+            SetText(37, kYellow, "%s", Lang::T("CO-OP: MISJA ZAKONCZONA - GOSPODARZ WYBIERA...", "CO-OP: MISSION OVER - HOST IS CHOOSING..."));
+        else if (Flow::ClientMissionEnded()) SetText(38, kYellow, Lang::T("CO-OP: MISJA ZAKONCZONA - CZEKAM NA: %s", "CO-OP: MISSION OVER - WAITING FOR: %s"), who);
+        else if (s.inEpoch) SetText(23, kWhite, "%s", Lang::T("CO-OP: GRA - GOSPODARZ SAM", "CO-OP: PLAYING - HOST ALONE"));
+        else if (s.welcomed && s.status[0] == ValidProto::ST_CHOOSING) SetText(39, kYellow, "%s", Lang::T("CO-OP: GOSPODARZ WYBIERA...", "CO-OP: HOST IS CHOOSING..."));
+        else if (s.welcomed && s.status[0] == ValidProto::ST_GOING_ON)
+            SetText(41, kYellow, "%s", Lang::T("CO-OP: GOSPODARZ PRZECHODZI DALEJ - CZEKAJ", "CO-OP: HOST IS MOVING ON - WAIT"));
+        else if (s.welcomed) SetText(24, kYellow, "%s", Lang::T("CO-OP: POLACZONO - CZEKAM NA GOSPODARZA", "CO-OP: CONNECTED - WAITING FOR THE HOST"));
+        else SetText(25, kYellow, Lang::T("CO-OP: LACZENIE Z %s:%d (PROBA %u)", "CO-OP: CONNECTING TO %s:%d (TRY %u)"),
+                     c.address[0] ? c.address : "127.0.0.1", c.port, g_tries);
         return;
     }
     if (Sync::MainMenuUp()) {
         const bool notYet = s.endKind == 1 && static_cast<NetReason>(s.endReason) == NetReason::ConnectFailed;
-        SetText(26, kYellow, "CO-OP: LACZENIE Z %s:%d (PROBA %u)%s", c.address[0] ? c.address : "127.0.0.1", c.port, g_tries,
-                notYet ? " - GOSPODARZ JESZCZE NIE CZEKA" : "");
+        SetText(26, kYellow, Lang::T("CO-OP: LACZENIE Z %s:%d (PROBA %u)%s", "CO-OP: CONNECTING TO %s:%d (TRY %u)%s"),
+                c.address[0] ? c.address : "127.0.0.1", c.port, g_tries,
+                notYet ? Lang::T(" - GOSPODARZ JESZCZE NIE CZEKA", " - THE HOST IS NOT WAITING YET") : "");
         return;
     }
     if (s.ends > 0 && s.hostEnded)                                  // WP-43: the host's BYE / its link did not come back
-        SetText(46, kRed, "CO-OP: GOSPODARZ ZAKONCZYL SESJE%s - GRASZ SAM; WYJDZ DO MENU GLOWNEGO, BY DOLACZYC PONOWNIE",
-                s.hostEnded == 2 ? " (BRAK POLACZENIA)" : "");
-    else if (s.ends > 0) SetText(27, kRed, "CO-OP: ROZLACZONO - WYJDZ DO MENU GLOWNEGO, BY POLACZYC PONOWNIE");
-    else SetText(28, kWhite, "CO-OP: POLACZE SIE Z MENU GLOWNEGO");
+        SetText(46, kRed, Lang::T("CO-OP: GOSPODARZ ZAKONCZYL SESJE%s - GRASZ SAM; WYJDZ DO MENU GLOWNEGO, BY DOLACZYC PONOWNIE",
+                                  "CO-OP: HOST ENDED THE SESSION%s - YOU PLAY ALONE; GO TO THE MAIN MENU TO JOIN AGAIN"),
+                s.hostEnded == 2 ? Lang::T(" (BRAK POLACZENIA)", " (NO CONNECTION)") : "");
+    else if (s.ends > 0) SetText(27, kRed, "%s", Lang::T("CO-OP: ROZLACZONO - WYJDZ DO MENU GLOWNEGO, BY POLACZYC PONOWNIE",
+                                                         "CO-OP: DISCONNECTED - GO TO THE MAIN MENU TO CONNECT AGAIN"));
+    else SetText(28, kWhite, "%s", Lang::T("CO-OP: POLACZE SIE Z MENU GLOWNEGO", "CO-OP: WILL CONNECT FROM THE MAIN MENU"));
 }
 
 // WP-50: the F10 page's request (Request), in the pulse - the Live context, the game's thread
@@ -294,9 +322,10 @@ void Pulse() {
                 char why[120];
                 Clean(s.endText, why, sizeof(why));
                 if (s.endKind == 1 && static_cast<NetReason>(s.endReason) == NetReason::AuthFailed) {
-                    std::snprintf(g_stopWhy, sizeof(g_stopWhy), "ZLE HASLO ALBO GOSPODARZ ODRZUCA POLACZENIA - SPRAWDZ HASLO I URUCHOM PONOWNIE");
+                    std::snprintf(g_stopWhy, sizeof(g_stopWhy), "%s", Lang::T("ZLE HASLO ALBO GOSPODARZ ODRZUCA POLACZENIA - SPRAWDZ HASLO I URUCHOM PONOWNIE",
+                                                                              "WRONG PASSWORD OR THE HOST REFUSES CONNECTIONS - CHECK THE PASSWORD AND START AGAIN"));
                 } else {
-                    std::snprintf(g_stopWhy, sizeof(g_stopWhy), "ODRZUCONO - %s", why);
+                    std::snprintf(g_stopWhy, sizeof(g_stopWhy), Lang::T("ODRZUCONO - %s", "REFUSED - %s"), why);
                 }
                 Logger::Warn("Coop: lan - the client stops its attempts: %s (the network's end: %s).", g_stopWhy, s.endText);
             }

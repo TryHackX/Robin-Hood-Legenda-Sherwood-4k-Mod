@@ -7,6 +7,7 @@
 #include "coop_marks.h"
 #include "coop_session.h"
 #include "../config.h"
+#include "../lang.h"
 #include "../logger.h"
 #include "../test_harness.h"
 
@@ -62,7 +63,9 @@ void WriteIni(const char* key, const char* value) {
 
 int Running() { return !Enabled() ? 0 : (Config().host ? 1 : 2); }
 int Chosen() { return g_chosen >= 0 ? g_chosen : Running(); }
-const char* RoleName(int r) { return r == 1 ? "GOSPODARZ" : (r == 2 ? "DOLACZ" : "WYLACZONA"); }
+const char* RoleName(int r) {
+    return r == 1 ? Lang::T("GOSPODARZ", "HOST") : (r == 2 ? Lang::T("DOLACZ", "JOIN") : Lang::T("WYLACZONA", "OFF"));
+}
 bool NetRuns() { return g_s.role != 0; }
 bool TextRow(int row) { return row == rAddress || row == rPort || row == rPassword || row == rName; }
 int  MaxLen(int row) { return row == rPort ? 5 : (row == rName ? 15 : 63); }
@@ -154,14 +157,14 @@ void Accept() {
             break;
         case rPort: {
             const int p = std::atoi(text);
-            if (p < 1 || p > 65535) { ShowMessage(row, "PORT OD 1 DO 65535"); return; }     // the text stays for a fix
+            if (p < 1 || p > 65535) { ShowMessage(row, Lang::T("PORT OD 1 DO 65535", "PORT FROM 1 TO 65535")); return; }     // the text stays for a fix
             c.port = p;
             std::snprintf(text, sizeof(text), "%d", p);
             key = "Port";
             break;
         }
         case rPassword:
-            if (std::strlen(text) < 8) { ShowMessage(row, "CO NAJMNIEJ 8 ZNAKOW"); return; }
+            if (std::strlen(text) < 8) { ShowMessage(row, Lang::T("CO NAJMNIEJ 8 ZNAKOW", "AT LEAST 8 CHARACTERS")); return; }
             std::snprintf(c.password, sizeof(c.password), "%s", text);
             key = "Password";
             break;
@@ -180,27 +183,28 @@ void Accept() {
     SecureZeroMemory(g_buf, sizeof(g_buf));
     g_len = 0;
     g_edit = -1;
-    ShowMessage(row, "ZAPISANE");
+    ShowMessage(row, Lang::T("ZAPISANE", "SAVED"));
 }
 
 void StateText(char* out, size_t n) {
     const Session::LanState& s = g_s;
-    if (!Enabled()) { std::snprintf(out, n, "WYLACZONA - ROLA I NOWY START GRY"); return; }
-    if (s.elevated) { std::snprintf(out, n, "ZABLOKOWANA - GRA JAKO ADMINISTRATOR"); return; }
+    if (!Enabled()) { std::snprintf(out, n, "%s", Lang::T("WYLACZONA - ROLA I NOWY START GRY", "OFF - SET A ROLE, THEN RESTART THE GAME")); return; }
+    if (s.elevated) { std::snprintf(out, n, "%s", Lang::T("ZABLOKOWANA - GRA JAKO ADMINISTRATOR", "BLOCKED - GAME RUNS AS ADMINISTRATOR")); return; }
     if (s.role == 1) {
-        if (s.inEpoch && s.members > 1) std::snprintf(out, n, "GOSPODARZ - GRA, %d GRACZY", s.members);
-        else if (s.welcomed > 0) std::snprintf(out, n, "GOSPODARZ - GRACZ POLACZONY");
-        else if (s.authed > 0) std::snprintf(out, n, "GOSPODARZ - GRACZ SIE LACZY");
-        else std::snprintf(out, n, "GOSPODARZ - CZEKA NA GRACZA, PORT %d", Config().port);
+        if (s.inEpoch && s.members > 1) std::snprintf(out, n, Lang::T("GOSPODARZ - GRA, %d GRACZY", "HOST - PLAYING, %d PLAYERS"), s.members);
+        else if (s.welcomed > 0) std::snprintf(out, n, "%s", Lang::T("GOSPODARZ - GRACZ POLACZONY", "HOST - PLAYER CONNECTED"));
+        else if (s.authed > 0) std::snprintf(out, n, "%s", Lang::T("GOSPODARZ - GRACZ SIE LACZY", "HOST - PLAYER CONNECTING"));
+        else std::snprintf(out, n, Lang::T("GOSPODARZ - CZEKA NA GRACZA, PORT %d", "HOST - WAITING FOR PLAYER, PORT %d"), Config().port);
     } else if (s.role == 2) {
-        if (s.inEpoch && s.members > 1) std::snprintf(out, n, "KLIENT - GRA, %d GRACZY", s.members);
-        else if (s.welcomed) std::snprintf(out, n, "KLIENT - POLACZONY");
-        else if (s.lost) std::snprintf(out, n, "KLIENT - PROBA POWROTU");
-        else std::snprintf(out, n, "KLIENT - LACZENIE");
+        if (s.inEpoch && s.members > 1) std::snprintf(out, n, Lang::T("KLIENT - GRA, %d GRACZY", "CLIENT - PLAYING, %d PLAYERS"), s.members);
+        else if (s.welcomed) std::snprintf(out, n, "%s", Lang::T("KLIENT - POLACZONY", "CLIENT - CONNECTED"));
+        else if (s.lost) std::snprintf(out, n, "%s", Lang::T("KLIENT - PROBA POWROTU", "CLIENT - TRYING TO RETURN"));
+        else std::snprintf(out, n, "%s", Lang::T("KLIENT - LACZENIE", "CLIENT - CONNECTING"));
     } else if (g_armed) {
-        std::snprintf(out, n, "%s", Running() == 1 ? "GOSPODARZ - OTWORZY SIE W MISJI" : "KLIENT - DOLACZA Z MENU GLOWNEGO");
+        std::snprintf(out, n, "%s", Running() == 1 ? Lang::T("GOSPODARZ - OTWORZY SIE W MISJI", "HOST - OPENS IN A MISSION")
+                                                   : Lang::T("KLIENT - DOLACZA Z MENU GLOWNEGO", "CLIENT - JOINS FROM THE MAIN MENU"));
     } else {
-        std::snprintf(out, n, "%s", s.ends > 0 ? "ZAKONCZONA" : "NIEAKTYWNA");
+        std::snprintf(out, n, "%s", s.ends > 0 ? Lang::T("ZAKONCZONA", "ENDED") : Lang::T("NIEAKTYWNA", "INACTIVE"));
     }
 }
 
@@ -211,7 +215,7 @@ void PlayersText(char* out, size_t n) {
     const uint8_t mask = static_cast<uint8_t>(s.peerMask | s.memberMask | s.lostMask);
     if (!mask) {
         Session::PlayerName(me, name, sizeof(name));
-        std::snprintf(out, n, "TY: %s", name);
+        std::snprintf(out, n, Lang::T("TY: %s", "YOU: %s"), name);
         return;
     }
     size_t pos = 0;
@@ -221,7 +225,7 @@ void PlayersText(char* out, size_t n) {
         Session::PlayerName(p, name, sizeof(name));
         const bool lost = (s.lostMask & (1u << p)) != 0;
         pos += static_cast<size_t>(std::snprintf(out + pos, n - pos, "%s%d:%s%s", pos ? "  " : "", p + 1, name,
-                                                 p == me ? " (TY)" : (lost ? " (ROZL.)" : "")));
+                                                 p == me ? Lang::T(" (TY)", " (YOU)") : (lost ? Lang::T(" (ROZL.)", " (LOST)") : "")));
         if (pos >= n) pos = n - 1;
     }
 }
@@ -251,24 +255,24 @@ int Next(int row, int dir) {
 
 const char* Label(int row) {
     switch (row) {
-        case rBack:       return "< USTAWIENIA MODA (STRONA 1)";
-        case rRole:       return "ROLA";
-        case rAddress:    return "ADRES GOSPODARZA (DLA DOLACZ)";
+        case rBack:       return Lang::T("< USTAWIENIA MODA (STRONA 1)", "< MOD SETTINGS (PAGE 1)");
+        case rRole:       return Lang::T("ROLA", "ROLE");
+        case rAddress:    return Lang::T("ADRES GOSPODARZA (DLA DOLACZ)", "HOST ADDRESS (FOR JOIN)");
         case rPort:       return "PORT";
-        case rPassword:   return "HASLO SESJI";
-        case rShowPass:   return "HASLO - POKAZ";
-        case rGenPass:    return "HASLO - WYGENERUJ NOWE";
-        case rName:       return "IMIE (WIDZI JE DRUGI GRACZ)";
-        case rMarkers:    return "ZNACZNIKI NAD POSTACIAMI";
-        case rMarkerName: return "IMIONA PRZY ZNACZNIKACH";
-        case rStoryClose: return "OKNA MISJI ZAMYKAJA SIE SAME";
-        case rState:      return "STAN SESJI";
-        case rPlayers:    return "GRACZE";
-        case rNet:        return "PING / OPOZNIENIE D";
-        case rMessage:    return "KOMUNIKAT";
-        case rOpen:       return "OTWORZ SESJE (GOSPODARZ)";
-        case rJoin:       return "DOLACZ (DO GOSPODARZA)";
-        case rLeave:      return "ROZLACZ";
+        case rPassword:   return Lang::T("HASLO SESJI", "SESSION PASSWORD");
+        case rShowPass:   return Lang::T("HASLO - POKAZ", "PASSWORD - SHOW");
+        case rGenPass:    return Lang::T("HASLO - WYGENERUJ NOWE", "PASSWORD - GENERATE NEW");
+        case rName:       return Lang::T("IMIE (WIDZI JE DRUGI GRACZ)", "NAME (THE OTHER PLAYER SEES IT)");
+        case rMarkers:    return Lang::T("ZNACZNIKI NAD POSTACIAMI", "MARKERS ABOVE THE HEROES");
+        case rMarkerName: return Lang::T("IMIONA PRZY ZNACZNIKACH", "NAMES BY THE MARKERS");
+        case rStoryClose: return Lang::T("OKNA MISJI ZAMYKAJA SIE SAME", "AUTO-CLOSE MISSION WINDOWS");
+        case rState:      return Lang::T("STAN SESJI", "SESSION STATE");
+        case rPlayers:    return Lang::T("GRACZE", "PLAYERS");
+        case rNet:        return Lang::T("PING / OPOZNIENIE D", "PING / DELAY D");
+        case rMessage:    return Lang::T("KOMUNIKAT", "MESSAGE");
+        case rOpen:       return Lang::T("OTWORZ SESJE (GOSPODARZ)", "OPEN SESSION (HOST)");
+        case rJoin:       return Lang::T("DOLACZ (DO GOSPODARZA)", "JOIN (CONNECT TO THE HOST)");
+        case rLeave:      return Lang::T("ROZLACZ", "DISCONNECT");
         default:          return "";
     }
 }
@@ -290,37 +294,37 @@ void Value(int row, char* out, int n) {
     switch (row) {
         case rBack:     std::snprintf(out, size, "ENTER"); break;
         case rRole:
-            if (Chosen() != Running()) std::snprintf(out, size, "%s - PO RESTARCIE", RoleName(Chosen()));
+            if (Chosen() != Running()) std::snprintf(out, size, Lang::T("%s - PO RESTARCIE", "%s - AFTER RESTART"), RoleName(Chosen()));
             else std::snprintf(out, size, "%s", RoleName(Running()));
             break;
         case rAddress:
             if (c.address[0]) std::snprintf(out, size, "%s", c.address);
-            else std::snprintf(out, size, "%s", TestHarness::Enabled() ? "127.0.0.1" : "BRAK - WPISZ");
+            else std::snprintf(out, size, "%s", TestHarness::Enabled() ? "127.0.0.1" : Lang::T("BRAK - WPISZ", "NONE - TYPE IT"));
             break;
         case rPort:     std::snprintf(out, size, "%d", c.port); break;
         case rPassword:
-            if (!c.password[0]) std::snprintf(out, size, "BRAK");
+            if (!c.password[0]) std::snprintf(out, size, "%s", Lang::T("BRAK", "NONE"));
             else if (g_showPass) std::snprintf(out, size, "%s", c.password);
             else Stars(static_cast<int>(std::strlen(c.password)), out, size);
             break;
-        case rShowPass: std::snprintf(out, size, "%s", g_showPass ? "TAK" : "NIE"); break;
+        case rShowPass: std::snprintf(out, size, "%s", g_showPass ? Lang::T("TAK", "YES") : Lang::T("NIE", "NO")); break;
         case rGenPass:  std::snprintf(out, size, "ENTER"); break;
         case rName:
             if (c.name[0]) std::snprintf(out, size, "%s", c.name);
-            else std::snprintf(out, size, "BRAK (GRACZ 1 / GRACZ 2)");
+            else std::snprintf(out, size, "%s", Lang::T("BRAK (GRACZ 1 / GRACZ 2)", "NONE (PLAYER 1 / PLAYER 2)"));
             break;
-        case rMarkers:     std::snprintf(out, size, "%s", c.markers ? "TAK" : "NIE"); break;
-        case rMarkerName:  std::snprintf(out, size, "%s", c.markerName ? "TAK" : "NIE"); break;
+        case rMarkers:     std::snprintf(out, size, "%s", c.markers ? Lang::T("TAK", "YES") : Lang::T("NIE", "NO")); break;
+        case rMarkerName:  std::snprintf(out, size, "%s", c.markerName ? Lang::T("TAK", "YES") : Lang::T("NIE", "NO")); break;
         case rStoryClose:
-            if (c.storyClose <= 0) std::snprintf(out, size, "NIE - KAZDY ZAMYKA SWOJE");
-            else std::snprintf(out, size, "PO %d S", c.storyClose);
+            if (c.storyClose <= 0) std::snprintf(out, size, "%s", Lang::T("NIE - KAZDY ZAMYKA SWOJE", "NO - EACH CLOSES THEIR OWN"));
+            else std::snprintf(out, size, Lang::T("PO %d S", "AFTER %d S"), c.storyClose);
             break;
         case rState:    StateText(out, size); break;
         case rPlayers:  PlayersText(out, size); break;
         case rNet:      NetText(out, size); break;
         case rMessage:  std::snprintf(out, size, "%s", g_line[0] ? g_line : (g_lastMsg[0] ? g_lastMsg : "-")); break;
-        case rOpen:     std::snprintf(out, size, "%s", (g_armed && !NetRuns() && Running() == 1) ? "CZEKA NA MISJE" : "ENTER"); break;
-        case rJoin:     std::snprintf(out, size, "%s", (g_armed && !NetRuns() && Running() == 2) ? "LACZE..." : "ENTER"); break;
+        case rOpen:     std::snprintf(out, size, "%s", (g_armed && !NetRuns() && Running() == 1) ? Lang::T("CZEKA NA MISJE", "WAITING FOR A MISSION") : "ENTER"); break;
+        case rJoin:     std::snprintf(out, size, "%s", (g_armed && !NetRuns() && Running() == 2) ? Lang::T("LACZE...", "CONNECTING...") : "ENTER"); break;
         case rLeave:    std::snprintf(out, size, "ENTER"); break;
         default: break;
     }
@@ -330,25 +334,25 @@ void Value(int row, char* out, int n) {
 
 const char* Unavailable(int row) {
     switch (row) {
-        case rRole:       return (NetRuns() || g_armed) ? "NAJPIERW ROZLACZ" : nullptr;
+        case rRole:       return (NetRuns() || g_armed) ? Lang::T("NAJPIERW ROZLACZ", "DISCONNECT FIRST") : nullptr;
         case rAddress:
         case rPort:
         case rPassword:
-        case rName:       return NetRuns() ? "NAJPIERW ROZLACZ" : nullptr;
+        case rName:       return NetRuns() ? Lang::T("NAJPIERW ROZLACZ", "DISCONNECT FIRST") : nullptr;
         case rGenPass:
-            if (Chosen() != 1) return "TYLKO GOSPODARZ";
-            return NetRuns() ? "NAJPIERW ROZLACZ" : nullptr;
-        case rStoryClose: return Chosen() == 2 ? "USTAWIA GOSPODARZ" : nullptr;
+            if (Chosen() != 1) return Lang::T("TYLKO GOSPODARZ", "HOST ONLY");
+            return NetRuns() ? Lang::T("NAJPIERW ROZLACZ", "DISCONNECT FIRST") : nullptr;
+        case rStoryClose: return Chosen() == 2 ? Lang::T("USTAWIA GOSPODARZ", "THE HOST SETS IT") : nullptr;
         case rOpen:
-            if (!Enabled()) return "NAJPIERW ROLA I NOWY START GRY";
-            if (Running() != 1) return "TYLKO GOSPODARZ";
-            return NetRuns() ? "SESJA OTWARTA" : nullptr;
+            if (!Enabled()) return Lang::T("NAJPIERW ROLA I NOWY START GRY", "FIRST THE ROLE, THEN RESTART THE GAME");
+            if (Running() != 1) return Lang::T("TYLKO GOSPODARZ", "HOST ONLY");
+            return NetRuns() ? Lang::T("SESJA OTWARTA", "SESSION OPEN") : nullptr;
         case rJoin:
-            if (!Enabled()) return "NAJPIERW ROLA I NOWY START GRY";
-            if (Running() != 2) return "TYLKO PRZY ROLI DOLACZ";
-            if (NetRuns()) return "POLACZONO";
-            return (!Config().address[0] && !TestHarness::Enabled()) ? "NAJPIERW WPISZ ADRES" : nullptr;
-        case rLeave:      return (NetRuns() || g_armed) ? nullptr : "BRAK SESJI";
+            if (!Enabled()) return Lang::T("NAJPIERW ROLA I NOWY START GRY", "FIRST THE ROLE, THEN RESTART THE GAME");
+            if (Running() != 2) return Lang::T("TYLKO PRZY ROLI DOLACZ", "ONLY WITH THE ROLE JOIN");
+            if (NetRuns()) return Lang::T("POLACZONO", "CONNECTED");
+            return (!Config().address[0] && !TestHarness::Enabled()) ? Lang::T("NAJPIERW WPISZ ADRES", "TYPE THE ADDRESS FIRST") : nullptr;
+        case rLeave:      return (NetRuns() || g_armed) ? nullptr : Lang::T("BRAK SESJI", "NO SESSION");
         default:          return nullptr;
     }
 }
@@ -386,12 +390,12 @@ int Step(int row, int dir) {
             return 0;
         case rGenPass: {
             char pw[64];
-            if (!NewPassword(pw, sizeof(pw))) { ShowMessage(row, "BLAD LOSOWANIA - WPISZ SAM"); return 0; }
+            if (!NewPassword(pw, sizeof(pw))) { ShowMessage(row, Lang::T("BLAD LOSOWANIA - WPISZ SAM", "COULD NOT GENERATE - TYPE ONE")); return 0; }
             std::snprintf(c.password, sizeof(c.password), "%s", pw);
             WriteIni("Password", pw);
             SecureZeroMemory(pw, sizeof(pw));
             g_showPass = true;
-            ShowMessage(row, "PODAJ JE DRUGIEMU GRACZOWI");
+            ShowMessage(row, Lang::T("PODAJ JE DRUGIEMU GRACZOWI", "GIVE IT TO THE OTHER PLAYER"));
             Logger::Info("Coop: ui - a new session password generated on the F10 page and saved ([Coop] Password; not logged).");
             return 0;
         }
@@ -416,16 +420,18 @@ int Step(int row, int dir) {
         }
         case rOpen:
             Lan::Request(Lan::kReqOpen);
-            ShowMessage(row, Cmd::LevelActive() ? "OTWIERAM" : "OTWORZY SIE PO WCZYTANIU MISJI");
+            ShowMessage(row, Cmd::LevelActive() ? Lang::T("OTWIERAM", "OPENING")
+                                                : Lang::T("OTWORZY SIE PO WCZYTANIU MISJI", "OPENS WHEN A MISSION IS LOADED"));
             break;
         case rJoin:
             Lan::Request(Lan::kReqJoin);
-            ShowMessage(row, Cmd::LevelActive() ? "DOLACZYSZ Z MENU GLOWNEGO" : "LACZE");
+            ShowMessage(row, Cmd::LevelActive() ? Lang::T("DOLACZYSZ Z MENU GLOWNEGO", "YOU JOIN FROM THE MAIN MENU")
+                                                : Lang::T("LACZE", "CONNECTING"));
             break;
         case rLeave:
             Lan::Request(Lan::kReqLeave);
-            std::snprintf(g_lastMsg, sizeof(g_lastMsg), "ROZLACZONO (F10)");
-            ShowMessage(row, "ROZLACZAM");
+            std::snprintf(g_lastMsg, sizeof(g_lastMsg), "%s", Lang::T("ROZLACZONO (F10)", "DISCONNECTED (F10)"));
+            ShowMessage(row, Lang::T("ROZLACZAM", "DISCONNECTING"));
             break;
         default:
             return 0;
@@ -466,13 +472,14 @@ void EditCancel() {
 bool Hint(int row, char* out, int n) {
     const size_t size = static_cast<size_t>(n);
     if (g_edit >= 0) {
-        std::snprintf(out, size, "PISZ   BACKSPACE: USUN   ENTER: ZAPISZ   ESC: ANULUJ");
+        std::snprintf(out, size, "%s", Lang::T("PISZ   BACKSPACE: USUN   ENTER: ZAPISZ   ESC: ANULUJ",
+                                               "TYPE   BACKSPACE: DELETE   ENTER: SAVE   ESC: CANCEL"));
         return false;
     }
-    if (row == rBack) std::snprintf(out, size, "ENTER LUB KLIK: STRONA 1");
-    else if (TextRow(row)) std::snprintf(out, size, "ENTER LUB KLIK: WPISZ");
-    else if (row == rGenPass || row >= rOpen) std::snprintf(out, size, "ENTER LUB KLIK: WYKONAJ");
-    else std::snprintf(out, size, "STRZALKI LUB KLIK: ZMIANA");
+    if (row == rBack) std::snprintf(out, size, "%s", Lang::T("ENTER LUB KLIK: STRONA 1", "ENTER OR CLICK: PAGE 1"));
+    else if (TextRow(row)) std::snprintf(out, size, "%s", Lang::T("ENTER LUB KLIK: WPISZ", "ENTER OR CLICK: TYPE"));
+    else if (row == rGenPass || row >= rOpen) std::snprintf(out, size, "%s", Lang::T("ENTER LUB KLIK: WYKONAJ", "ENTER OR CLICK: DO IT"));
+    else std::snprintf(out, size, "%s", Lang::T("STRZALKI LUB KLIK: ZMIANA", "ARROWS OR CLICK: CHANGE"));
     return true;
 }
 
@@ -501,9 +508,11 @@ void Refresh() {
     std::snprintf(g_line, sizeof(g_line), "%s", p);
     if (g_line[0]) std::snprintf(g_lastMsg, sizeof(g_lastMsg), "%s", g_line);
     if (!Enabled()) {
-        std::snprintf(g_summary, sizeof(g_summary), "%s", Chosen() ? "WLACZY SIE PO RESTARCIE" : "WYLACZONA");
+        std::snprintf(g_summary, sizeof(g_summary), "%s", Chosen() ? Lang::T("WLACZY SIE PO RESTARCIE", "TURNS ON AFTER RESTART")
+                                                                   : Lang::T("WYLACZONA", "OFF"));
     } else {
-        const char* what = NetRuns() ? ((g_s.inEpoch && g_s.members > 1) ? " - GRA" : " - SESJA") : (g_armed ? " - CZEKA" : "");
+        const char* what = NetRuns() ? ((g_s.inEpoch && g_s.members > 1) ? Lang::T(" - GRA", " - PLAYING") : Lang::T(" - SESJA", " - SESSION"))
+                                     : (g_armed ? Lang::T(" - CZEKA", " - WAITING") : "");
         std::snprintf(g_summary, sizeof(g_summary), "%s%s", RoleName(Running()), what);
     }
 }

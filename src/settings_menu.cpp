@@ -2,6 +2,7 @@
 #include "config.h"
 #include "input_fix.h"
 #include "key_dialog.h"
+#include "lang.h"
 #include "logger.h"
 #include "mod_keys.h"
 #include "ui_scale.h"
@@ -48,11 +49,12 @@ namespace {
         kVSync, kFilter, kScroll, kFps, kMouse,
         kKeyPanel, kKeyHdToggle, kKeyHdNext, kKeyHdPrev, kKeyBetween,     // ModKeys order
         kQuickSave, kQuickLoad, kKeyReset,
+        kLanguage,                                                        // 1.4.1: the mod's language (lang.h)
         kItemCount
     };
 #if SHERWOODFIX_COOP
-    // WP-50: a co-op build's first page has one row more - "KOOPERACJA", the way to the second page (coop_ui); the public
-    // build's panel is the first page alone, as before
+    // WP-50: a co-op build's first page has one row more - "KOOPERACJA", the way to the second page (coop_ui), the last
+    // row; a build without co-op has the first page alone
     constexpr int kCoopEntry = kItemCount;
     constexpr int kMainRows = kItemCount + 1;
     int g_page = 0;                             // 0 the mod's settings, 1 "KOOPERACJA" (main thread)
@@ -105,40 +107,43 @@ namespace {
         static char hd[64], between[64];
         switch (id) {
             case kHdBackground:
-                std::snprintf(hd, sizeof(hd), "TLO HD - WARIANT (%s %s %s)", KeyText(ModKeys::Dik(ModKeys::kHdPrev)).c_str(),
-                              KeyText(ModKeys::Dik(ModKeys::kHdNext)).c_str(), KeyText(ModKeys::Dik(ModKeys::kHdToggle)).c_str());
+                std::snprintf(hd, sizeof(hd), Lang::T("TLO HD - WARIANT (%s %s %s)", "HD BACKGROUND - VARIANT (%s %s %s)"),
+                              KeyText(ModKeys::Dik(ModKeys::kHdPrev)).c_str(), KeyText(ModKeys::Dik(ModKeys::kHdNext)).c_str(),
+                              KeyText(ModKeys::Dik(ModKeys::kHdToggle)).c_str());
                 return hd;
-            case kHdSprites:     return "POSTACIE I OBIEKTY HD";
+            case kHdSprites:     return Lang::T("POSTACIE I OBIEKTY HD", "HD CHARACTERS AND OBJECTS");
             case kBetween:
-                std::snprintf(between, sizeof(between), "KLATKI POSREDNIE ANIMACJI (%s)", KeyText(ModKeys::Dik(ModKeys::kBetween)).c_str());
+                std::snprintf(between, sizeof(between), Lang::T("KLATKI POSREDNIE ANIMACJI (%s)", "IN-BETWEEN ANIMATION FRAMES (%s)"),
+                              KeyText(ModKeys::Dik(ModKeys::kBetween)).c_str());
                 return between;
-            case kSmoothSprites: return "WYGLADZANIE OBIEKTOW BEZ HD";
-            case kWater:         return "WODA NA TLE HD";
-            case kUiScale:       return "INTERFEJS W MISJI";
-            case kMap:           return "MINIMAPA";
-            case kMapDrag:       return "MINIMAPA - PRZECIAGANIE LEWYM";
-            case kMapSize:       return "MINIMAPA - WIELKOSC";
-            case kMapPicture:    return "MINIMAPA - OBRAZ";
-            case kSmoothZoom:    return "PLYNNY ZOOM (LUPA)";
-            case kZoomStep:      return "KROK ZOOMU";
-            case kZoomMax:       return "NAJWIEKSZE PRZYBLIZENIE";
-            case kMenuZoom:      return "MENU I OKNA GRY";
-            case kHdMenu:        return "MENU W HD (TLA, NAPISY)";
-            case kVSync:         return "SYNCHRONIZACJA PIONOWA (VSYNC)";
-            case kFilter:        return "FILTR SKALOWANIA OBRAZU";
-            case kScroll:        return "PLYNNE PRZEWIJANIE MAPY";
-            case kFps:           return "LICZNIK FPS";
-            case kMouse:         return "PREDKOSC KURSORA";
+            case kSmoothSprites: return Lang::T("WYGLADZANIE OBIEKTOW BEZ HD", "SMOOTHING OBJECTS WITHOUT HD");
+            case kWater:         return Lang::T("WODA NA TLE HD", "WATER ON THE HD BACKGROUND");
+            case kUiScale:       return Lang::T("INTERFEJS W MISJI", "INTERFACE IN MISSIONS");
+            case kMap:           return Lang::T("MINIMAPA", "MINIMAP");
+            case kMapDrag:       return Lang::T("MINIMAPA - PRZECIAGANIE LEWYM", "MINIMAP - LEFT-BUTTON DRAG");
+            case kMapSize:       return Lang::T("MINIMAPA - WIELKOSC", "MINIMAP - SIZE");
+            case kMapPicture:    return Lang::T("MINIMAPA - OBRAZ", "MINIMAP - PICTURE");
+            case kSmoothZoom:    return Lang::T("PLYNNY ZOOM (LUPA)", "SMOOTH ZOOM (MAGNIFIER)");
+            case kZoomStep:      return Lang::T("KROK ZOOMU", "ZOOM STEP");
+            case kZoomMax:       return Lang::T("NAJWIEKSZE PRZYBLIZENIE", "MAXIMUM ZOOM");
+            case kMenuZoom:      return Lang::T("MENU I OKNA GRY", "GAME MENUS AND WINDOWS");
+            case kHdMenu:        return Lang::T("MENU W HD (TLA, NAPISY)", "HD MENUS (BACKGROUNDS, TEXT)");
+            case kVSync:         return Lang::T("SYNCHRONIZACJA PIONOWA (VSYNC)", "VERTICAL SYNC (VSYNC)");
+            case kFilter:        return Lang::T("FILTR SKALOWANIA OBRAZU", "PICTURE SCALING FILTER");
+            case kScroll:        return Lang::T("PLYNNE PRZEWIJANIE MAPY", "SMOOTH MAP SCROLLING");
+            case kFps:           return Lang::T("LICZNIK FPS", "FPS COUNTER");
+            case kMouse:         return Lang::T("PREDKOSC KURSORA", "CURSOR SPEED");
             case kKeyPanel:
             case kKeyHdToggle:
             case kKeyHdNext:
             case kKeyHdPrev:
             case kKeyBetween:    return ModKeys::PanelLabel(KeyAction(id));
-            case kQuickSave:     return "KLAWISZ SZYBKIEGO ZAPISU";
-            case kQuickLoad:     return "KLAWISZ SZYBKIEGO ODCZYTU";
-            case kKeyReset:      return "KLAWISZE - PRZYWROC DOMYSLNE";
+            case kQuickSave:     return Lang::T("KLAWISZ SZYBKIEGO ZAPISU", "QUICK SAVE KEY");
+            case kQuickLoad:     return Lang::T("KLAWISZ SZYBKIEGO ODCZYTU", "QUICK LOAD KEY");
+            case kKeyReset:      return Lang::T("KLAWISZE - PRZYWROC DOMYSLNE", "KEYS - RESTORE DEFAULTS");
+            case kLanguage:      return "JEZYK MODA / MOD LANGUAGE";            // in both: found whichever is shown
 #if SHERWOODFIX_COOP
-            case kCoopEntry:     return "KOOPERACJA (GRA WE DWOJE) - STRONA 2";
+            case kCoopEntry:     return Lang::T("KOOPERACJA (GRA WE DWOJE) - STRONA 2", "CO-OP (TWO PLAYERS) - PAGE 2");
 #endif
             default:             return "";
         }
@@ -149,31 +154,31 @@ namespace {
         const auto& cfg = SherwoodConfig::Get();
         switch (id) {
             case kHdBackground:
-                if (!cfg.hdBackgrounds) return "WYLACZONE W INI (HDBACKGROUNDS=0)";
-                return InMission() ? nullptr : "ZMIANA TYLKO W MISJI";
+                if (!cfg.hdBackgrounds) return Lang::T("WYLACZONE W INI (HDBACKGROUNDS=0)", "OFF IN THE INI (HDBACKGROUNDS=0)");
+                return InMission() ? nullptr : Lang::T("ZMIANA TYLKO W MISJI", "ONLY IN A MISSION");
             case kBetween:
-                return InMission() ? nullptr : "ZMIANA TYLKO W MISJI";
+                return InMission() ? nullptr : Lang::T("ZMIANA TYLKO W MISJI", "ONLY IN A MISSION");
             case kUiScale:
-                return UiScale::InterfaceScaleAvailable() ? nullptr : "OD SZEROKOSCI OBRAZU 2048";
+                return UiScale::InterfaceScaleAvailable() ? nullptr : Lang::T("OD SZEROKOSCI OBRAZU 2048", "FROM A PICTURE WIDTH OF 2048");
             case kMap:
-                if (!UiScale::InterfaceScaleAvailable()) return "OD SZEROKOSCI OBRAZU 2048";
-                return UiScale::InterfaceScaled() ? nullptr : "TYLKO Z INTERFEJSEM 2X";
+                if (!UiScale::InterfaceScaleAvailable()) return Lang::T("OD SZEROKOSCI OBRAZU 2048", "FROM A PICTURE WIDTH OF 2048");
+                return UiScale::InterfaceScaled() ? nullptr : Lang::T("TYLKO Z INTERFEJSEM 2X", "ONLY WITH THE 2X INTERFACE");
             case kMapDrag:
-                return UiScale::MapDragAvailable() ? nullptr : "NIEZNANA WERSJA GRY";
+                return UiScale::MapDragAvailable() ? nullptr : Lang::T("NIEZNANA WERSJA GRY", "UNKNOWN GAME VERSION");
             case kMapSize:
             case kMapPicture:
-                if (!UiScale::InterfaceScaleAvailable()) return "OD SZEROKOSCI OBRAZU 2048";
-                return UiScale::InterfaceScaled() ? nullptr : "TYLKO Z INTERFEJSEM 2X";
+                if (!UiScale::InterfaceScaleAvailable()) return Lang::T("OD SZEROKOSCI OBRAZU 2048", "FROM A PICTURE WIDTH OF 2048");
+                return UiScale::InterfaceScaled() ? nullptr : Lang::T("TYLKO Z INTERFEJSEM 2X", "ONLY WITH THE 2X INTERFACE");
             case kSmoothZoom:
-                return ViewZoom::Installed() ? nullptr : "TYLKO W TRYBIE HD (SZEROKOSC OD 2048)";
+                return ViewZoom::Installed() ? nullptr : Lang::T("TYLKO W TRYBIE HD (SZEROKOSC OD 2048)", "ONLY IN HD MODE (WIDTH FROM 2048)");
             case kZoomStep:
             case kZoomMax:
-                if (!ViewZoom::Installed()) return "TYLKO W TRYBIE HD (SZEROKOSC OD 2048)";
-                return ViewZoom::Enabled() ? nullptr : "TYLKO Z PLYNNYM ZOOMEM";
+                if (!ViewZoom::Installed()) return Lang::T("TYLKO W TRYBIE HD (SZEROKOSC OD 2048)", "ONLY IN HD MODE (WIDTH FROM 2048)");
+                return ViewZoom::Enabled() ? nullptr : Lang::T("TYLKO Z PLYNNYM ZOOMEM", "ONLY WITH SMOOTH ZOOM");
             case kMenuZoom:
-                return UiScale::MenuZoomAvailable() ? nullptr : "TYLKO Z DIRECT3D 11";
+                return UiScale::MenuZoomAvailable() ? nullptr : Lang::T("TYLKO Z DIRECT3D 11", "ONLY WITH DIRECT3D 11");
             case kHdMenu:
-                return UiScale::MenuZoomOn() ? nullptr : "TYLKO Z MENU NA CALY EKRAN";
+                return UiScale::MenuZoomOn() ? nullptr : Lang::T("TYLKO Z MENU NA CALY EKRAN", "ONLY WITH FULL-SCREEN MENUS");
             default:
                 return nullptr;
         }
@@ -186,18 +191,18 @@ namespace {
     constexpr int kQuickKeyCount = static_cast<int>(sizeof(kQuickKeys) / sizeof(kQuickKeys[0]));
 
     void QuickKeyText(int value, bool load, char* out, int n) {
-        if (value == 0) { std::snprintf(out, n, "BRAK"); return; }
+        if (value == 0) { std::snprintf(out, n, "%s", Lang::T("BRAK", "NONE")); return; }
         if (value < 0) {
             const int game = InputFix::GameQuickKey(load);
             const char* name = game > 0 ? SherwoodConfig::KeyName(game) : nullptr;
-            if (name) std::snprintf(out, n, "JAK W OPCJACH GRY (%s)", name);
-            else if (game == 0) std::snprintf(out, n, "JAK W OPCJACH GRY (BRAK)");
-            else std::snprintf(out, n, "JAK W OPCJACH GRY");
+            if (name) std::snprintf(out, n, Lang::T("JAK W OPCJACH GRY (%s)", "AS IN GAME OPTIONS (%s)"), name);
+            else if (game == 0) std::snprintf(out, n, "%s", Lang::T("JAK W OPCJACH GRY (BRAK)", "AS IN GAME OPTIONS (NONE)"));
+            else std::snprintf(out, n, "%s", Lang::T("JAK W OPCJACH GRY", "AS IN GAME OPTIONS"));
             return;
         }
         const char* name = SherwoodConfig::KeyName(value);
         if (name) std::snprintf(out, n, "%s", name);
-        else std::snprintf(out, n, "KOD 0X%02X", value);
+        else std::snprintf(out, n, Lang::T("KOD 0X%02X", "CODE 0X%02X"), value);
     }
 
     // the next key of the list that clashes with nothing (the mod's F6..F10, the other quick key, the game's
@@ -223,8 +228,9 @@ namespace {
     constexpr int kMapScaleCount = static_cast<int>(sizeof(kMapScales) / sizeof(kMapScales[0]));
 
     void MapSizeText(int percent, char* out, int n) {
-        const char* name = percent == 200 ? "KLASYCZNA" : percent == 150 ? "MNIEJSZA" : percent == 250 ? "WIEKSZA" :
-                           percent == 300 ? "DUZA" : percent == 500 ? "BARDZO DUZA" : "Z INI";
+        const char* name = percent == 200 ? Lang::T("KLASYCZNA", "CLASSIC") : percent == 150 ? Lang::T("MNIEJSZA", "SMALLER") :
+                           percent == 250 ? Lang::T("WIEKSZA", "LARGER") : percent == 300 ? Lang::T("DUZA", "LARGE") :
+                           percent == 500 ? Lang::T("BARDZO DUZA", "VERY LARGE") : Lang::T("Z INI", "FROM THE INI");
         if (percent % 100 == 0) std::snprintf(out, n, "%s (%dX)", name, percent / 100);
         else std::snprintf(out, n, "%s (%d.%dX)", name, percent / 100, (percent % 100) / 10);
     }
@@ -234,12 +240,12 @@ namespace {
 
     void ValueText(int id, char* out, int n) {
         const auto& cfg = SherwoodConfig::Get();
-        auto yesNo = [&](bool v) { std::snprintf(out, n, "%s", v ? "TAK" : "NIE"); };
+        auto yesNo = [&](bool v) { std::snprintf(out, n, "%s", v ? Lang::T("TAK", "YES") : Lang::T("NIE", "NO")); };
         switch (id) {
             case kHdBackground: {
                 const char* name = DDM::HD::CurrentVariantName();
                 if (!name || !*name || !std::strcmp(name, "off")) {
-                    std::snprintf(out, n, "WYLACZONE (ORYGINAL)");
+                    std::snprintf(out, n, "%s", Lang::T("WYLACZONE (ORYGINAL)", "OFF (ORIGINAL)"));
                 } else {
                     std::snprintf(out, n, "%s", name);
                 }
@@ -249,28 +255,45 @@ namespace {
             case kBetween:       yesNo(DDM::HD::BetweenOn()); break;
             case kSmoothSprites: yesNo(cfg.smoothSprites); break;
             case kWater:
-                std::snprintf(out, n, "%s", cfg.hdWater == 1 ? "NIERUCHOMA Z OBRAZU HD" :
-                                            cfg.hdWater == 2 ? "HD Z FALAMI" :
-                                            cfg.hdWater >= 3 ? "HD Z WIEKSZYMI FALAMI" : "ANIMACJA Z GRY (NISKA ROZDZ.)");
+                std::snprintf(out, n, "%s", cfg.hdWater == 1 ? Lang::T("NIERUCHOMA Z OBRAZU HD", "STILL, FROM THE HD PICTURE") :
+                                            cfg.hdWater == 2 ? Lang::T("HD Z FALAMI", "HD WITH WAVES") :
+                                            cfg.hdWater >= 3 ? Lang::T("HD Z WIEKSZYMI FALAMI", "HD WITH BIGGER WAVES") :
+                                                               Lang::T("ANIMACJA Z GRY (NISKA ROZDZ.)", "GAME ANIMATION (LOW RES.)"));
                 break;
-            case kUiScale:       std::snprintf(out, n, "%s", UiScale::InterfaceScaled() ? "2X WIEKSZY" : "ORYGINALNY"); break;
-            case kMap:           std::snprintf(out, n, "%s", UiScale::MapInCorner() ? "PRAWY GORNY ROG" : "JAK W GRZE (U GORY)"); break;
-            case kMapDrag:       std::snprintf(out, n, "%s", UiScale::MapDragCamera() ? "PRZESUWA KAMERE" : "PRZESUWA OKNO (JAK W GRZE)"); break;
+            case kUiScale:
+                std::snprintf(out, n, "%s", UiScale::InterfaceScaled() ? Lang::T("2X WIEKSZY", "2X LARGER") : Lang::T("ORYGINALNY", "ORIGINAL"));
+                break;
+            case kMap:
+                std::snprintf(out, n, "%s", UiScale::MapInCorner() ? Lang::T("PRAWY GORNY ROG", "TOP RIGHT CORNER")
+                                                                   : Lang::T("JAK W GRZE (U GORY)", "AS IN THE GAME (TOP)"));
+                break;
+            case kMapDrag:
+                std::snprintf(out, n, "%s", UiScale::MapDragCamera() ? Lang::T("PRZESUWA KAMERE", "MOVES THE CAMERA")
+                                                                     : Lang::T("PRZESUWA OKNO (JAK W GRZE)", "MOVES THE WINDOW (AS IN THE GAME)"));
+                break;
             case kMapSize:       MapSizeText(cfg.mapScale, out, n); break;
             case kMapPicture:
-                std::snprintf(out, n, "%s", cfg.minimapHd >= 3 ? "NOWY NA PERGAMINIE" : cfg.minimapHd == 2 ? "NOWY (Z TLA HD)" :
-                                            cfg.minimapHd == 1 ? "KLASYCZNY POWIEKSZONY" : "KLASYCZNY");
+                std::snprintf(out, n, "%s", cfg.minimapHd >= 3 ? Lang::T("NOWY NA PERGAMINIE", "NEW, ON PARCHMENT") :
+                                            cfg.minimapHd == 2 ? Lang::T("NOWY (Z TLA HD)", "NEW (FROM THE HD BACKGROUND)") :
+                                            cfg.minimapHd == 1 ? Lang::T("KLASYCZNY POWIEKSZONY", "CLASSIC, UPSCALED") : Lang::T("KLASYCZNY", "CLASSIC"));
                 break;
-            case kSmoothZoom:    std::snprintf(out, n, "%s", ViewZoom::Enabled() ? "TAK" : "NIE (TYLKO 1X I 2X)"); break;
+            case kSmoothZoom:
+                std::snprintf(out, n, "%s", ViewZoom::Enabled() ? Lang::T("TAK", "YES") : Lang::T("NIE (TYLKO 1X I 2X)", "NO (ONLY 1X AND 2X)"));
+                break;
             case kZoomStep:      std::snprintf(out, n, "%d%%", ViewZoom::StepPercent()); break;
             case kZoomMax:       std::snprintf(out, n, "%.1fX", ViewZoom::MaxPercent() / 100.0); break;
-            case kMenuZoom:      std::snprintf(out, n, "%s", UiScale::MenuZoomOn() ? "NA CALY EKRAN" : "ORYGINALNE (MALE)"); break;
+            case kMenuZoom:
+                std::snprintf(out, n, "%s", UiScale::MenuZoomOn() ? Lang::T("NA CALY EKRAN", "FULL SCREEN") : Lang::T("ORYGINALNE (MALE)", "ORIGINAL (SMALL)"));
+                break;
             case kHdMenu:
-                std::snprintf(out, n, "%s", !cfg.hdMenu ? "NIE (ORYGINAL)" : (cfg.hdMenuRemake ? "TAK, TLA Z REMAKE GDY SA" : "TAK, TLA HD (AI)"));
+                std::snprintf(out, n, "%s", !cfg.hdMenu ? Lang::T("NIE (ORYGINAL)", "NO (ORIGINAL)") :
+                                            (cfg.hdMenuRemake ? Lang::T("TAK, TLA Z REMAKE GDY SA", "YES, REMADE BACKGROUNDS IF PRESENT")
+                                                              : Lang::T("TAK, TLA HD (AI)", "YES, HD BACKGROUNDS (AI)")));
                 break;
             case kVSync:         yesNo(cfg.vsync); break;
             case kFilter:
-                std::snprintf(out, n, "%s", cfg.shaderFilter == 0 ? "OSTRE PIKSELE" : (cfg.shaderFilter == 1 ? "OSTRY BILINEARNY" : "MIEKKI"));
+                std::snprintf(out, n, "%s", cfg.shaderFilter == 0 ? Lang::T("OSTRE PIKSELE", "SHARP PIXELS") :
+                                            (cfg.shaderFilter == 1 ? Lang::T("OSTRY BILINEARNY", "SHARP BILINEAR") : Lang::T("MIEKKI", "SOFT")));
                 break;
             case kScroll:        yesNo(cfg.smoothCameraScroll); break;
             case kFps:           yesNo(cfg.showFPSOverlay); break;
@@ -285,7 +308,13 @@ namespace {
             case kKeyHdNext:
             case kKeyHdPrev:
             case kKeyBetween:    std::snprintf(out, n, "%s", KeyText(ModKeys::Dik(KeyAction(id))).c_str()); break;
-            case kKeyReset:      std::snprintf(out, n, "ENTER LUB KLIK"); break;
+            case kKeyReset:      std::snprintf(out, n, "%s", Lang::T("ENTER LUB KLIK", "ENTER OR CLICK")); break;
+            case kLanguage: {
+                // the language's own names (not translated): auto shows what it resolved to
+                const int s = Lang::Setting();
+                std::snprintf(out, n, "%s", s == 1 ? "POLSKI" : (s == 2 ? "ENGLISH" : (Lang::English() ? "AUTO (ENGLISH)" : "AUTO (POLSKI)")));
+                break;
+            }
 #if SHERWOODFIX_COOP
             case kCoopEntry: {
                 char state[48];
@@ -297,7 +326,7 @@ namespace {
             default: out[0] = 0; break;
         }
         if (g_capture.load() == id) {
-            std::snprintf(out, n, "NACISNIJ KLAWISZ (ESC - ANULUJ)");
+            std::snprintf(out, n, "%s", Lang::T("NACISNIJ KLAWISZ (ESC - ANULUJ)", "PRESS A KEY (ESC - CANCEL)"));
         } else if (g_msgRow == id && GetTickCount() < g_msgUntil) {
             std::snprintf(out, n, "%s", g_msg);
         }
@@ -316,14 +345,14 @@ namespace {
         const int action = KeyAction(id);
         if (action < 0) return;
         if (dik == 0) {
-            if (action == ModKeys::kPanel) { ShowMessage(id, "PANEL MUSI MIEC KLAWISZ"); return; }
+            if (action == ModKeys::kPanel) { ShowMessage(id, Lang::T("PANEL MUSI MIEC KLAWISZ", "THE PANEL NEEDS A KEY")); return; }
             ModKeys::Set(action, 0);
             return;
         }
-        if (ModKeys::ActionOf(dik, action) >= 0) { ShowMessage(id, "ZAJETY - INNY KLAWISZ MODA"); return; }
-        if (InputFix::GameKeyUse(dik)) { ShowMessage(id, "ZAJETY - STEROWANIE GRY"); return; }
+        if (ModKeys::ActionOf(dik, action) >= 0) { ShowMessage(id, Lang::T("ZAJETY - INNY KLAWISZ MODA", "TAKEN - ANOTHER MOD KEY")); return; }
+        if (InputFix::GameKeyUse(dik)) { ShowMessage(id, Lang::T("ZAJETY - STEROWANIE GRY", "TAKEN - GAME CONTROLS")); return; }
         if (action == ModKeys::kPanel && (dik == 0xC8 || dik == 0xD0 || dik == 0xCB || dik == 0xCD || dik == 0x1C)) {
-            ShowMessage(id, "TEN KLAWISZ OBSLUGUJE PANEL");
+            ShowMessage(id, Lang::T("TEN KLAWISZ OBSLUGUJE PANEL", "THE PANEL USES THIS KEY"));
             return;
         }
         ModKeys::Set(action, dik);
@@ -341,6 +370,10 @@ namespace {
         char text[16];
         std::snprintf(text, sizeof(text), "%d", value);
         WritePrivateProfileStringA(section, key, text, SherwoodConfig::Get().iniPath.c_str());
+    }
+
+    void WriteIni(const char* section, const char* key, const char* value) {
+        WritePrivateProfileStringA(section, key, value, SherwoodConfig::Get().iniPath.c_str());
     }
 
     void Step(int id, int dir) {
@@ -500,8 +533,16 @@ namespace {
                 break;
             case kKeyReset:
                 ModKeys::ResetDefaults();
-                ShowMessage(id, "PRZYWROCONO");
+                ShowMessage(id, Lang::T("PRZYWROCONO", "RESTORED"));
                 break;
+            case kLanguage: {
+                // auto -> pl -> en -> auto (left: back); at once - every text is made anew when it is drawn
+                const int next = (Lang::Setting() + (dir < 0 ? 2 : 1)) % 3;
+                Lang::SetSetting(next);
+                cfg.language = next;
+                WriteIni("Display", "Language", next == 1 ? "pl" : (next == 2 ? "en" : "auto"));
+                break;
+            }
 #if SHERWOODFIX_COOP
             case kCoopEntry:
                 g_page = 1;
@@ -795,6 +836,13 @@ namespace {
         return static_cast<int>(std::strlen(s)) * 6 * scale;
     }
 
+    // letters in a row of the panel between its margins (both pages): the English texts are longer (1.4.1: "HD MENUS
+    // (BACKGROUNDS, TEXT)" with "< YES, REMADE BACKGROUNDS IF PRESENT >" takes 66) - a wider panel for them; the Polish
+    // one as it always was
+    int PanelCols() {
+        return Lang::English() ? 68 : 62;
+    }
+
     std::vector<uint16_t> g_panel;      // main thread
     std::vector<uint32_t> g_row8888;
 
@@ -810,7 +858,7 @@ namespace {
         int s = h >= 1080 ? 4 : (h >= 600 ? 2 : 1);
         while (s > 1 && lines * 9 * s + 36 * s > h) --s;
         const int ch = 6 * s;
-        const int cols = 62;
+        const int cols = PanelCols();
         const int pad = 3 * ch;
         const int rowH = (std::max)(9 * s, (std::min)(12 * s, (h - 2 * pad) / lines));
         const int pw = (std::min)(cols * ch + 2 * pad, w);
@@ -835,7 +883,7 @@ namespace {
         cv.Fill(pw - bt, 0, pw, ph, kBorder);
 
         int y = pad;
-        const char* title = "KOOPERACJA - SHERWOODENGINEFIX " SHERWOODFIX_VERSION;
+        const char* title = Lang::T("KOOPERACJA - SHERWOODENGINEFIX " SHERWOODFIX_VERSION, "CO-OP - SHERWOODENGINEFIX " SHERWOODFIX_VERSION);
         cv.Text((pw - TextWidth(title, s)) / 2, y, title, s, kTitle);
         y += rowH * 2;
         const int textX = pad;
@@ -875,16 +923,18 @@ namespace {
         char hint1[128];
         if (Coop::Ui::Hint(g_coopSel, hint1, sizeof(hint1))) {
             const size_t len = std::strlen(hint1);
-            std::snprintf(hint1 + len, sizeof(hint1) - len, "   TAB: STRONA 1   %s / ESC: ZAMKNIJ", panelKey.c_str());
+            std::snprintf(hint1 + len, sizeof(hint1) - len, Lang::T("   TAB: STRONA 1   %s / ESC: ZAMKNIJ",
+                                                                    "   TAB: PAGE 1   %s / ESC: CLOSE"), panelKey.c_str());
         }
-        const char* hint2 = "ZAPISYWANE W SHERWOODFIX.INI (SEKCJA COOP)";
+        const char* hint2 = Lang::T("ZAPISYWANE W SHERWOODFIX.INI (SEKCJA COOP)", "SAVED IN SHERWOODFIX.INI (COOP SECTION)");
         cv.Text((pw - TextWidth(hint1, s)) / 2, y, hint1, s, kHint);
         y += rowH;
         cv.Text((pw - TextWidth(hint2, s)) / 2, y, hint2, s, kHint);
         if (running) {
             y += rowH;
             char hint3[96];
-            std::snprintf(hint3, sizeof(hint3), "GRA SIE NIE ZATRZYMUJE - PAUZA: NAJPIERW ESC, POTEM %s", panelKey.c_str());
+            std::snprintf(hint3, sizeof(hint3), Lang::T("GRA SIE NIE ZATRZYMUJE - PAUZA: NAJPIERW ESC, POTEM %s",
+                                                        "THE GAME DOES NOT PAUSE - TO PAUSE: ESC FIRST, THEN %s"), panelKey.c_str());
             cv.Text((pw - TextWidth(hint3, s)) / 2, y, hint3, s, kGrey);
         }
         CopyOut(dst, dstPitch, wide, x0, y0, pw, ph);
@@ -902,12 +952,14 @@ namespace {
         }
 #endif
         const bool running = InMission() && !UiScale::DialogShown();
-        const int lines = kMainRows + 6 + (running ? 1 : 0);
+        // the title and a gap, the rows, a gap, two hints (three in a mission): the language row (1.4.1) took the
+        // spare line at the bottom, so the panel keeps its size and letters (4x at 1440 lines in a mission)
+        const int lines = kMainRows + 5 + (running ? 1 : 0);
         // letters 4x at 1080 lines and more, smaller when the rows (9 letter pixels at least) would not fit
         int s = h >= 1080 ? 4 : (h >= 600 ? 2 : 1);
         while (s > 1 && lines * 9 * s + 36 * s > h) --s;
         const int ch = 6 * s;                   // letter advance
-        const int cols = 62;
+        const int cols = PanelCols();
         const int pad = 3 * ch;
         // rows of 12 letter pixels - closer together when they would not fit (22 options at 1440 lines)
         const int rowH = (std::max)(9 * s, (std::min)(12 * s, (h - 2 * pad) / lines));
@@ -938,7 +990,7 @@ namespace {
         cv.Fill(pw - bt, 0, pw, ph, kBorder);
 
         int y = pad;
-        const char* title = "USTAWIENIA SHERWOODENGINEFIX " SHERWOODFIX_VERSION;
+        const char* title = Lang::T("USTAWIENIA SHERWOODENGINEFIX " SHERWOODFIX_VERSION, "SHERWOODENGINEFIX " SHERWOODFIX_VERSION " SETTINGS");
         cv.Text((pw - TextWidth(title, s)) / 2, y, title, s, kTitle);
         y += rowH * 2;
 
@@ -967,18 +1019,22 @@ namespace {
         const std::string panelKey = KeyText(ModKeys::Dik(ModKeys::kPanel));
         char hint1[96];
         if (KeyAction(g_sel) >= 0) {
-            std::snprintf(hint1, sizeof(hint1), "ENTER LUB KLIK: NOWY KLAWISZ   STRZALKA W LEWO: DOMYSLNY");
+            std::snprintf(hint1, sizeof(hint1), "%s", Lang::T("ENTER LUB KLIK: NOWY KLAWISZ   STRZALKA W LEWO: DOMYSLNY",
+                                                              "ENTER OR CLICK: NEW KEY   LEFT ARROW: DEFAULT"));
         } else {
-            std::snprintf(hint1, sizeof(hint1), "KLIK LUB STRZALKI: ZMIANA   %s / ESC: ZAMKNIJ", panelKey.c_str());
+            std::snprintf(hint1, sizeof(hint1), Lang::T("KLIK LUB STRZALKI: ZMIANA   %s / ESC: ZAMKNIJ",
+                                                        "CLICK OR ARROWS: CHANGE   %s / ESC: CLOSE"), panelKey.c_str());
         }
-        const char* hint2 = "ZMIANY DZIALAJA OD RAZU I SA ZAPISYWANE W SHERWOODFIX.INI";
+        const char* hint2 = Lang::T("ZMIANY DZIALAJA OD RAZU I SA ZAPISYWANE W SHERWOODFIX.INI",
+                                    "CHANGES APPLY AT ONCE AND ARE SAVED IN SHERWOODFIX.INI");
         cv.Text((pw - TextWidth(hint1, s)) / 2, y, hint1, s, kHint);
         y += rowH;
         cv.Text((pw - TextWidth(hint2, s)) / 2, y, hint2, s, kHint);
         if (running) {
             y += rowH;
             char hint3[96];
-            std::snprintf(hint3, sizeof(hint3), "GRA SIE NIE ZATRZYMUJE - PAUZA: NAJPIERW ESC, POTEM %s", panelKey.c_str());
+            std::snprintf(hint3, sizeof(hint3), Lang::T("GRA SIE NIE ZATRZYMUJE - PAUZA: NAJPIERW ESC, POTEM %s",
+                                                        "THE GAME DOES NOT PAUSE - TO PAUSE: ESC FIRST, THEN %s"), panelKey.c_str());
             cv.Text((pw - TextWidth(hint3, s)) / 2, y, hint3, s, kGrey);
         }
 
@@ -1004,8 +1060,8 @@ namespace {
     // them in the game's own graphics options).
     void DrawHint(uint8_t* dst, LONG dstPitch, bool wide, int w, int h, const uint8_t* src, int srcPitch) {
         char text[96];
-        std::snprintf(text, sizeof(text), "SHERWOODENGINEFIX %s   %s - USTAWIENIA MODA", SHERWOODFIX_VERSION,
-                      KeyText(ModKeys::Dik(ModKeys::kPanel)).c_str());
+        std::snprintf(text, sizeof(text), Lang::T("SHERWOODENGINEFIX %s   %s - USTAWIENIA MODA", "SHERWOODENGINEFIX %s   %s - MOD SETTINGS"),
+                      SHERWOODFIX_VERSION, KeyText(ModKeys::Dik(ModKeys::kPanel)).c_str());
         const int s = h >= 1080 ? 3 : (h >= 600 ? 2 : 1);
         const int pad = 3 * s;
         const int bw = TextWidth(text, s) + 2 * pad - s, bh = 7 * s + 2 * pad;

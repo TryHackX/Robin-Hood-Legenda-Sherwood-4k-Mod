@@ -1825,7 +1825,8 @@ function Invoke-Pair {
             # WP-40: or "key 0xNN [MS]" (the harness's key, DirectInput scan code - 0x01 Esc opens the game's Esc menu)
             # R26: or "wheel N" (the harness's mouse wheel, N notches, negative = towards the player: the smooth zoom about the pointer)
             # LAN5: or "down" / "up" (the harness's left button pressed / let go - a drag of the selection frame with "moveto" between)
-            if ($l -notmatch '^(\d+)\s+(host|client)\s+((?:co|shot|shotout|lupa) [A-Za-z0-9 ._-]+|moveto \d+ \d+|click|down|up|key 0x[0-9A-Fa-f]{1,2}(?: \d+)?|wheel -?\d+)$') { throw "-PairScenario ${PairScenario}: not 'T host|client co ...|shot(out) NAME|lupa Z|moveto X Y|click|down|up|key 0xNN [MS]|wheel N': '$line'" }
+            # 1.4.1: or "settings open|close|page|up|down|left|right|enter|esc|state" (the F10 panel - its texts in both languages)
+            if ($l -notmatch '^(\d+)\s+(host|client)\s+((?:co|shot|shotout|lupa) [A-Za-z0-9 ._-]+|moveto \d+ \d+|click|down|up|key 0x[0-9A-Fa-f]{1,2}(?: \d+)?|wheel -?\d+|settings (?:open|close|page|up|down|left|right|enter|esc|state))$') { throw "-PairScenario ${PairScenario}: not 'T host|client co ...|shot(out) NAME|lupa Z|moveto X Y|click|down|up|key 0xNN [MS]|wheel N|settings WORD': '$line'" }
             $who = if ($matches[2] -eq 'host') { $hn } else { $cn }
             $actionList += [pscustomobject]@{ At = [int]$matches[1]; Who = $who; Cmd = $matches[3].Trim(); Done = $false; Ms = 0 }
         }

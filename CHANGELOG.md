@@ -3,6 +3,19 @@
 Every version of the mod for Robin Hood: The Legend of Sherwood (GOG edition), newest first. Download: the
 [newest release](https://github.com/TryHackX/Robin-Hood-Legenda-Sherwood-4k-Mod/releases/latest); how to install: [README -> Installation](https://github.com/TryHackX/Robin-Hood-Legenda-Sherwood-4k-Mod#installation).
 
+## 1.4.1 - 2026-12-06
+- **The mod in English.** All of the mod's own texts — the F10 settings panel and its co-op page, the notices and
+  status lines on the screen (HD graphics, in-between frames, co-op), the mod's rows in the game's Options → Keyboard
+  and its message boxes — now come in English as well as in Polish. The language follows the game's own (its
+  language folder: `1045` = Polish, any other = English); the new F10 row "JEZYK MODA / MOD LANGUAGE" (auto / Polski /
+  English) or `[Display] Language=auto|pl|en` in `SherwoodFix.ini` chooses it, and a change applies at once. The
+  Polish texts are unchanged; the log stays in English.
+- Co-op: the two players' mods may show different languages (the game itself must be the same language on both); the
+  host's refusal reasons arrive in the host's language. Both PCs need 1.4.1.
+- `URUCHOM_COOP.cmd` also explains in English what to do when the game does not start without administrator rights.
+- The README is one installation guide with a link to every file and names the mod's English texts; the release pages
+  only say what to download; the full history moved to `CHANGELOG.md`.
+
 ## 1.4.0 - 2026-12-06
 - **Co-op for two players.** Two PCs play the same mission in one game world - each player with their own camera,
   zoom and selection, the merry men shared out between you (a hero the other player holds cannot be selected; a

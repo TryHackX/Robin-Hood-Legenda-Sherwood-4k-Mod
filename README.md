@@ -62,7 +62,9 @@ then says so at the start and stays off.
 
 **Languages:** the GOG game has one `Game.exe` for all its language versions (the language is a separate folder, e.g.
 `1045` for Polish), so the mod works with each of them and the game keeps its language. The mod's own texts — the F10
-panel and its messages on the screen — are in Polish; this README names each one you need.
+panel and its messages on the screen — are in **English or Polish**: Polish with the Polish game, English with any
+other. To choose: F10 → the row **"JEZYK MODA / MOD LANGUAGE"** (auto / Polski / English), or `Language=auto|pl|en`
+in `SherwoodFix.ini`. This README names the English texts, the Polish ones in brackets where it helps.
 
 ### Step 1 — download
 
@@ -145,8 +147,8 @@ archive went into a folder of its own — move its `hd` folder into the game fol
 Start the game as usual (GOG Galaxy or the shortcut). The mod starts the game at **2560×1440** — keep that on every
 monitor, Full HD, 1440p or 4K (the picture is scaled to your screen; if you changed it in the game's **Options →
 Graphics**, choose 2560×1440 there again — below a width of 2048 the HD mode switches off). At the start of a mission
-`GRAFIKA HD: DAT2` appears at the top for 3 s — everything is in place. **F10** opens the mod's settings, F8 compares
-with the original graphics.
+`HD GRAPHICS: DAT2` (Polish: `GRAFIKA HD: DAT2`) appears at the top for a few seconds — everything is in place.
+**F10** opens the mod's settings, F8 compares with the original graphics.
 
 ### Updating to a new version
 
@@ -173,11 +175,11 @@ him. The game stays the original: both PCs run the whole simulation in lockstep 
 tick), so there is no "server picture" — every PC draws its own view, in its own HD settings.
 
 **What both players need**
-- the GOG game in **the same language** and **the same mod version** on both PCs (1.4.0 on both — a different
-  `winmm.dll` or another language of the game is refused with the reason on the screen). The HD packs and display
-  settings are each player's own (they only change the picture); 2560×1440 is recommended on both;
+- the GOG game in **the same language** and **the same mod version** on both PCs (a different `winmm.dll` or another
+  language of the game is refused with the reason on the screen). The HD packs, display settings and the mod's own
+  language are each player's own (they only change the picture); 2560×1440 is recommended on both;
 - the game **without administrator rights**: co-op refuses a game running as administrator (network safety) and says
-  `CO-OP WYLACZONE - GRA JAKO ADMINISTRATOR` at the top. The GOG installer marks `Game.exe` "Run as administrator".
+  `CO-OP OFF - GAME RUNS AS ADMINISTRATOR` at the top. The GOG installer marks `Game.exe` "Run as administrator".
   Start the game with **`URUCHOM_COOP.cmd`** from the game folder (in the mod archive; it starts `Game.exe` without
   administrator rights and changes nothing), or untick *Run this program as an administrator* in `Game.exe` →
   *Properties* → *Compatibility* (also under *Change settings for all users*);
@@ -187,30 +189,30 @@ tick), so there is no "server picture" — every PC draws its own view, in its o
   that into Explorer's address bar; the game started as administrator does not see those files). A game folder outside
   *Program Files* (for example `C:\GOG Games\…`, chosen when installing) avoids that.
 
-**Setting up — the F10 panel.** F10 → the last row **"KOOPERACJA (GRA WE DWOJE)"** (or the Tab key) opens the co-op
-page; arrows / click choose a row, Enter changes it, text is typed with the keyboard (Enter saves, Esc cancels).
-Everything is saved into `SherwoodFix.ini` (section `[Coop]`, described there).
+**Setting up — the F10 panel.** F10 → the last row **"CO-OP (TWO PLAYERS)"** (Polish: "KOOPERACJA (GRA WE DWOJE)";
+or the Tab key) opens the co-op page; arrows / click choose a row, Enter changes it, text is typed with the keyboard
+(Enter saves, Esc cancels). Everything is saved into `SherwoodFix.ini` (section `[Coop]`, described there).
 
 *The host (opens the session):*
-1. F10 → KOOPERACJA: **ROLA** = `GOSPODARZ`; **HASLO - WYGENERUJ NOWE** makes a session password (at least 8
-   characters; **HASLO - POKAZ** shows it); **IMIE** = the name the other player sees. The first time co-op is
-   switched on, the role row says `PO RESTARCIE` — quit and start the game again (with `URUCHOM_COOP.cmd`).
+1. F10 → CO-OP: **ROLE** = `HOST` (`GOSPODARZ`); **PASSWORD - GENERATE NEW** makes a session password (at least 8
+   characters; **PASSWORD - SHOW** shows it); **NAME** = the name the other player sees. The first time co-op is
+   switched on, the role row says `AFTER RESTART` — quit and start the game again (with `URUCHOM_COOP.cmd`).
 2. Load a game — *Play → Continue* or *Load*, a mission or the Sherwood camp. The session opens by itself:
-   `CO-OP: CZEKAM NA GRACZA` at the top; the world waits until the partner has joined. Windows may ask about its
+   `CO-OP: WAITING FOR PLAYER` at the top; the world waits until the partner has joined. Windows may ask about its
    firewall for `Game.exe` — allow it (tick both network types).
 3. Give the partner your **address**, the **port** (28100) and the **password** — privately (a message, not a public
    chat or a stream). The address: on a home network your PC's local IPv4 address (`ipconfig`, e.g. `192.168.1.10`);
    over the internet your public address (any "what is my IP" page) or your address in the gaming VPN.
 
 *The partner (joins):*
-1. F10 → KOOPERACJA: **ROLA** = `DOLACZ`, **ADRES GOSPODARZA**, **HASLO SESJI** (the host's), **IMIE**. The first
-   time: quit and start the game again (with `URUCHOM_COOP.cmd`).
-2. Stay in the **main menu** and click nothing: `CO-OP: LACZENIE...`, then `SYNCHRONIZACJA` — the game loads the
-   host's game by itself. `CO-OP: GRA - D=3, PING .. MS` at the top means you play together. (A wrong password: fix
-   it on the same page and press **DOLACZ** — no restart needed.)
+1. F10 → CO-OP: **ROLE** = `JOIN` (`DOLACZ`), **HOST ADDRESS**, **SESSION PASSWORD** (the host's), **NAME**. The
+   first time: quit and start the game again (with `URUCHOM_COOP.cmd`).
+2. Stay in the **main menu** and click nothing: `CO-OP: CONNECTING...`, then `CO-OP: SYNCING...` — the game loads
+   the host's game by itself. `CO-OP: PLAYING - D=3, PING .. MS` at the top means you play together. (A wrong
+   password: fix it on the same page and choose **JOIN** — no restart needed.)
 
-The page also shows the session's state, the players, the ping, and has **OTWORZ SESJE**, **DOLACZ** and
-**ROZLACZ** (leave the session — the other one plays on alone).
+The page also shows the session's state, the players, the ping, and has **OPEN SESSION**, **JOIN** and
+**DISCONNECT** (leave the session — the other one plays on alone).
 
 **Over the internet.** The partner connects to the host's PC through the host's router:
 - the **host** forwards **TCP port 28100** in the router to the PC's local address (one rule, TCP only, no DMZ, no
@@ -232,11 +234,11 @@ The page also shows the session's state, the players, the ping, and has **OTWORZ
   other one holds is refused and shows the holder's name. Keys for "the whole party" act on your own heroes.
 - **The Esc menu and Alt+Tab do not pause the other player** — the world goes on, as in other multiplayer games.
 - **The host decides**: saving, loading and "Restart mission" (they apply to both), starting a mission from the camp
-  (V), the campaign map and the question at the end of a mission. The partner sees `CO-OP: GOSPODARZ WYBIERA...`
+  (V), the campaign map and the question at the end of a mission. The partner sees `CO-OP: HOST IS CHOOSING...`
   meanwhile; "Exit" at the partner's means leaving the session.
 - **Mission texts and dialogues** open for both at the same moment; the game goes on when both have closed theirs
-  (`CZEKAM NA: <name> - CZYTA OKNO` shows who is still reading). The host can make them close by themselves after N
-  seconds (`StoryClose` in the INI, or on the F10 page).
+  (`WAITING FOR: <name> - READING` shows who is still reading). The host can make them close by themselves after N
+  seconds (the F10 row **AUTO-CLOSE MISSION WINDOWS**, or `StoryClose` in the INI).
 - In the **Sherwood camp** both select their heroes and send them to the exit with the green "Select team" icon.
 - Commands take effect **3 game ticks (~0.12 s)** after you give them, on both PCs at once — the price of lockstep;
   on a slow connection the delay grows by itself. When one PC stalls (a long load, a busy laptop), the other one waits.
@@ -245,9 +247,9 @@ The page also shows the session's state, the players, the ping, and has **OTWORZ
   saves are never touched.
 - **If someone drops out:** the partner quits or loses the connection → the host plays on alone (after ~3 s), the
   partner's heroes are free; the partner starts the game again and returns **to their place** (within 2 minutes,
-  short synchronisation). The host quits → the partner sees `CO-OP: GOSPODARZ ZAKONCZYL SESJE` and can play on alone.
-- **If the two games ever drift apart** (`CO-OP: ROZJAZD STANU...`), the host re-synchronises both by itself after
-  2–3 s (a short pause, `SYNCHRONIZACJA`) — click nothing. Please send `SherwoodFix.log` from both PCs (and the
+  short synchronisation). The host quits → the partner sees `CO-OP: HOST ENDED THE SESSION` and can play on alone.
+- **If the two games ever drift apart** (`OUT OF SYNC`), the host re-synchronises both by itself after 2–3 s (a short
+  pause, `CO-OP: SYNCING...`) — click nothing. Please send `SherwoodFix.log` from both PCs (and the
   `coop\coop_div_*` files from the game folders) if that happens.
 
 ## Keys and settings
@@ -260,18 +262,19 @@ The page also shows the session's state, the players, the ping, and has **OTWORZ
 | F9 | in-between frames of animations — characters and the level's own (when installed) |
 
 The **F10 panel** holds the most important options — HD graphics, interface, minimap, smooth zoom, menus, VSync,
-filter, FPS counter, cursor speed, keys and co-op; changes apply at once and are saved to `SherwoodFix.ini`. Every
-option is described in `SherwoodFix.ini` itself (comments in Polish).
+filter, FPS counter, cursor speed, keys, the mod's language and co-op; changes apply at once and are saved to
+`SherwoodFix.ini`. Every option is described in `SherwoodFix.ini` itself (comments in Polish). The panel speaks
+English or Polish — its row **"JEZYK MODA / MOD LANGUAGE"** switches (auto = as the game's language).
 
 The keys above can be changed in the game's own **Options → Keyboard** (the rows "Mod: …" at the end of the list —
-click a row, press a key; "Domyślne 1 / 2" also put the mod's defaults back) or in the F10 panel (rows "KLAWISZ: …",
-Enter or click, then the key; "KLAWISZE - PRZYWROC DOMYSLNE" resets them). The bottom-right corner of the menus shows
-the mod's version and the panel's key.
+click a row, press a key; the game's "Default 1 / 2" buttons also put the mod's defaults back) or in the F10 panel
+(rows "KEY: …", Enter or click, then the key; "KEYS - RESTORE DEFAULTS" resets them). The bottom-right corner of the
+menus shows the mod's version and the panel's key.
 
 Quick save and quick load are the game's own keys (F1 and F5, unless changed in the game's Options → Keyboard). The
-F10 panel ("KLAWISZ SZYBKIEGO ZAPISU" / "KLAWISZ SZYBKIEGO ODCZYTU") or `QuickSaveKey=` / `QuickLoadKey=` in
-`SherwoodFix.ini` move them to another key, or leave an action without any key (`none` — for example so that a game
-is never loaded by accident). The game's own key settings stay as they are.
+F10 panel ("QUICK SAVE KEY" / "QUICK LOAD KEY") or `QuickSaveKey=` / `QuickLoadKey=` in `SherwoodFix.ini` move them to
+another key, or leave an action without any key (`none` — for example so that a game is never loaded by accident). The
+game's own key settings stay as they are.
 
 ## If it does not work
 
@@ -287,23 +290,22 @@ is never loaded by accident). The game's own key settings stay as they are.
    are in `SherwoodFix.ini` (or at least a width of 2048; the game's Options → Graphics → 2560*1440 sets it back), and
    that the `hd` folder lies next to `Game.exe` (not `hd\hd\…` or `SherwoodHD-…\hd\…`): `hd\maps\dat2\` must hold
    `.hdmap` files and `hd\sprites\_common\` the files `sprites.idx`, `sprites.dat` and `sprites.dat.2`. F8 must not be
-   switched to "ORYGINAL".
+   switched to the original (`HD GRAPHICS: OFF (ORIGINAL)`).
 4. **The game quits after a while with "out of memory"** (older versions, full HD mode): update to 1.3.9 or newer. A
    clean GOG `Game.exe` has only 2 GB of address space (log: `LARGE_ADDRESS_AWARE=DISABLED`); since 1.3.9 the mod
    adapts to it by itself. Optionally the 4 GB flag can be set on `Game.exe` with a "4GB patch" tool (make a copy of
    `Game.exe` first) — it gives the game twice the room, but the mod does not need it.
 5. **Co-op does not start or connect:**
-   - `CO-OP WYLACZONE - GRA JAKO ADMINISTRATOR` → start the game with `URUCHOM_COOP.cmd` (see
+   - `CO-OP OFF - GAME RUNS AS ADMINISTRATOR` → start the game with `URUCHOM_COOP.cmd` (see
      [Co-op](#co-op-for-two-players));
-   - the F10 page says `WYLACZONA` or `PO RESTARCIE` → choose the role, then quit and start the game again;
-   - the partner stays at `CO-OP: LACZENIE ...` → the host has not loaded a game yet (no `CZEKAM NA GRACZA` at the
+   - the F10 page says `OFF` or `AFTER RESTART` → choose the role, then quit and start the game again;
+   - the partner stays at `CO-OP: CONNECTING ...` → the host has not loaded a game yet (no `WAITING FOR PLAYER` at the
      top), the address is wrong (on a home network the host's local `192.168.…` address, over the internet the public or
      VPN one), Windows' firewall blocks `Game.exe` on the host (Control Panel → Windows Defender Firewall → *Allow an app*
      → `Game.exe` → both boxes), or the router has no TCP 28100 rule (CGNAT: use a gaming VPN);
-   - a refusal naming another version → both PCs need the same mod archive; `Inny jezyk gry` ("another language of
-     the game") → both need the game in the same language (GOG Galaxy can change a game's language in its
-     installation settings);
-   - a wrong password → correct it on the F10 page and press DOLACZ.
+   - a refusal naming another version or build → both PCs need the same mod archive; `Different game language` →
+     both need the game in the same language (GOG Galaxy can change a game's language in its installation settings);
+   - a wrong password → correct it on the F10 page and choose JOIN.
 6. **When asking for help, attach `SherwoodFix.log`** from the game folder (it is written anew at every start) — for
    co-op from both PCs. A game in *Program Files* started without administrator rights (co-op) writes it into the
    `VirtualStore` folder named in [Co-op](#co-op-for-two-players).
@@ -351,8 +353,8 @@ is never loaded by accident). The game's own key settings stay as they are.
   with any number of characters; sword swings work at every zoom. Green patches while **left Shift** is held are the
   game's own view of the places your men can reach (manual p. 16), not a mod error.
 - **Minimap** in the top-right corner — dragging on it moves the camera; five sizes and four pictures (F10 →
-  "MINIMAPA"): the classic picture, the classic upscaled, a new picture made from the level's HD background, or the new
-  one tinted like the old map on parchment (the default).
+  "MINIMAP - SIZE" / "MINIMAP - PICTURE"): the classic picture, the classic upscaled, a new picture made from the
+  level's HD background, or the new one tinted like the old map on parchment (the default).
 - **Menus and dialogs full-screen in HD** instead of a small 1024×768 box: AI-upscaled backgrounds, HD letters,
   buttons, the briefing's parchment, seals, portraits, the mouse cursor, and the campaign map in every state of the
   campaign. Optional **remade menu backgrounds** that fill the whole widescreen. The in-game menu (Esc) opens in

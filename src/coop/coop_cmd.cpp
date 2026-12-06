@@ -13,6 +13,7 @@
 #include "coop_flow.h"
 #include "coop_marks.h"
 #include "coop_lan.h"
+#include "../lang.h"
 #include "../logger.h"
 
 #include <windows.h>
@@ -680,7 +681,7 @@ bool CaptureCamp(bool check) {
     if (check && nSel == 0) {
         ++g_camp.refusedLive;
         NoteLimited(g_camp.notes, 40, "WP-61: the camp's icon at player %d - he holds no hero (nothing selected): nothing sent.", me);
-        Lan::Notice("ZAZNACZ NAJPIERW SWOICH BOHATEROW", 3000);
+        Lan::Notice(Lang::T("ZAZNACZ NAJPIERW SWOICH BOHATEROW", "SELECT YOUR OWN HEROES FIRST"), 3000);
         return false;
     }
     CmdEvent c{};

@@ -16,7 +16,7 @@
 //     ws2_32 / bcrypt delay-loaded, Winsock starts in Host() / Join()). In test mode the host listens on 127.0.0.1 only
 //     and the client joins loopback addresses only. After the transport's PBKDF2 / AUTH_OK handshake the client sends
 //     HELLO (session protocol, the build of winmm.dll, Game.exe, x87 word, CPU, name), the host answers WELCOME (D0, N
-//     of the hash) or REJECT (reason in Polish) and drops the link. Stage 260 never begins an epoch alone then: the
+//     of the hash) or REJECT (reason in the host's language) and drops the link. Stage 260 never begins an epoch alone then: the
 //     client sends SYNC_READY with H0 (core + session camera, from Sync::LastLoad()) once its load gate opened, and
 //     holds tick 0; the host holds tick 0 until every connected client is ready with ITS H0 core and camera, then
 //     BeginEpoch (members, D0, N), SYNC_GO to every member (SYNC_ABORT to a client whose H0 differs) and its tick 0;
@@ -131,8 +131,8 @@ namespace Coop::Session {
         int      endKind;       // the last end: 0 none, 1 joining failed, 2 left the session, 3 refused (REJECT, protocol,
                                 // identity), 4 other
         unsigned endReason;     // its NetReason (1, 2) / the REJECT's code (3)
-        char     endText[160];  // its text (REJECT: the host's reason, Polish ASCII)
-        char     syncFail[112]; // WP-LAN-2: the last SYNC that failed and why (Polish ASCII, upper case), "" = none
+        char     endText[160];  // its text (REJECT: the host's reason, in the host's language, ASCII)
+        char     syncFail[112]; // WP-LAN-2: the last SYNC that failed and why (the mod's language, ASCII upper case), "" = none
         // WP-41
         uint8_t  waitMask;      // the gate waits for these players' frames (bit p; 0 = it does not wait)
         uint8_t  syncWaitMask;  // host: clients offered a SYNC whose SYNC_READY has not come; client: 1 = its SYNC_READY went

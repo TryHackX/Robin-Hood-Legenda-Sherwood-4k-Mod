@@ -30,8 +30,9 @@ namespace MemoryOpt {
     size_t Relieve(int urgency, const char* why);   // main thread
 
     // Lowered because the address space is 2 GB (main thread; logged, and shown by the HD mode's start notice line:
-    // "GRAFIKA HD: 2 GB PAMIECI - <what>"); `what` in the notice font's letters (A-Z, digits, spaces)
-    void NoteLowered(const char* what);
-    const char* Lowered();              // "" = nothing lowered
+    // "GRAFIKA HD: 2 GB PAMIECI - <what>" / "HD GRAPHICS: 2 GB OF MEMORY - <what>"); `pl` / `en`: the item in Polish and
+    // in English (lang.h), in the notice font's letters (A-Z, digits, spaces)
+    void NoteLowered(const char* pl, const char* en);
+    const char* Lowered();              // in the mod's language at the call; "" = nothing lowered
     unsigned LoweredCount();            // changes with every new item
 }

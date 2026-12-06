@@ -19,9 +19,11 @@ namespace ModKeys {
     void ResetDefaults();                    // the mod's keys and the quick save / load keys (as in the game's settings)
     void SetQuickKey(bool load, int value);  // QuickSaveKey / QuickLoadKey: -1 as in the game's settings, 0 none, else a code
     const char*    IniName(int action);
+    // the labels and names below are in the mod's language (lang.h), made at each call
     const wchar_t* NativeLabel(int action);  // a row of the game's key screen (its font has the Polish letters)
     const char*    PanelLabel(int action);   // a row of the F10 panel (5x7 letters: A-Z, digits, few signs)
-    // a key's name for the panel and the notices: "F10", "INSERT", "KOD 0X2B", "BRAK" for 0 (upper case)
+    // a key's name for the panel and the notices: "F10", "INSERT", "KOD 0X2B" / "CODE 0X2B", "BRAK" / "NONE" for 0
+    // (upper case)
     void Name(int dik, char* out, int n);
     int  ActionOf(int dik, int except = -1); // the mod action with this key (not `except`), -1 = none
 }

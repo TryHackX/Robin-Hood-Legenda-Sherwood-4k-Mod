@@ -27,8 +27,9 @@ The three required archives: 2.9 GB to download, 5.1 GB on disk; all of them: 8.
    `C:\Program Files (x86)\GOG Galaxy\Games\Robin Hood - The Legend of Sherwood`). Windows' *Extract All* adds the
    archive's name to the path — delete it, so that the path ends with the game folder.
 2. **Then** unpack the mod archive (`SherwoodEngineFix-v….zip`) into the same folder.
-3. Start the game: in a mission `GRAFIKA HD: DAT2` shows at the top for 3 s = everything is in place. F6 / F7 switch
-   the background variant, F8 compares with the original, F9 switches the in-between frames.
+3. Start the game: in a mission `HD GRAPHICS: DAT2` (Polish: `GRAFIKA HD: DAT2`) shows at the top for a few seconds =
+   everything is in place. F6 / F7 switch the background variant, F8 compares with the original, F9 switches the
+   in-between frames.
 
 Step by step: [README → Installation](https://github.com/TryHackX/Robin-Hood-Legenda-Sherwood-4k-Mod#installation) ·
 Help: [If it does not work](https://github.com/TryHackX/Robin-Hood-Legenda-Sherwood-4k-Mod#if-it-does-not-work).

@@ -5,6 +5,7 @@
 #include "../mod_keys.h"
 #include "../config.h"
 #include "../diag.h"
+#include "../lang.h"
 #include "../logger.h"
 #include "../memory_opt.h"
 #include "../render_ddraw.h"
@@ -528,7 +529,7 @@ namespace {
             Unmap(cur);
             cur.state = Load::Missing;      // not mapped again for this level (it would take the room back at once)
             ++g_levelPicturesSerial;
-            MemoryOpt::NoteLowered("TLO POZIOMU BEZ HD");
+            MemoryOpt::NoteLowered("TLO POZIOMU BEZ HD", "LEVEL BACKGROUND WITHOUT HD");
             Logger::Warn("HD: the HD picture of the level in use was let go to leave the game room - original pixels until the next level.");
         }
         if (g_place.base && !g_place.used) {
@@ -571,7 +572,7 @@ namespace {
                     Logger::Info("HD: the level's HD picture (%dx%d) mapped after the mod freed its caches.", entry->w, entry->h);
                 } else {
                     Logger::Warn("HD: no room for the level's HD picture in the address space - the level is shown in its original pixels.");
-                    MemoryOpt::NoteLowered("TLO POZIOMU BEZ HD");
+                    MemoryOpt::NoteLowered("TLO POZIOMU BEZ HD", "LEVEL BACKGROUND WITHOUT HD");
                 }
             }
         }
@@ -613,9 +614,9 @@ namespace {
 
         char text[96];
         if (index >= 0) {
-            std::snprintf(text, sizeof(text), "GRAFIKA HD: %s (%d Z %zu)", name, index + 1, g_variants.size());
+            std::snprintf(text, sizeof(text), Lang::T("GRAFIKA HD: %s (%d Z %zu)", "HD GRAPHICS: %s (%d OF %zu)"), name, index + 1, g_variants.size());
         } else {
-            std::snprintf(text, sizeof(text), "GRAFIKA HD: WYLACZONA (ORYGINAL)");
+            std::snprintf(text, sizeof(text), "%s", Lang::T("GRAFIKA HD: WYLACZONA (ORYGINAL)", "HD GRAPHICS: OFF (ORIGINAL)"));
         }
         RenderDDraw::ShowNotice(text, 3.0);
         Logger::Info("HD: background variant switched to '%s'.", name);
@@ -675,12 +676,12 @@ namespace {
         const int req = g_betweenRequest.exchange(-1);
         if (req < 0) return;
         if (!Sprites::BetweenAvailable()) {
-            RenderDDraw::ShowNotice("KLATKI POSREDNIE: BRAK DANYCH W HD - SPRITES - BETWEEN", 3.0);
+            RenderDDraw::ShowNotice(Lang::T("KLATKI POSREDNIE: BRAK DANYCH W HD - SPRITES - BETWEEN", "IN-BETWEEN FRAMES: NO DATA IN HD - SPRITES - BETWEEN"), 3.0);
             return;
         }
         const bool on = req == 2 ? !Sprites::BetweenOn() : req == 1;
         Sprites::SetBetween(on);
-        RenderDDraw::ShowNotice(on ? "KLATKI POSREDNIE: WLACZONE" : "KLATKI POSREDNIE: WYLACZONE", 3.0);
+        RenderDDraw::ShowNotice(on ? Lang::T("KLATKI POSREDNIE: WLACZONE", "IN-BETWEEN FRAMES: ON") : Lang::T("KLATKI POSREDNIE: WYLACZONE", "IN-BETWEEN FRAMES: OFF"), 3.0);
         Logger::Info("HD: in-between frames switched %s.", on ? "on" : "off");
         WritePrivateProfileStringA("Display", "HDInBetween", on ? "1" : "0", SherwoodConfig::Get().iniPath.c_str());
     }
@@ -2556,16 +2557,17 @@ void OnGameTick() {
         ModKeys::Name(ModKeys::Dik(ModKeys::kHdNext), next, sizeof(next));
         ModKeys::Name(ModKeys::Dik(ModKeys::kHdPrev), prev, sizeof(prev));
         ModKeys::Name(ModKeys::Dik(ModKeys::kBetween), between, sizeof(between));
-        int len = std::snprintf(text, sizeof(text), "GRAFIKA HD: %s", g_variantName);
+        int len = std::snprintf(text, sizeof(text), Lang::T("GRAFIKA HD: %s", "HD GRAPHICS: %s"), g_variantName);
         if (ModKeys::Dik(ModKeys::kHdToggle) > 0 && len < static_cast<int>(sizeof(text))) {
-            len += std::snprintf(text + len, sizeof(text) - len, "   %s - ORYGINAL", toggle);
+            len += std::snprintf(text + len, sizeof(text) - len, Lang::T("   %s - ORYGINAL", "   %s - ORIGINAL"), toggle);
         }
         if ((ModKeys::Dik(ModKeys::kHdNext) > 0 || ModKeys::Dik(ModKeys::kHdPrev) > 0) && len < static_cast<int>(sizeof(text))) {
-            len += std::snprintf(text + len, sizeof(text) - len, "   %s %s - WARIANT", ModKeys::Dik(ModKeys::kHdNext) > 0 ? next : "",
-                                 ModKeys::Dik(ModKeys::kHdPrev) > 0 ? prev : "");
+            len += std::snprintf(text + len, sizeof(text) - len, Lang::T("   %s %s - WARIANT", "   %s %s - VARIANT"),
+                                 ModKeys::Dik(ModKeys::kHdNext) > 0 ? next : "", ModKeys::Dik(ModKeys::kHdPrev) > 0 ? prev : "");
         }
         if (Sprites::BetweenAvailable() && ModKeys::Dik(ModKeys::kBetween) > 0 && len < static_cast<int>(sizeof(text))) {
-            std::snprintf(text + len, sizeof(text) - len, "   %s - KLATKI POSREDNIE (%s)", between, Sprites::BetweenOn() ? "WL" : "WYL");
+            std::snprintf(text + len, sizeof(text) - len, Lang::T("   %s - KLATKI POSREDNIE (%s)", "   %s - IN-BETWEEN FRAMES (%s)"), between,
+                          Sprites::BetweenOn() ? Lang::T("WL", "ON") : Lang::T("WYL", "OFF"));
         }
         RenderDDraw::ShowNotice(text, 7.0);
         Logger::Info("HD: start notice \"%s\".", text);
@@ -2576,7 +2578,7 @@ void OnGameTick() {
     if (s_hintShown && MemoryOpt::LoweredCount() != s_loweredShown) {
         s_loweredShown = MemoryOpt::LoweredCount();
         char text[128];
-        std::snprintf(text, sizeof(text), "GRAFIKA HD: 2 GB PAMIECI - %s", MemoryOpt::Lowered());
+        std::snprintf(text, sizeof(text), Lang::T("GRAFIKA HD: 2 GB PAMIECI - %s", "HD GRAPHICS: 2 GB OF MEMORY - %s"), MemoryOpt::Lowered());
         RenderDDraw::ShowNotice(text, 10.0);
         Logger::Info("HD: start notice \"%s\" (Game.exe without LARGE_ADDRESS_AWARE: 2 GB of address space).", text);
     }
@@ -2584,7 +2586,7 @@ void OnGameTick() {
     const int req = g_request.exchange(kReqNone);
     if (req != kReqNone) {
         if (g_variants.empty()) {
-            RenderDDraw::ShowNotice("GRAFIKA HD: BRAK WARIANTOW W FOLDERZE HD - MAPS", 3.0);
+            RenderDDraw::ShowNotice(Lang::T("GRAFIKA HD: BRAK WARIANTOW W FOLDERZE HD - MAPS", "HD GRAPHICS: NO VARIANTS IN THE FOLDER HD - MAPS"), 3.0);
         } else if (req == kReqNext) {
             SetVariant(g_variant + 1);
         } else if (req == kReqPrev) {

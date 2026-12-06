@@ -11,6 +11,8 @@ struct SherwoodConfig {
     // (-1 = centred) - a borderless window smaller than the screen (2026-11-17, a YouTuber's wish)
     int windowWidth = 0, windowHeight = 0;
     int windowX = -1, windowY = -1;
+    // the mod's own texts (lang.h): 0 auto = as the game's language (its folder 1045 Polish, any other English), 1 pl, 2 en
+    int language = 0;
     bool vsync = true;
     int maxFPS = 120;
     int shaderFilter = 1; // 0 = nearest, 1 = sharp bilinear, 2 = bilinear

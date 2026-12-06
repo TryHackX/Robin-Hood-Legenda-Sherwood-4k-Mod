@@ -8,6 +8,7 @@
 
 #include "proxy_winmm.h"
 #include "config.h"
+#include "lang.h"
 #include "logger.h"
 #include "pattern.h"
 #include "window_manager.h"
@@ -323,6 +324,8 @@ namespace {
         }
         Logger::Info("Config loaded: Target Resolution=%dx%d, Borderless=%d, MaxFPS=%d",
                      cfg.width, cfg.height, cfg.windowedBorderless ? 1 : 0, cfg.maxFPS);
+        // the language of the mod's own texts ([Display] Language, the game's language folder) - before any of them
+        Lang::Init();
         {
             // The GOG installer marks Game.exe "run as administrator" (compatibility flags RUNASADMIN): a
             // recorder or overlay without those rights can neither capture the game nor see its hot keys while

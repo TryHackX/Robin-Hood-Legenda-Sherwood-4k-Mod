@@ -182,6 +182,17 @@ void SherwoodConfig::Load(const std::string& iniPath) {
     windowHeight       = (std::max)(0, ReadInt("Display", "WindowHeight", windowHeight, p));
     windowX            = ReadInt("Display", "WindowX", windowX, p);
     windowY            = ReadInt("Display", "WindowY", windowY, p);
+    {
+        // Language=auto | pl | en (any case; anything else = auto)
+        char lang[16]{};
+        GetPrivateProfileStringA("Display", "Language", "auto", lang, sizeof(lang), p);
+        char* s = lang;
+        while (*s == ' ' || *s == '\t') ++s;
+        char* e = s;
+        while (*e && *e != ' ' && *e != '\t' && *e != ';') ++e;
+        *e = 0;
+        language = !_stricmp(s, "pl") ? 1 : (!_stricmp(s, "en") ? 2 : 0);
+    }
     vsync              = ReadBool("Display", "VSync", vsync, p);
     maxFPS             = ReadInt("Display", "MaxFPS", maxFPS, p);
     shaderFilter       = ReadInt("Display", "ShaderFilter", shaderFilter, p);

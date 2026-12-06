@@ -1,0 +1,25 @@
+# lang_hud.pscn - 1.4.1: the mod's own texts in Polish and English during co-op. The host's mod speaks Polish
+# ([Display] Language=pl), the client's English (Language=en); both games are Polish (the mirrors' language folder 1045 -
+# co-op needs the same game language, not the same mod language). Shots of the PRESENTED picture (shotout): the top
+# status line, the F10 panel's first page (its last rows: the new language row, the co-op entry) and the co-op page, on
+# both; then the client tries the host's hero (the holder's name over the diamond). Fixture F2, the HD INIs of
+# tools\out\coop\rel141\ (2560x1440, UIScale 2), frame pixels.
+#   tools\out\coop\rel141\check.ps1  (coop_lab -Pair -Fixture F2 -LoadSlot Continue -PairScenario lang_hud -Ticks 400)
+30   host   co hero 1
+30   client co hero 3
+60   host   shotout lang_host_hud
+60   client shotout lang_client_hud
+80   host   settings open
+80   client settings open
+84   host   settings up
+84   client settings up
+96   host   shotout lang_host_f10
+96   client shotout lang_client_f10
+104  host   settings page
+104  client settings page
+116  host   shotout lang_host_coop
+116  client shotout lang_client_coop
+124  host   settings close
+124  client settings close
+150  client co hero 1
+154  client shotout lang_client_held

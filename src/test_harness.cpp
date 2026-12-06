@@ -784,7 +784,7 @@ namespace {
             // the mod's settings panel: open | close | up | down | left | right | click | state
             char what[32]{};
             std::sscanf(args, "%31s", what);
-            static char text[1024];
+            static char text[2048];     // the co-op page in English (1.4.1) has longer rows; Ack takes up to 2400
             SettingsMenu::TestCommand(what, text, sizeof(text));
             Ack(seq, "ok %s", text);
         } else if (!std::strcmp(cmd, "lupa")) {

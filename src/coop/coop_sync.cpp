@@ -11,6 +11,7 @@
 #include "coop_saveroot.h"
 #include "coop_modal.h"
 #include "coop_session.h"
+#include "../lang.h"
 #include "../logger.h"
 #include "../test_harness.h"
 
@@ -507,8 +508,9 @@ void TakeH0(uint8_t* E, uint8_t* game) {
     }
     g_last.h0Tried = true;
     if (ok) g_last.h0Why[0] = 0;
-    else std::snprintf(g_last.h0Why, sizeof(g_last.h0Why), "%s", forced ? "TEST: H0FAIL" : (!Coop::WorkDir()[0] ? "BRAK FOLDERU ROBOCZEGO CO-OP" :
-                       (!avail ? "HASZ PELNY NIEDOSTEPNY" : "HASZ PELNY NIEUDANY")));
+    else std::snprintf(g_last.h0Why, sizeof(g_last.h0Why), "%s", forced ? "TEST: H0FAIL" :
+                       (!Coop::WorkDir()[0] ? Lang::T("BRAK FOLDERU ROBOCZEGO CO-OP", "NO CO-OP WORK FOLDER") :
+                       (!avail ? Lang::T("HASZ PELNY NIEDOSTEPNY", "FULL HASH NOT AVAILABLE") : Lang::T("HASZ PELNY NIEUDANY", "FULL HASH FAILED"))));
     if (!ok) Logger::Warn("Coop: sync - H0 of load %u failed: %s (work folder '%s').", g_last.serial, g_last.h0Why, Coop::WorkDir());
     g_last.h0Valid = ok;
     g_last.h0Total = ok ? d.total : 0;

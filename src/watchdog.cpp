@@ -1,6 +1,7 @@
 #include "watchdog.h"
 #include "config.h"
 #include "diag.h"
+#include "lang.h"
 #include "logger.h"
 #include "test_harness.h"
 #include "window_manager.h"
@@ -469,10 +470,14 @@ bool EndLeftoverInstances() {
         return false; // a background test never puts a message box on the user's screen
     }
     const wchar_t* text = otherRunning
-        ? L"Gra jest już uruchomiona (inny proces Game.exe).\n\nDrugie uruchomienie nie może otworzyć plików gry i wysypałoby się przy starcie misji."
-        : L"W tle wciąż działa poprzednie uruchomienie gry (Game.exe bez okna) i blokuje pliki gry.\n\n"
-          L"Zakończ je: Menedżer zadań → Szczegóły → Game.exe → Zakończ zadanie "
-          L"(albo uruchom ponownie komputer), a potem włącz grę jeszcze raz.";
+        ? Lang::T(L"Gra jest już uruchomiona (inny proces Game.exe).\n\nDrugie uruchomienie nie może otworzyć plików gry i wysypałoby się przy starcie misji.",
+                  L"The game is already running (another Game.exe process).\n\nA second start cannot open the game's files and would crash when a mission starts.")
+        : Lang::T(L"W tle wciąż działa poprzednie uruchomienie gry (Game.exe bez okna) i blokuje pliki gry.\n\n"
+                  L"Zakończ je: Menedżer zadań → Szczegóły → Game.exe → Zakończ zadanie "
+                  L"(albo uruchom ponownie komputer), a potem włącz grę jeszcze raz.",
+                  L"An earlier start of the game still runs in the background (Game.exe without a window) and locks the game's files.\n\n"
+                  L"End it: Task Manager -> Details -> Game.exe -> End task "
+                  L"(or restart the computer), then start the game again.");
     MessageBoxW(nullptr, text, L"Robin Hood – SherwoodEngineFix", MB_OK | MB_ICONWARNING | MB_SETFOREGROUND | MB_TOPMOST);
     return false;
 }

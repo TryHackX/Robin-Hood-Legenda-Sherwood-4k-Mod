@@ -8,6 +8,7 @@
 #include "coop_sync.h"
 #include "coop_valid.h"
 #include "coop_proto_lockstep.h"
+#include "../lang.h"
 #include "../logger.h"
 #include "../test_harness.h"
 
@@ -211,9 +212,12 @@ void __fastcall Hook_MakeMsg(uint8_t* game, void* edx, uint32_t text, uint32_t c
             Session::GetLanState(s);
             if (ClientInSession(s)) {
                 ++g_n.hudRefused;
-                Lan::Notice(code == 41 ? "MISJE ROZPOCZYNA GOSPODARZ - JEGO WYBOR PRZENIESIE OBU"
-                            : (code == 44 ? "MAPE KAMPANII OTWIERA GOSPODARZ - JEGO WYBOR PRZENIESIE OBU"
-                                          : "MISJE KONCZY GOSPODARZ - JEGO DECYZJA PRZENIESIE OBU"), 4000);
+                Lan::Notice(code == 41 ? Lang::T("MISJE ROZPOCZYNA GOSPODARZ - JEGO WYBOR PRZENIESIE OBU",
+                                                 "ONLY THE HOST STARTS THE MISSION - FOR YOU BOTH")
+                            : (code == 44 ? Lang::T("MAPE KAMPANII OTWIERA GOSPODARZ - JEGO WYBOR PRZENIESIE OBU",
+                                                    "ONLY THE HOST OPENS THE CAMPAIGN MAP - FOR YOU BOTH")
+                                          : Lang::T("MISJE KONCZY GOSPODARZ - JEGO DECYZJA PRZENIESIE OBU",
+                                                    "ONLY THE HOST ENDS THE MISSION - FOR YOU BOTH")), 4000);
                 Logger::Info("Coop: flow - the client's HUD button (text %u, code %u) refused: only the host decides.", text, code);
                 return;
             }
@@ -247,7 +251,8 @@ void __fastcall Hook_Map(uint8_t* game, void* edx) {
     Session::GetLanState(s);
     if (ClientInSession(s)) {
         ++g_n.mapRefused;
-        Lan::Notice("MAPE KAMPANII OTWIERA GOSPODARZ - JEGO WYBOR PRZENIESIE OBU", 4000);
+        Lan::Notice(Lang::T("MAPE KAMPANII OTWIERA GOSPODARZ - JEGO WYBOR PRZENIESIE OBU",
+                            "ONLY THE HOST OPENS THE CAMPAIGN MAP - FOR YOU BOTH"), 4000);
         Logger::Info("Coop: flow - the campaign map at the client refused: the host chooses (a SYNC brings his choice).");
         return;
     }

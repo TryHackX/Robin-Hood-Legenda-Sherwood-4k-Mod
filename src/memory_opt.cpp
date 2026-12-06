@@ -1,5 +1,6 @@
 #include "memory_opt.h"
 #include "config.h"
+#include "lang.h"
 #include "logger.h"
 #include "pattern.h"
 #include <MinHook.h>
@@ -88,7 +89,8 @@ namespace {
     std::mutex g_reliefLock;
     MemoryOpt::ReliefFn g_relief[16]{};
     int g_reliefCount = 0;
-    char g_lowered[160]{};
+    char g_lowered[160]{};              // the items in Polish
+    char g_loweredEn[160]{};            // the same in English (1.4.1: shown in the mod's language of the moment)
     unsigned g_loweredCount = 0;
 
     using GetMappedFileNameA_t = DWORD(WINAPI*)(HANDLE, LPVOID, LPSTR, DWORD);
@@ -401,16 +403,20 @@ size_t Relieve(int urgency, const char* why) {
     return freed;
 }
 
-void NoteLowered(const char* what) {
-    if (!what || !*what) return;
+void NoteLowered(const char* pl, const char* en) {
+    if (!pl || !*pl) return;
+    if (!en || !*en) en = pl;
     const size_t len = std::strlen(g_lowered);
-    if (std::strstr(g_lowered, what)) return;
-    std::snprintf(g_lowered + len, sizeof(g_lowered) - len, "%s%s", len ? ", " : "", what);
+    if (std::strstr(g_lowered, pl)) return;
+    std::snprintf(g_lowered + len, sizeof(g_lowered) - len, "%s%s", len ? ", " : "", pl);
+    const size_t lenEn = std::strlen(g_loweredEn);
+    std::snprintf(g_loweredEn + lenEn, sizeof(g_loweredEn) - lenEn, "%s%s", lenEn ? ", " : "", en);
     ++g_loweredCount;
-    Logger::Info("Memory: %s of address space - lowered: %s.", LargeAddressAware() ? "4 GB" : "2 GB (Game.exe without LARGE_ADDRESS_AWARE)", what);
+    Logger::Info("Memory: %s of address space - lowered: %s.", LargeAddressAware() ? "4 GB" : "2 GB (Game.exe without LARGE_ADDRESS_AWARE)",
+                 Lang::T(pl, en));
 }
 
-const char* Lowered() { return g_lowered; }
+const char* Lowered() { return Lang::T(g_lowered, g_loweredEn); }
 
 unsigned LoweredCount() { return g_loweredCount; }
 

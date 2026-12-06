@@ -7,6 +7,7 @@
 #include "coop_sync.h"
 #include "coop_lan.h"
 #include "coop_proto_lockstep.h"
+#include "../lang.h"
 #include "../logger.h"
 #include "../input_fix.h"
 #include "../window_manager.h"
@@ -210,12 +211,14 @@ void AfterMenu(uint8_t* game) {
         (chosen == kStateLoad ? g_n.loadsRefused : g_n.restartsRefused).fetch_add(1, std::memory_order_relaxed);
         Logger::Info("Coop: modal - the client's Esc menu chose %s - refused (only the host loads; his load brings everyone along).",
                      chosen == kStateLoad ? "a load (7)" : "\"Powtorz misje\" (5)");
-        Notice(chosen == kStateLoad ? "WCZYTUJE TYLKO GOSPODARZ - JEGO WCZYTANIE PRZENIESIE OBU"
-                                    : "MISJE POWTARZA TYLKO GOSPODARZ - JEGO DECYZJA PRZENIESIE OBU");
+        Notice(chosen == kStateLoad ? Lang::T("WCZYTUJE TYLKO GOSPODARZ - JEGO WCZYTANIE PRZENIESIE OBU",
+                                              "ONLY THE HOST LOADS - FOR YOU BOTH")
+                                    : Lang::T("MISJE POWTARZA TYLKO GOSPODARZ - JEGO DECYZJA PRZENIESIE OBU",
+                                              "ONLY THE HOST RESTARTS THE MISSION - FOR YOU BOTH"));
     } else if (role == 2 && chosen == kStateExit) {
         g_n.exits.fetch_add(1, std::memory_order_relaxed);
         Logger::Info("Coop: modal - the client leaves the session through the Esc menu (exit, state 6).");
-        Lan::StopJoining("OPUSCILES SESJE - URUCHOM GRE PONOWNIE, BY DOLACZYC");
+        Lan::StopJoining(Lang::T("OPUSCILES SESJE - URUCHOM GRE PONOWNIE, BY DOLACZYC", "YOU LEFT THE SESSION - START THE GAME AGAIN TO JOIN"));
         Session::Shutdown("the player left through the Esc menu");
     } else if (role == 1 && chosen == kStateLoad) {
         g_n.hostLoads.fetch_add(1, std::memory_order_relaxed);
@@ -334,20 +337,20 @@ int MenuSave(const char* key) {
     if (role == 2) {
         g_n.savesRefused.fetch_add(1, std::memory_order_relaxed);
         Logger::Info("Coop: modal - the client's Esc menu saves '%s' - refused (only the host saves the session).", key ? key : "?");
-        Notice("ZAPISUJE TYLKO GOSPODARZ - ZAPIS SESJI JEST U NIEGO");
+        Notice(Lang::T("ZAPISUJE TYLKO GOSPODARZ - ZAPIS SESJI JEST U NIEGO", "ONLY THE HOST SAVES - THE SESSION SAVE STAYS WITH THE HOST"));
         return kMenuSaveRefused;
     }
     if (role != 1 || !inEpoch) return kMenuSaveGame;      // alone: as the game does
     if (!Cmd::QueueSessionCommand(LockProto::C_SAVE_NAMED)) {
         Logger::Warn("Coop: modal - the host's Esc menu save '%s': a session save waits already - this one is not made.", key ? key : "?");
-        Notice("ZAPIS SESJI JUZ CZEKA - SPROBUJ ZA CHWILE");
+        Notice(Lang::T("ZAPIS SESJI JUZ CZEKA - SPROBUJ ZA CHWILE", "A SESSION SAVE IS ALREADY WAITING - TRY AGAIN SOON"));
         return kMenuSaveRefused;
     }
     std::snprintf(g_pendingKey, sizeof(g_pendingKey), "%s", key ? key : "");
     g_n.savesQueued.fetch_add(1, std::memory_order_relaxed);
     Logger::Info("Coop: modal - the host's Esc menu saves '%s': the session command SAVE_NAMED - every machine saves at that tick.",
                  g_pendingKey);
-    Notice("ZAPIS SESJI - ZA CHWILE U OBU GRACZY");
+    Notice(Lang::T("ZAPIS SESJI - ZA CHWILE U OBU GRACZY", "SESSION SAVE - IN A MOMENT FOR BOTH PLAYERS"));
     return kMenuSaveQueued;
 }
 

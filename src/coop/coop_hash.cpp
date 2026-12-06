@@ -670,6 +670,13 @@ constexpr SiteCut kSiteCuts[] = {
     // SYNC's save; the copying function's own test of the record, 0x0040F840, reads +0x00 / +0x04 / +0x10 / +0x1C / +0x20
     // of type 1, never +0x0E / +0x16
     { 0x0040F1A8, 14, 16 }, { 0x0040F304, 0, 2 },
+    // LAN5 (docs\coop\LAN5.md; risk R25; LAN test of 2026-12-06, tick 3625 of HB): the AI's remembered point, the Vec2 [ai+0xF4] (with
+    // its "valid" byte +0xFD), serialized at 0x004159D5 / 0x00415A0C (RHartificialintelligence.cpp). The message kind 0x16
+    // handler 0x0040D32D stores the message's first 8 bytes there as x, y - but its only sender, the alarm relay 0x004235A0,
+    // puts the SENDER ELEMENT'S POINTER at +0x00 and leaves +0x04 unset (stack bytes): heap addresses as floats, ~1e-30
+    // (A 0x0E0F2848 / 0x0D21E8D0, B 0x0AB934A8 / 0x03A35370), i.e. a point at the map's corner for both machines - the
+    // census 50 ticks later differed in nothing else
+    { 0x004159DA, 0, 4 }, { 0x00415A11, 0, 4 },
 };
 void Append(char* out, size_t size, size_t& pos, const char* fmt, ...);
 const uint8_t kPrologRaw[] = { 0x56, 0x8B, 0xF1, 0x57, 0x8B, 0x06 };

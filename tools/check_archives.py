@@ -1,5 +1,5 @@
 """Check the layout of the release archives: every entry must lie under the game folder as it is meant to
-(top level = winmm.dll / SherwoodFix.ini / README.md / hd), with forward slashes (a name with a backslash is one file
+(top level = winmm.dll / SherwoodFix.ini / README.md / URUCHOM_COOP.cmd / hd), with forward slashes (a name with a backslash is one file
 for some unpackers), and the HD pack's archives together must hold the files the mod needs.
 
     python -I tools/check_archives.py [archives...]      (default: release/hdpack/*.zip, the newest mod and remake archives)
@@ -9,7 +9,7 @@ import os
 import sys
 import zipfile
 
-ALLOWED_TOP = {'winmm.dll', 'SherwoodFix.ini', 'README.md', 'hd'}
+ALLOWED_TOP = {'winmm.dll', 'SherwoodFix.ini', 'README.md', 'URUCHOM_COOP.cmd', 'hd'}   # the .cmd since 1.4.0 (co-op)
 
 
 def main():

@@ -1,0 +1,45 @@
+# lan5_drag.pscn - LAN5 (docs\coop\LAN5.md): the selection frame in co-op. The frame's state (E+0x72 / +0x73, +0x74, +0x78,
+# +0x80) is the player's F and changes only by his commands, D ticks late; until LAN5 the tick's frames drew the game's
+# (late) corner and the frames between ticks the cursor's - two or three frames at once on the user's 144 Hz screen. Now
+# every frame draws the corner under the cursor while the button is held (the live translator's +0x1F) and keeps the
+# release point after "up". The log says it per drag ("Selection frame N: ..."). Fixture F2 (Nottingham at night, heroes
+# 1 Robin, 2 Stuteley, 3 Sly, 4 Merlin together at world ~980,3310); both mirrors at 2560x1440 with UIScale 2 and the
+# smooth zoom (tools\out\coop\wp50a\hd_A.ini / hd_B.ini); frame pixels for moveto.
+#   tools\out\coop\r27\run.ps1  (coop_lab -Pair -Fixture F2 -LoadSlot Continue -PairScenario lan5_drag -Ticks 600)
+30   host   co hero 1
+30   client co hero 3
+# 1. a drag at the client over empty ground: pressed, moved in steps, a frame shot in the middle, let go
+60   client moveto 700 420
+64   client down
+68   client moveto 900 560
+76   client moveto 1150 720
+80   client shot r27_client_mid
+84   client moveto 1350 820
+96   client up
+104  client shot r27_client_after
+# 2. the same at the host, the other way round
+140  host   moveto 1800 380
+144  host   down
+148  host   moveto 1600 560
+156  host   moveto 1350 760
+160  host   shot r27_host_mid
+164  host   moveto 1200 860
+176  host   up
+# 3. the client with the smooth zoom magnifying (engine zoom 1.0, the presenter's 1.5): the corner mapped into the frame
+220  client lupa 1.5
+240  client moveto 800 500
+244  client down
+248  client moveto 1100 650
+256  client moveto 1400 900
+260  client shotout r27_client_lupa_mid
+264  client up
+300  client lupa 2
+# 4. both at once
+340  host   moveto 1700 420
+340  client moveto 700 450
+344  host   down
+344  client down
+350  host   moveto 1450 700
+350  client moveto 1000 700
+358  host   up
+358  client up

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(SherwoodEngineFix VERSION 1.3.9 LANGUAGES C CXX)
+project(SherwoodEngineFix VERSION 1.4.0 LANGUAGES C CXX)
 
 # Enforce 32-bit (x86) architecture
 if(NOT CMAKE_SIZEOF_VOID_P EQUAL 4)
@@ -15,12 +15,13 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 # redistributable Windows refuses the DLL and the game does not start at all).
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
-# Co-op (lockstep, docs\COOP_PLAN.md D2 and section 3.8): its code goes into the DLL only with this option - off by
-# default and in every public release, then src\coop\coop.h is a set of inline stubs and no co-op code is built.
-# Built with it, co-op still runs only with [Coop] Enabled=1. The laboratory builds in tools\out\coop\build (ON) and
-# tools\out\coop\build_off (OFF). The transport coop_net (WP-02) is in since WP-21b: ws2_32.dll and bcrypt.dll are
-# delay-loaded (Winsock starts only on "co host" / "co join"; nothing of it in the OFF build).
-option(SHERWOODFIX_COOP "Build the co-op (lockstep) code into winmm.dll" OFF)
+# Co-op (lockstep, docs\COOP_PLAN.md D2 and section 3.8): its code goes into the DLL only with this option - without
+# it src\coop\coop.h is a set of inline stubs and no co-op code is built. Since 1.4.0 (2026-12-06, the user's decision)
+# the public release is built WITH it: co-op still runs only with [Coop] Enabled=1 (the F10 page KOOPERACJA or the INI);
+# with Enabled=0 no co-op hook is installed at all (coop.cpp Install). The laboratory builds in tools\out\coop\build (ON)
+# and tools\out\coop\build_off (OFF, configured with -DSHERWOODFIX_COOP=OFF). The transport coop_net (WP-02) is in since
+# WP-21b: ws2_32.dll and bcrypt.dll are delay-loaded (Winsock starts only when a session starts; nothing of it in OFF).
+option(SHERWOODFIX_COOP "Build the co-op (lockstep) code into winmm.dll" ON)
 
 include(FetchContent)
 

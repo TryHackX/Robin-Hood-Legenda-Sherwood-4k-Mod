@@ -791,27 +791,60 @@ namespace {
     // (0x004D0400, thiscall, ret) draws four lines between the start (engine+0x78) and the end
     // (engine+0x80), both world points (screen = (world - camera at +0x4738) * zoom at +0x475C);
     // +0x74 = the frame is up. The game moves the end only on its 25 ticks a second, the cursor is
-    // drawn in every frame - the frame's corner trailed behind the cursor. In the frames between
-    // ticks the corner is put under the cursor for the drawing, then the game's value goes back.
+    // drawn in every frame - the frame's corner trailed behind the cursor.
+    // 2026-12-06 (the user's LAN test: "the selection lags, several frames lie over one another"): until
+    // then only the frames BETWEEN ticks put the corner under the cursor, the tick's frames drew the game's
+    // end. In co-op the frame state (+0x72 / +0x73, +0x74, +0x78, +0x80) is the player's F and changes only
+    // by his commands - D ticks (~120 ms) late - so every tick's frame drew a corner far behind the cursor
+    // and the frames between drew it under the cursor: two or three frames flickering at 144 Hz (alone,
+    // a fast drag showed the same thing on a smaller scale). Now every frame draws the corner under the
+    // cursor while the button is held - the live translator's +0x1F ([0x006C0C4C]: the game's translator,
+    // in co-op between the ticks the live one, which sees the local events at once) - and after the
+    // release the corner stays where it was let go until the game's frame closes (in co-op D ticks later,
+    // when the release's command has run). The game's value goes back after the drawing.
     using PFN_DrawSelection = void(__fastcall*)(uint8_t* engine, void* edx);
     PFN_DrawSelection o_DrawSelection = nullptr;
+    float g_selEnd[2] = {};         // main thread: the corner last drawn under the cursor (a world point)
+    bool  g_selEndValid = false;
+    bool  g_selLogged = false;      // this drag's line written (the first drags of a run, for a player's log)
+    unsigned g_selDrags = 0;
 
     void __fastcall Hook_DrawSelection(uint8_t* engine, void* edx) {
-        if (!engine || !engine[0x74] || !Timing::InExtraFrame()) {
+        if (!engine || !engine[0x74]) {
+            g_selEndValid = false;              // no frame up (a new drag starts below the game's threshold)
+            g_selLogged = false;
             o_DrawSelection(engine, edx);
             return;
         }
         auto* end = reinterpret_cast<float*>(engine + 0x80);
         const auto* cam = reinterpret_cast<const float*>(engine + 0x4738);
         const float zoom = *reinterpret_cast<const float*>(engine + 0x475C);
-        const float saved[2] = { end[0], end[1] };
-        if (zoom > 0.01f) {
+        const uint8_t* tr = *reinterpret_cast<uint8_t* const*>(0x006C0C4C);
+        const bool held = tr && Readable(tr + 0x1F, 1) && tr[0x1F] != 0;
+        if (held && zoom > 0.01f) {
             float x = *reinterpret_cast<const float*>(0x006C1300);
             float y = *reinterpret_cast<const float*>(0x006C1304);
             ViewZoom::ScreenToFrame(x, y);      // the smooth zoom shows another part of the frame there
-            end[0] = cam[0] + x / zoom;
-            end[1] = cam[1] + y / zoom;
+            g_selEnd[0] = cam[0] + x / zoom;
+            g_selEnd[1] = cam[1] + y / zoom;
+            g_selEndValid = true;
         }
+        if (!g_selLogged && g_selDrags < 10) {
+            // the first frames of the first drags: whether the held button is seen and how far the game's corner was behind
+            g_selLogged = true;
+            ++g_selDrags;
+            const float dx = (end[0] - g_selEnd[0]) * zoom, dy = (end[1] - g_selEnd[1]) * zoom;
+            Logger::Info("Selection frame %u: %s - the game's corner %.0f px from the cursor's (frame pixels)%s.", g_selDrags,
+                         held ? "drawn under the cursor (the button held)" : "the button not seen held - the game's corner drawn",
+                         g_selEndValid ? std::sqrt(dx * dx + dy * dy) : 0.0f, Timing::InExtraFrame() ? ", a frame between ticks" : "");
+        }
+        if (!g_selEndValid) {
+            o_DrawSelection(engine, edx);
+            return;
+        }
+        const float saved[2] = { end[0], end[1] };
+        end[0] = g_selEnd[0];
+        end[1] = g_selEnd[1];
         o_DrawSelection(engine, edx);
         end[0] = saved[0];
         end[1] = saved[1];
@@ -1997,11 +2030,12 @@ int DescribeWindows(char* out, int size) {
 }
 
 void Install() {
-    // The selection frame follows the cursor between ticks too (any resolution, any scale).
+    // The selection frame's corner is under the cursor in every frame while the button is held (any resolution, any scale;
+    // in co-op too - docs\coop\LAN5.md).
     static const uint8_t kSelection[] = { 0x64, 0xA1, 0x00, 0x00, 0x00, 0x00, 0x6A, 0xFF, 0x68, 0x20, 0xD3, 0x65, 0x00, 0x50 };
     if (Hook(0x004D0400, kSelection, sizeof(kSelection), reinterpret_cast<void*>(&Hook_DrawSelection),
              reinterpret_cast<void**>(&o_DrawSelection))) {
-        Logger::Info("UiScale: the selection frame follows the cursor in the frames between ticks.");
+        Logger::Info("UiScale: the selection frame's corner follows the cursor in every frame while the button is held.");
     }
     // the dialog loop: sub esp,10h / push ebx / push ebp / push esi / mov esi,ecx / push edi
     static const uint8_t kDialogLoop[] = { 0x83, 0xEC, 0x10, 0x53, 0x55, 0x56, 0x8B, 0xF1, 0x57 };

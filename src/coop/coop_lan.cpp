@@ -128,9 +128,11 @@ void BuildText(const Session::LanState& s) {
     }
     g_noticeUntil = 0;
     if (s.elevated) {
-        // WP-44: never a session from a process with administrator rights (the host never; a client without AllowElevated=1)
-        SetText(42, kRed, "CO-OP WYLACZONE - GRA JAKO ADMINISTRATOR: URUCHOM PRZEZ URUCHOM_%s.CMD Z PACZKI ALBO ODZNACZ 'URUCHOM JAKO ADMINISTRATOR'",
-                g_host ? "HOST" : "KLIENT");
+        // WP-44: never a session from a process with administrator rights (the host never; a client without AllowElevated=1).
+        // 1.4.0: the public archive's launcher URUCHOM_COOP.CMD (the LAN test package's scripts start the game without
+        // the rights anyway); kept about as long as the old line - the status line is one row of the panel's letters
+        SetText(42, kRed, "CO-OP WYLACZONE - GRA JAKO ADMINISTRATOR: URUCHOM PRZEZ URUCHOM_COOP.CMD ALBO ODZNACZ 'URUCHOM JAKO "
+                          "ADMINISTRATOR' (WLASCIWOSCI GAME.EXE)");
         return;
     }
     char gone[24];                                                  // WP-43: who left / was lost (upper case: the panel's letters)

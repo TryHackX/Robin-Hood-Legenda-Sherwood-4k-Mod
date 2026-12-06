@@ -1,5 +1,5 @@
 # Packs the release archive: release\SherwoodEngineFix-v<Version>.zip with the built winmm.dll, the
-# default settings (release\SherwoodFix.ini) and README.md. Build first (tools\deploy.ps1).
+# default settings (release\SherwoodFix.ini), README.md and URUCHOM_COOP.cmd. Build first (tools\deploy.ps1).
 #   powershell -File tools\make_release.ps1 -Version 1.0.0
 param([string]$Version = '1.0.0')
 
@@ -15,6 +15,8 @@ New-Item -ItemType Directory -Force $pkg | Out-Null
 Copy-Item $dll $pkg
 Copy-Item (Join-Path $root 'release\SherwoodFix.ini') $pkg
 Copy-Item (Join-Path $root 'README.md') $pkg
+# 1.4.0: the game without administrator rights - the co-op refuses an elevated game, and GOG marks Game.exe so
+Copy-Item (Join-Path $root 'release\URUCHOM_COOP.cmd') $pkg
 # quality of the in-between frames of the HD pack (tools\hd\between_quality.py): small, belongs to the mod -
 # between.q for the current store, between.v1.q for the first pack's store (the DLL takes the one that matches);
 # between.t = the animation steps' lengths for the current store (tools\hd\between_motion.py)

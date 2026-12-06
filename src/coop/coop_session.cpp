@@ -336,6 +336,7 @@ volatile LONG g_syncNowReq = 0;         // host: "co sync now"
 volatile LONG g_corruptSeedReq = 0;     // test: "co corrupt seed" - the shared generator flipped before the next tick
 volatile LONG g_h0BadReq = 0;           // test: "co sync h0bad"
 uint32_t  g_epochMisBase = 0;           // hashMismatches of the core when the running epoch began
+LsStats   g_epochBase{};                // LAN5: the core's counters (they count the whole session) when the running epoch began
 constexpr double kSyncTimeoutMs = 90000.0;
 constexpr int    kMaxDivResyncs = 5;
 constexpr double kDivWindowMs = 120000.0;
@@ -1067,10 +1068,16 @@ void EndEpochNow(const char* why) {
     uint32_t divTick = 0;
     uint8_t divPlayer = 0;
     const bool div = g_ls->FirstDivergence(divTick, divPlayer);
-    Logger::Info("Coop: session - epoch %u ends (%s) after %u ticks (level %u..%u): %u blocked attempts in %u ticks (max %u ms), %u catch-up "
-                 "ticks, %u frames out, %u in, %u hashes compared, %u differ%s.", g_epochNo, why, s.ticks, g_base, g_base + s.ticks, s.blockedAttempts,
-                 s.waitedTicks, s.maxWaitMs, s.catchUpTicks, s.framesClosed, s.framesReceived, s.hashesCompared, s.hashMismatches,
-                 div ? " - there was a divergence" : "");
+    // LAN5 (docs\coop\LAN5.md): the core's counters run over the whole session - the line said "3 differ" for an epoch without a divergence
+    // (the LAN test of 2026-12-06, epoch 2) and a level range past the epoch's end; this epoch's share (the longest wait
+    // is the session's)
+    const LsStats& b = g_epochBase;
+    const uint32_t ticks = s.ticks - b.ticks;
+    Logger::Info("Coop: session - epoch %u ends (%s) after %u ticks (level %u..%u): %u blocked attempts in %u ticks (the session's max %u ms), "
+                 "%u catch-up ticks, %u frames out, %u in, %u hashes compared, %u differ%s.", g_epochNo, why, ticks, g_base, g_base + ticks,
+                 s.blockedAttempts - b.blockedAttempts, s.waitedTicks - b.waitedTicks, s.maxWaitMs, s.catchUpTicks - b.catchUpTicks,
+                 s.framesClosed - b.framesClosed, s.framesReceived - b.framesReceived, s.hashesCompared - b.hashesCompared,
+                 s.hashMismatches - b.hashMismatches, div ? " - there was a divergence" : "");
     LsLine("E epoch-end why=%s ticks=%u\n", why, s.ticks);
     if (g_capSt.seen)
         Logger::Info("Coop: session - epoch %u's differing ticks: %u light, %u core (first %u)%s.", g_epochNo, g_capSt.misLight, g_capSt.misCore,
@@ -1184,6 +1191,7 @@ bool BeginEpochNow(uint8_t* game, const EpochPlan* plan) {
         LsStats es;
         g_ls->GetStats(es);
         g_epochMisBase = es.hashMismatches;    // WP-22: the differing hashes of THIS epoch (co ls epochMis=)
+        g_epochBase = es;                      // LAN5: the epoch's end line counts this epoch only
     }
     // input taken outside an epoch is dropped (docs\COOP_PLAN.md §3.5)
     Cmd::ResetQueue("an epoch begins - input from before it is dropped");

@@ -1,10 +1,54 @@
-# Robin Hood: The Legend of Sherwood — 4K / HD mod (SherwoodEngineFix)
+# Robin Hood: The Legend of Sherwood — 4K / 1440p / Full HD mod with HD graphics, smooth animations and co-op (SherwoodEngineFix)
 
 An unofficial modification for **Robin Hood: The Legend of Sherwood** (Spellbound, 2002), **GOG** edition. The mod is
 a single `winmm.dll` placed next to `Game.exe` — the game loads it by itself, no game files are changed.
 
-Goal: smooth and sharp gameplay on today's PCs and monitors (1080p, 1440p, 4K, 144 Hz), without the stutter of the
-original DirectDraw wrapper, plus optional HD graphics prepared with AI models from the original game files.
+Goal: smooth and sharp gameplay on today's PCs and monitors (Full HD, 1440p, 4K, 60–240 Hz), without the stutter of
+the original DirectDraw wrapper, optional HD graphics prepared with AI models from the original game files — and,
+since 1.4.0, **co-op: the campaign for two players** on two PCs, at home or over the internet.
+
+## At a glance
+
+**Every screen, one setting.** The game draws its picture at 2560×1440 (the mod's HD mode) and the graphics card
+scales it to your monitor — leave the resolution at 2560×1440 whatever screen you have:
+
+| Monitor | What you get |
+|---|---|
+| **Full HD** 1920×1080 | the 2560×1440 picture scaled down smoothly — sharper than the game drawn at 1080p; HD map, characters, 2× interface, smooth zoom |
+| **1440p** 2560×1440 | pixel for pixel, the sharpest picture |
+| **4K** 3840×2160 | the picture enlarged 1.5× with a filter of your choice (F10); with the optional **native 4K map packs** the ground is drawn in real 4K detail already at the default zoom |
+| ultrawide, 16:10, other | scaled to fit, black bars at the sides or top |
+
+The game's own Options → Graphics offers 1920×1080, 2560×1440 and 3840×2160; below a width of 2048 the HD mode
+(HD graphics, 2× interface, smooth zoom) switches off — that is why 2560×1440 is the recommended setting everywhere.
+
+**Smooth motion and animations.**
+- Map scrolling, characters, arrows and the cursor move smoothly **at your monitor's refresh rate** (60, 120, 144,
+  240 Hz) — the game still runs its logic 25 times a second, the mod draws the frames in between. Game speed unchanged.
+- **In-between animation frames** (AI-made, optional HD packs 3 and 4): the characters' animations about 2× smoother,
+  the level's own animations too — birds, ducks, hens, flags, smoke — and what flies or swims follows a smooth path.
+  F9 switches them.
+- **Water with waves and chimney smoke** on the HD map backgrounds, **smooth zoom** (mouse wheel, from the whole level
+  to 4× closer).
+
+**Co-op — new in 1.4.0.** Two players, two PCs, the same mission: each with their own camera and their own heroes,
+on a home network or over the internet (port forwarding or a gaming VPN). Set up in the game's F10 panel — see
+[Co-op](#co-op--two-players-new-in-140).
+
+## What's new in 1.4.0
+
+- **Co-op for two players** in the public mod (until now only in test packages). It is off until you switch it on
+  (F10 → "KOOPERACJA", or `[Coop] Enabled=1` in `SherwoodFix.ini`); with co-op off the mod sets nothing of it up
+  and the game plays exactly as in 1.3.9.
+- **The selection frame follows the mouse smoothly.** Dragging a frame to select characters drew its corner under the
+  cursor in most frames, but in the frame of each game tick where the game last read the mouse — in single player a
+  dozen pixels behind when the mouse moved fast; in co-op, where the game learns about the drag 3 ticks later, up to
+  a few hundred pixels, so the frame seemed to lag and show two or three times at once. Now every frame draws the
+  corner under the cursor while the button is held, and where you let go after that.
+- **Co-op fixes from the LAN tests:** characters no longer appear beside the map after centring the camera on a hero
+  (the map picture was not redrawn); one false "out of sync" alarm (a guard's AI point made of memory addresses)
+  removed; clearer log lines. A safety net in both modes redraws the map whenever its picture would not match the
+  camera (`WorldGuard` in `SherwoodFix.log`).
 
 ## Features
 
@@ -105,6 +149,8 @@ original DirectDraw wrapper, plus optional HD graphics prepared with AI models f
   stays off and the game runs as without it.
 - Windows 10 or 11, a graphics card with Direct3D 11. Nothing else to install (since 1.1.9 the mod needs no Visual C++
   redistributable).
+- For co-op: a second PC with the same game and **the same mod version**, a network connection between the two (a
+  home network, or the internet with a forwarded port or a gaming VPN) — see [Co-op](#co-op--two-players-new-in-140).
 
 ## Installation — the complete HD version, step by step
 
@@ -153,7 +199,8 @@ Unpack **each** archive into the game folder (see above). Afterwards the game fo
 **Step 3 — the mod (after the HD pictures).** Unpack `SherwoodEngineFix-v….zip` (the newest release) into the game
 folder — **after** the HD archives: it carries newer versions of some small HD files of the pack. Afterwards
 `winmm.dll` and `SherwoodFix.ini` lie **right next to `Game.exe`**. (The archive holds: `winmm.dll`, `SherwoodFix.ini`,
-`README.md`, the HD fonts `hd\fonts\`, HD pictures of the interface, menus and dialogs `hd\menu_parts\` (about 960),
+`README.md`, `URUCHOM_COOP.cmd` (starts the game without administrator rights, for co-op), the HD fonts `hd\fonts\`,
+HD pictures of the interface, menus and dialogs `hd\menu_parts\` (about 960),
 the HD pictures of the opened minimap `hd\minimap\`,
 run-time icons `hd\sprites\_icons\`, small files and the credits' background in `hd\menu\<variant>\`, and the lists of
 the in-between frames `hd\sprites\_between\between.q`, `between.v1.q`, `between.t`.) Updating from an older version:
@@ -179,6 +226,86 @@ F10 panel.
 
 **Uninstall:** delete `winmm.dll` and the `hd` folder (and optionally `SherwoodFix.ini`, `SherwoodFix.log`).
 
+## Co-op — two players (new in 1.4.0)
+
+Two PCs play **the same mission in one game world**. Each player has their own camera, zoom and selection; the
+merry men are shared out between you — a hero the other player has selected cannot be selected until they let go of
+him. The game stays the original: both PCs run the whole simulation in lockstep (the same commands at the same game
+tick), so there is no "server picture" — every PC draws its own view, in its own HD settings.
+
+**What both players need**
+- the GOG game and **the same mod version** (1.4.0 on both — a different `winmm.dll` is refused with the reason on
+  the screen). The HD packs and display settings are each player's own (they only change the picture); 2560×1440
+  is recommended on both;
+- the game **without administrator rights**: co-op refuses a game running as administrator (network safety) and says
+  `CO-OP WYLACZONE - GRA JAKO ADMINISTRATOR` at the top. The GOG installer marks `Game.exe` "Run as administrator".
+  Start the game with **`URUCHOM_COOP.cmd`** from the game folder (in the mod archive; it starts `Game.exe` without
+  administrator rights and changes nothing), or untick *Run this program as an administrator* in `Game.exe` →
+  *Properties* → *Compatibility* (also under *Change settings for all users*).
+
+**Setting up — the F10 panel.** F10 → the last row **"KOOPERACJA (GRA WE DWOJE)"** (or the Tab key) opens the co-op
+page; arrows / click choose a row, Enter changes it, text is typed with the keyboard (Enter saves, Esc cancels).
+Everything is saved into `SherwoodFix.ini` (section `[Coop]`, described there).
+
+*The host (opens the session):*
+1. F10 → KOOPERACJA: **ROLA** = `GOSPODARZ`; **HASLO - WYGENERUJ NOWE** makes a session password (at least 8
+   characters; **HASLO - POKAZ** shows it); **IMIE** = the name the other player sees. The first time co-op is
+   switched on, the role row says `PO RESTARCIE` — quit and start the game again (with `URUCHOM_COOP.cmd`).
+2. Load a game — *Play → Continue* or *Load*, a mission or the Sherwood camp. The session opens by itself:
+   `CO-OP: CZEKAM NA GRACZA` at the top; the world waits until the partner has joined. Windows may ask about its
+   firewall for `Game.exe` — allow it (tick both network types).
+3. Give the partner your **address**, the **port** (28100) and the **password** — privately (a message, not a public
+   chat or a stream). The address: on a home network your PC's local IPv4 address (`ipconfig`, e.g. `192.168.1.10`);
+   over the internet your public address (any "what is my IP" page) or your address in the gaming VPN.
+
+*The partner (joins):*
+1. F10 → KOOPERACJA: **ROLA** = `DOLACZ`, **ADRES GOSPODARZA**, **HASLO SESJI** (the host's), **IMIE**. The first
+   time: quit and start the game again (with `URUCHOM_COOP.cmd`).
+2. Stay in the **main menu** and click nothing: `CO-OP: LACZENIE...`, then `SYNCHRONIZACJA` — the game loads the
+   host's game by itself. `CO-OP: GRA - D=3, PING .. MS` at the top means you play together. (A wrong password: fix
+   it on the same page and press **DOLACZ** — no restart needed.)
+
+The page also shows the session's state, the players, the ping, and has **OTWORZ SESJE**, **DOLACZ** and
+**ROZLACZ** (leave the session — the other one plays on alone).
+
+**Over the internet.** The partner connects to the host's PC through the host's router:
+- the **host** forwards **TCP port 28100** in the router to the PC's local address (one rule, TCP only, no DMZ, no
+  "UPnP for everything") and gives the PC a fixed local address there (DHCP reservation); the partner opens nothing;
+- if the router's WAN address differs from the one "what is my IP" shows (or starts with `100.64.`–`100.127.`, `10.`,
+  `172.16.`–`172.31.`, `192.168.`), the internet provider shares one address between customers (CGNAT) and port
+  forwarding cannot work — then both install the same **gaming VPN** (Tailscale, ZeroTier, Radmin VPN…) and the
+  partner types the host's VPN address; no port forwarding needed;
+- the game listens only while a session waits for the partner (and for 2 minutes after a lost connection, only for
+  that partner) — nothing answers on the port in the menus or after the game. Switch the router rule off when you are
+  done anyway;
+- the password never travels in the clear, but the connection is **not encrypted** (commands and the saved game can be
+  seen on the way) — play with people you trust, from home networks. Do not share `SherwoodFix.ini` (it holds the
+  password).
+
+**How it plays**
+- Each player selects **their own heroes**; a diamond in the player's colour hangs over every hero someone holds
+  (host amber, partner blue; yours smaller with a white rim), the portrait strip shows the same. Clicking a hero the
+  other one holds is refused and shows the holder's name. Keys for "the whole party" act on your own heroes.
+- **The Esc menu and Alt+Tab do not pause the other player** — the world goes on, as in other multiplayer games.
+- **The host decides**: saving, loading and "Restart mission" (they apply to both), starting a mission from the camp
+  (V), the campaign map and the question at the end of a mission. The partner sees `CO-OP: GOSPODARZ WYBIERA...`
+  meanwhile; "Exit" at the partner's means leaving the session.
+- **Mission texts and dialogues** open for both at the same moment; the game goes on when both have closed theirs
+  (`CZEKAM NA: <name> - CZYTA OKNO` shows who is still reading). The host can make them close by themselves after N
+  seconds (`StoryClose` in the INI, or on the F10 page).
+- In the **Sherwood camp** both select their heroes and send them to the exit with the green "Select team" icon.
+- Commands take effect **3 game ticks (~0.12 s)** after you give them, on both PCs at once — the price of lockstep;
+  on a slow connection the delay grows by itself. When one PC stalls (a long load, a busy laptop), the other one waits.
+- **Saves:** co-op uses its own folder, `Data\Savegame_coop`. The first time co-op is switched on, your profiles and
+  saves are copied there from `Data\Savegame`; from then on the co-op campaign has its own saves and your single-player
+  saves are never touched.
+- **If someone drops out:** the partner quits or loses the connection → the host plays on alone (after ~3 s), the
+  partner's heroes are free; the partner starts the game again and returns **to their place** (within 2 minutes,
+  short synchronisation). The host quits → the partner sees `CO-OP: GOSPODARZ ZAKONCZYL SESJE` and can play on alone.
+- **If the two games ever drift apart** (`CO-OP: ROZJAZD STANU...`), the host re-synchronises both by itself after
+  2–3 s (a short pause, `SYNCHRONIZACJA`) — click nothing. Please send `SherwoodFix.log` from both PCs (and the
+  `coop\coop_div_*` files from the game folders) if that happens.
+
 ## If it does not work
 
 1. **Start the game once, then look into the game folder: is there a file `SherwoodFix.log`?**
@@ -198,7 +325,17 @@ F10 panel.
    clean GOG `Game.exe` has only 2 GB of address space (log: `LARGE_ADDRESS_AWARE=DISABLED`); since 1.3.9 the mod
    adapts to it by itself. Optionally the 4 GB flag can be set on `Game.exe` with a "4GB patch" tool (make a copy of
    `Game.exe` first) - it gives the game twice the room, but the mod does not need it.
-5. **When asking for help, attach `SherwoodFix.log`** from the game folder (it is written anew at every start).
+5. **Co-op does not start or connect:**
+   - `CO-OP WYLACZONE - GRA JAKO ADMINISTRATOR` → start the game with `URUCHOM_COOP.cmd` (see "Co-op" above);
+   - the F10 page says `WYLACZONA` or `PO RESTARCIE` → choose the role, then quit and start the game again;
+   - the partner stays at `CO-OP: LACZENIE ...` → the host has not loaded a game yet (no `CZEKAM NA GRACZA` at the
+     top), the address is wrong (on a home network the host's local `192.168.…` address, over the internet the public or
+     VPN one), Windows' firewall blocks `Game.exe` on the host (Control Panel → Windows Defender Firewall → *Allow an app*
+     → `Game.exe` → both boxes), or the router has no TCP 28100 rule (CGNAT: use a gaming VPN);
+   - a refusal naming another version → both PCs need the same mod archive;
+   - a wrong password → correct it on the F10 page and press DOLACZ.
+6. **When asking for help, attach `SherwoodFix.log`** from the game folder (it is written anew at every start) — for
+   co-op from both PCs.
 
 ## Recording and streaming (OBS)
 
@@ -227,7 +364,7 @@ window too. Display Capture always works, but records the whole screen.
 
 | Key | Action |
 |---|---|
-| F10 | mod settings panel (in menus, game dialogs and missions) |
+| F10 | mod settings panel (in menus, game dialogs and missions); its second page, **co-op**, with Tab or the last row |
 | F8 | HD background ↔ original (quick comparison) |
 | F7 / F6 | next / previous HD graphics variant |
 | F9 | in-between frames of animations — characters and the level's own (when installed) |
@@ -274,6 +411,10 @@ the `ultrasharp` variant and the icons are for non-commercial use), RIFE by hzwe
   Characters, trees, shadows and the interface cannot be native 4K — the game draws them into its 2× picture.
 - Behind the game's questions and briefings in a mission the level is shown from the game's own picture, magnified
   — a little softer than the HD view around it while the question is up.
+- **Co-op is new.** It was tested on a home network (two PCs, missions and the Sherwood camp) and in automated
+  two-instance runs; play over the internet works the same way but has seen less testing so far. Two players.
+  Commands act ~0.12 s after you give them (lockstep). If the two games ever drift apart, the host re-synchronises
+  them by itself (a pause of about a second). Only the host saves and loads. The connection is not encrypted.
 
 ## Building from source
 
@@ -286,7 +427,8 @@ cmake --build src/build --config Release
 ```
 
 Output: `src\build\Release\winmm.dll`. The script `tools\deploy.ps1` builds and copies the library into the game
-folder; `tools\make_release.ps1` packs the release archive.
+folder; `tools\make_release.ps1` packs the release archive. The co-op code is built in by default since 1.4.0
+(`-DSHERWOODFIX_COOP=OFF` builds the mod without it; with it, co-op still runs only with `[Coop] Enabled=1`).
 
 ## Documentation (in Polish)
 
@@ -294,6 +436,8 @@ folder; `tools\make_release.ps1` packs the release archive.
 - `docs\HD_MODE.md` — HD mode, 2× interface, menus, F10 panel, background test mode,
 - `docs\RE_NOTES.md`, `docs\DDRAW_USAGE.md`, `docs\OBJECT_RENDER.md`, `docs\ZOOM_CAMERA.md`, `docs\HUD_STRIP.md`,
   `docs\SPRITE_BANK.md` — verified addresses and structure of `Game.exe` (partly in English),
+- `docs\COOP_PLAN.md` and `docs\coop\` — the co-op: design (lockstep, player views, synchronisation), work packages,
+  test results; `docs\coop\INTERNET_PL.md` — port, firewall, address and password for play over the internet,
 - `tools\` — disassembler helper (`rh.py`), control of a hidden game instance for background tests, HD tools.
 
 ## Disclaimer

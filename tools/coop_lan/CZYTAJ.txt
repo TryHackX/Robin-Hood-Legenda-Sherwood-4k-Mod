@@ -1,6 +1,10 @@
 SherwoodCoopLAN – pierwsza próba wspólnej gry (co-op) w sieci domowej
 =====================================================================
 
+OD WERSJI 1.4.0 CO-OP JEST W ZWYKŁYM WYDANIU MODA: rozpakuj SherwoodEngineFix-v1.4.0.zip do folderu gry
+na OBU komputerach, uruchamiaj grę przez URUCHOM_COOP.cmd, ustaw wszystko w grze (F10 → KOOPERACJA).
+Instrukcja: README moda, rozdział „Co-op — two players”. Ten pakiet testowy nie jest już potrzebny.
+
 Dwa komputery w tej samej sieci domowej, na obu gra „Robin Hood: Legenda Sherwood” z GOG.
 PC = gospodarz (otwiera sesję), laptop = klient (dołącza). Pełna instrukcja krok po kroku:
 docs\coop\TEST_LAN_PL.md w folderze gry na PC.
@@ -86,6 +90,9 @@ W grze
     rozjeżdżała); teraz obraz rysuje się od nowa. Gdyby postacie jeszcze kiedyś „odjechały” od mapy,
     zróbcie zdjęcie i przyślijcie SherwoodFix.log – mod zapisze wtedy wiersz „WorldGuard” i sam
     narysuje obraz od nowa.
+  – ramka zaznaczania (poprawka LAN5): róg ramki jest w każdej klatce pod kursorem, póki przycisk
+    jest wciśnięty – bez „kilku warstw” i opóźnienia. Fałszywy „rozjazd” z testu 5 (punkt SI
+    strażnika z alarmu, zapisany w grze z adresów pamięci) nie jest już liczony do porównania.
   – napis „CO-OP: SYNC NIEUDANY – powód” (na obu ekranach): synchronizacja się nie udała, PC gra sam.
     Na PC wczytaj zapis jeszcze raz (Esc → Wczytaj) – laptop spróbuje sam. Zróbcie zdjęcie napisu.
   – napis „CO-OP: ROZJAZD STANU…” (poprawka 2026-12-01): gry na obu komputerach się rozjechały.

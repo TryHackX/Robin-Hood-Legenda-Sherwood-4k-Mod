@@ -1,57 +1,43 @@
-Ready-made HD graphics for the SherwoodEngineFix mod — **no AI processing on your PC needed**. For the **GOG edition**
-of Robin Hood: The Legend of Sherwood; use them with the
-[**newest version of the mod**](https://github.com/TryHackX/Robin-Hood-Legenda-Sherwood-4k-Mod/releases/latest).
+Ready-made HD graphics for the [SherwoodEngineFix](https://github.com/TryHackX/Robin-Hood-Legenda-Sherwood-4k-Mod)
+mod (Robin Hood: The Legend of Sherwood, **GOG edition**) — no AI processing on your PC needed.
 
-> **New on 2026-11-22 (mod 1.3.0 or newer): the maps in native 4K** — `SherwoodHD-5-mapy-4k-a.zip` and
-> `SherwoodHD-5-mapy-4k-b.zip` (about 1.2 GB each): all 20 map backgrounds at 4× the original (`dat2`). The game uses
-> them where the screen shows the level larger than the HD picture — zoomed in beyond 2.0 (up to 4.0), and on 4K
-> monitors already at 2.0. Optional; without them everything works as before.
+**This page holds only the graphics.** You also need the mod itself — `SherwoodEngineFix-v….zip` from the
+[newest mod release](https://github.com/TryHackX/Robin-Hood-Legenda-Sherwood-4k-Mod/releases/latest) — unpacked
+**after** these archives.
 
-> **New on 2026-11-22 (mod 1.2.9 or newer):** `SherwoodHD-4-klatki-posrednie-2.zip` (110 MB) — in-between frames of
-> the level's own animations (pigeons, crows, ducks, hens, flags, smoke, flies…; what flies or swims also moves along
-> a smooth path) and a second try for the characters' moves the first pack had to skip (about 11,400 frames). If you
-> already have the pack, download just this one and unpack it into the game folder like the others.
+## Which archives
 
-> `SherwoodHD-3-klatki-posrednie.zip` was replaced on 2026-11-15 with **sharp in-between frames**. If you downloaded
-> the older one, download it again and unpack it over the old files.
+| Archive | Size | Contents | |
+|---|---|---|---|
+| `SherwoodHD-1-postacie-a.zip` + `SherwoodHD-1-postacie-b.zip` | 1.07 + 1.08 GB | characters and all their animations, icons and markers | **required** (both) |
+| `SherwoodHD-2-tla-dat2.zip` | 725 MB | map backgrounds, roofs, trees, objects, menu backgrounds — variant `dat2` (the default, most faithful) | **required** |
+| `SherwoodHD-3-klatki-posrednie.zip` | 1.62 GB | in-between frames of the characters' animations (2× smoother, F9) | recommended |
+| `SherwoodHD-4-klatki-posrednie-2.zip` | 110 MB | in-between frames of the level's animations (birds, flags, smoke… with a smooth flight path) and more for the characters | recommended |
+| `SherwoodHD-5-mapy-4k-a.zip` + `SherwoodHD-5-mapy-4k-b.zip` | 1.13 + 1.16 GB | the maps in native 4K (4× the original): sharp when zoomed in beyond 2.0 and on 4K monitors | optional (both) |
+| `SherwoodHD-wariant-aomr.zip` | 671 MB | background variant `aomr` (contrasty, game-texture model) | optional |
+| `SherwoodHD-wariant-sgi.zip` | 655 MB | background variant `sgi` (model for 90s pre-rendered game graphics) | optional |
+| `SherwoodHD-wariant-ultrasharp.zip` | 658 MB | background variant `ultrasharp` (most added detail) | optional |
 
-The HD files are the 10 `SherwoodHD-*.zip` archives under **Assets** below (0.1–1.7 GB each). "Source code (zip)" /
-"Source code (tar.gz)" are added by GitHub to every release automatically — only the mod's source code, not needed
-to play.
+The three required archives: 2.9 GB to download, 5.1 GB on disk; all of them: 8.8 GB and about 15 GB.
+"Source code (zip / tar.gz)" is not needed — GitHub adds it to every release.
 
-## Installation
-1. Download the archives below — at least the three **required** ones (2.9 GB); everything is 8.9 GB.
-2. Unpack **each** archive **into the game folder** (the folder with `Game.exe`, by default
-   `C:\Program Files (x86)\GOG Galaxy\Games\Robin Hood - The Legend of Sherwood`). Windows: right-click → *Extract
-   All…* → *Browse…* → the game folder. **Windows adds the archive's name to the path** — delete that part, so that
-   the path ends with the game folder. The archives contain the `hd` folder; afterwards `hd\sprites\_common\` must
-   hold `sprites.idx`, `sprites.dat` and `sprites.dat.2`, and `hd\maps\dat2\` the `.hdmap` files.
-3. **Then** install the mod: unpack `SherwoodEngineFix-v….zip` from the
-   [newest mod release](https://github.com/TryHackX/Robin-Hood-Legenda-Sherwood-4k-Mod/releases/latest) into the game
-   folder — after the HD archives, as it carries newer versions of some small HD files.
-4. Optional: [remade menu backgrounds](https://github.com/TryHackX/Robin-Hood-Legenda-Sherwood-4k-Mod/releases/tag/menu-remake-2).
-5. Start the game. In a mission `GRAFIKA HD: DAT2` appears at the top for 3 s — everything is in place. F6 / F7 switch
-   the background variant, F8 compares with the original, F9 turns the in-between animation frames on and off, F10
-   opens the mod's settings. Keep the resolution at 2560x1440 on every monitor (the picture is scaled to the screen).
+## How to install
 
-Full step-by-step guide and help: [README → Installation](https://github.com/TryHackX/Robin-Hood-Legenda-Sherwood-4k-Mod#installation--the-complete-hd-version-step-by-step),
-[If it does not work](https://github.com/TryHackX/Robin-Hood-Legenda-Sherwood-4k-Mod#if-it-does-not-work).
+1. Unpack each archive **into the game folder** — the one with `Game.exe` (by default
+   `C:\Program Files (x86)\GOG Galaxy\Games\Robin Hood - The Legend of Sherwood`). Windows' *Extract All* adds the
+   archive's name to the path — delete it, so that the path ends with the game folder.
+2. **Then** unpack the mod archive (`SherwoodEngineFix-v….zip`) into the same folder.
+3. Start the game: in a mission `GRAFIKA HD: DAT2` shows at the top for 3 s = everything is in place. F6 / F7 switch
+   the background variant, F8 compares with the original, F9 switches the in-between frames.
 
-| Archive | Contents | |
-|---|---|---|
-| `SherwoodHD-1-postacie-a.zip` + `SherwoodHD-1-postacie-b.zip` | characters and all their animations, icons and markers | **required** (both) |
-| `SherwoodHD-2-tla-dat2.zip` | map backgrounds, roofs, trees, objects, menu backgrounds — variant `dat2` (default, most faithful) | **required** |
-| `SherwoodHD-3-klatki-posrednie.zip` | in-between frames of character animations (2× smoother animation, F9) | recommended |
-| `SherwoodHD-4-klatki-posrednie-2.zip` | in-between frames of the level's animations (birds, flags, smoke… with a smooth flight path) and a second try for the characters — needs mod 1.2.9 or newer | recommended |
-| `SherwoodHD-5-mapy-4k-a.zip` + `SherwoodHD-5-mapy-4k-b.zip` | the maps in native 4K (`dat2`, 4× the original): sharp when zoomed in beyond 2.0 and on 4K monitors — needs mod 1.3.0 or newer (`HDMaps4k=1`) | optional (both) |
-| `SherwoodHD-wariant-aomr.zip` | background variant `aomr` (contrasty, game-texture model) | optional |
-| `SherwoodHD-wariant-sgi.zip` | background variant `sgi` (model for 90s pre-rendered game graphics) | optional |
-| `SherwoodHD-wariant-ultrasharp.zip` | background variant `ultrasharp` (most added detail) | optional |
+Step by step: [README → Installation](https://github.com/TryHackX/Robin-Hood-Legenda-Sherwood-4k-Mod#installation) ·
+Help: [If it does not work](https://github.com/TryHackX/Robin-Hood-Legenda-Sherwood-4k-Mod#if-it-does-not-work).
 
 ## What it is
+
 The game's own pictures (all 20 maps, every sprite frame of the characters and objects, icons, menu backgrounds)
-upscaled 2× with AI models (the maps also 4×), colours and brightness matched back to the original; the in-between frames were generated
-with RIFE and checked automatically (pairs that failed the checks run as in the original game).
+upscaled 2× with AI models (the maps also 4×), colours and brightness matched back to the original; the in-between
+frames were generated with RIFE and checked automatically (pairs that failed the checks run as in the original game).
 
 AI models: 4xNomos2_hq_dat2 and 2xAoMR_mosr by Phhofm (CC-BY-4.0), 4x SGI by ChrisNonyminus (GPL-3.0),
 4x-UltraSharp by Kim2091 (CC-BY-NC-SA-4.0 — the `ultrasharp` variant and the icons: non-commercial use only),
@@ -60,3 +46,5 @@ RIFE by hzwer et al. (MIT).
 Fan-made, non-commercial, for owners of the game. The original artwork belongs to its rights holders; this pack is
 of no use without the game.
 
+History: archive 3 was replaced with sharp in-between frames on 2026-11-15 (downloaded before that? get it again);
+archive 4 and the 4K maps 5a / 5b were added on 2026-11-22.

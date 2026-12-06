@@ -3,7 +3,7 @@ SherwoodCoopLAN – pierwsza próba wspólnej gry (co-op) w sieci domowej
 
 OD WERSJI 1.4.0 CO-OP JEST W ZWYKŁYM WYDANIU MODA: rozpakuj SherwoodEngineFix-v1.4.0.zip do folderu gry
 na OBU komputerach, uruchamiaj grę przez URUCHOM_COOP.cmd, ustaw wszystko w grze (F10 → KOOPERACJA).
-Instrukcja: README moda, rozdział „Co-op — two players”. Ten pakiet testowy nie jest już potrzebny.
+Instrukcja: README moda, rozdział „Co-op for two players”. Ten pakiet testowy nie jest już potrzebny.
 
 Dwa komputery w tej samej sieci domowej, na obu gra „Robin Hood: Legenda Sherwood” z GOG.
 PC = gospodarz (otwiera sesję), laptop = klient (dołącza). Pełna instrukcja krok po kroku:

@@ -44,7 +44,7 @@ is forced to `0x027F` at every phase by `coop_det`), but not the transcendental 
 | Site | Code | Run in the lab |
 |------|------|----------------|
 | `0x005FC9AC` | the rotation `0x005FC9A0`: `fsin` / `fcos` of `[esp+4]` | - |
-| `0x005FCA20` | the rotation `0x005FC9E0`: `fcos` / `fsin` of `[esp+0x28]` | ~60 times a tick on F1 with nobody moving, ~280 on F2 |
+| `0x005FCA20` | the rotation `0x005FC9E0`: `fcos` / `fsin` of `[esp+0x28]` | ~100 times a tick on F1 with nobody moving, ~350 on F2 (each a sine and a cosine) |
 | `0x005FCB6C` | the angle between vectors `0x005FCA90`: `fld1; fpatan` | at F1's load (111 runs) and when Robin turned to shoot from the tower |
 | `0x004878E8`, `0x00487914` | the four phases `[esi+0x6D0..0x6DC]`: `fcos` / `fsin` | - |
 | `0x004A17AE` | the aim's tangent in `0x004A16C0` (from `0x0049C680`, `0x004DD9xx`): `fptan` | - |
@@ -69,7 +69,10 @@ The functions are `__vectorcall` (the result in `xmm0`): with a `cdecl` result i
 expressions with x87 `fmul` / `fadd` (equal under the control word `0x027F`, but bound to it); the disassembly of the
 build (`dumpbin -disasm`) shows no x87 instruction in them now - only the sites' loads and the hand-over of the result.
 Against this PC's x87 (`co fpu test`): at most 3 units in the last place of a double (sin, cos, tan), 2 (atan2, acos),
-1 (log2) - the game rounds most results to float. `co fpu` lists the sites and their runs; `co fpu selftest` calls the
+1 (log2) - the game rounds most results to float. The cost (`co fpu bench`, `tools\coop_scn\f2_fpubench.scn`): one
+sine 25 ns by the x87, 35 ns by a site's helper with the software function; F2's ~710 calls a tick (25 ticks a second)
+take ~0.6 ms of a second - ~0.2 ms more than the x87, below 0.1 % of one core. `co fpu` lists the sites and their
+runs; `co fpu selftest` calls the
 patched `_CIacos` / `_CIpow` entries and the helpers as the game does and checks the results, the registers, the carry
 and the x87 stack. Protocol 11: a 1.4.2 partner (with the processor's own maths) is refused.
 

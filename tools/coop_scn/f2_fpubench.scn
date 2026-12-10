@@ -1,0 +1,9 @@
+# f2_fpubench.scn - 1.4.3 (coop_fpu): how often the game calls the software maths on mission HB (fixture F2 - the runs
+# of every site between two "co fpu" a known number of ticks apart) and what one call costs ("co fpu bench").
+#   tools\coop_lab.ps1 -Run -Names A -Fixture F2 -Scenario f2_fpubench -Mode rec -Session fb1 -Ticks 800 -Coop 1
+# (2026-12-10: F2 355 rotations a tick, F1 96; one sine 25 ns by the x87, 35 ns by the helper with the software function)
+at 15
+co fpu
+wait 10000
+co fpu
+co fpu bench

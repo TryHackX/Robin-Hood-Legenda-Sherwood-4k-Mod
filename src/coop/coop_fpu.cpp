@@ -492,6 +492,32 @@ extern "C" __declspec(naked) void SherwoodFixFpuSelfTestAsm() {
     }
 }
 
+// "co fpu bench" (Coop::Fpu::Bench): ecx sines of s_bnX by the x87 instruction / by the site's helper (the registers and
+// the flags kept, MXCSR, the software function), the results to s_bnR
+static double s_bnX, s_bnR;
+extern "C" __declspec(naked) void SherwoodFixFpuBenchHw() {
+    __asm {
+    hw_next:
+        fld qword ptr [s_bnX]
+        fsin
+        fstp qword ptr [s_bnR]
+        dec ecx
+        jnz hw_next
+        ret
+    }
+}
+extern "C" __declspec(naked) void SherwoodFixFpuBenchSoft() {
+    __asm {
+    soft_next:
+        fld qword ptr [s_bnX]
+        call SherwoodFixX87Sin
+        fstp qword ptr [s_bnR]
+        dec ecx
+        jnz soft_next
+        ret
+    }
+}
+
 namespace Coop::Fpu {
 namespace {
 
@@ -611,10 +637,36 @@ void SelfTest(char* out, size_t size) {
                   s_stFlagsBad ? "LOST" : "kept", top0 == top1 ? "balanced" : "UNBALANCED", top0, top1, static_cast<unsigned>(cw), csr, diff);
 }
 
+// "co fpu bench": what one sine costs as the game's sites pay it - the x87 instruction against the site's helper with the
+// software function - for a small and a large argument (the counters of "co fpu" grow by the helper's calls)
+double BenchNs(void (*fn)(), double x, int n) {
+    s_bnX = x;
+    LARGE_INTEGER f, t0, t1;
+    QueryPerformanceFrequency(&f);
+    QueryPerformanceCounter(&t0);
+    __asm {
+        mov ecx, n
+        call fn
+    }
+    QueryPerformanceCounter(&t1);
+    return static_cast<double>(t1.QuadPart - t0.QuadPart) * 1e9 / static_cast<double>(f.QuadPart) / n;
+}
+
+void Bench(char* out, size_t size) {
+    const int n = 1000000;
+    BenchNs(&SherwoodFixFpuBenchHw, 0.7, n / 10);    // warm-up
+    BenchNs(&SherwoodFixFpuBenchSoft, 0.7, n / 10);
+    const double hwSmall = BenchNs(&SherwoodFixFpuBenchHw, 0.7, n), swSmall = BenchNs(&SherwoodFixFpuBenchSoft, 0.7, n);
+    const double hwLarge = BenchNs(&SherwoodFixFpuBenchHw, 15.3, n), swLarge = BenchNs(&SherwoodFixFpuBenchSoft, 15.3, n);
+    std::snprintf(out, size, "ok fpu bench: one sine - the x87 fsin %.1f ns (x=0.7) / %.1f ns (x=15.3); the site's helper with the software "
+                  "function %.1f / %.1f ns (%d calls each)", hwSmall, hwLarge, swSmall, swLarge, n);
+}
+
 bool Verbs(const char* verb, const char* args, char* out, size_t size) {
     if (std::strcmp(verb, "fpu") != 0) return false;
     if (args && !std::strcmp(args, "test")) { Test(out, size); return true; }
     if (args && !std::strcmp(args, "selftest")) { SelfTest(out, size); return true; }
+    if (args && !std::strcmp(args, "bench")) { Bench(out, size); return true; }
     Describe(out, size);
     return true;
 }

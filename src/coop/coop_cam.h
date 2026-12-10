@@ -85,6 +85,15 @@ namespace Coop::Cam {
     void PhaseLeave(Ctx phase);
     bool SessionOn();
 
+    // 1.4.2 (R1 "a camera order executed in a command"; the user's report: the other player's hero key pulled every
+    // player's camera to his hero): around every command (and every frame preview) of the command phase. A change it makes
+    // to the session block's follow (E+0xD8 / +0x4719 - RHGame's hero keys and portrait call 0x004D90B0 on the selected
+    // hero), move target (+0x4748 / +0x4750) or zoom target (+0x4764) stays in the session copy - the same on every
+    // machine - but at stage 600 only the SENDER's local view takes it (own = the local player's command); the changes of
+    // the tick (scripts, cutscenes) still go to every local view.
+    void CommandBegin(uint8_t* engine);
+    void CommandEnd(uint8_t* engine, bool own);
+
     // WP-12 (the full hash): between the phases the engine holds the LOCAL camera block and camera / viewport / zoom;
     // the session's are here (the values the simulation saw) - mask the engine's or hash these.
     struct SessionView {

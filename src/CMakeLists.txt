@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(SherwoodEngineFix VERSION 1.4.1 LANGUAGES C CXX)
+project(SherwoodEngineFix VERSION 1.4.2 LANGUAGES C CXX)
 
 # Enforce 32-bit (x86) architecture
 if(NOT CMAKE_SIZEOF_VOID_P EQUAL 4)
@@ -118,6 +118,7 @@ if(SHERWOODFIX_COOP)
         coop/coop_ui.cpp
         coop/coop_modal.cpp
         coop/coop_flow.cpp
+        coop/coop_ff.cpp
         coop/coop_valid.cpp
         coop/coop_net.cpp
     )

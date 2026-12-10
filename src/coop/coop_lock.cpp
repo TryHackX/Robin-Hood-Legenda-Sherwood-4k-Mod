@@ -36,12 +36,34 @@ using PFN_Ev0Code   = void*(__fastcall*)(void* ev, void* edx, uint32_t code);
 using PFN_Tr        = uint32_t(__fastcall*)(uint8_t* tr, void* edx, uint8_t* ev);
 PFN_CanSelect o_CanSelect = nullptr;
 
+// 1.4.2: the HUD strip's "every panel" calls (tools\fninfo.py, 2026-12-10). RHGame's handler of category 2 code 18 with
+// argument 0 (0x005134C0) - in a mission 0x0055ECB0(strip, 0): every panel's "not selected" look 0x005D67E0 (the card
+// closes, its action buttons go); in the camp 0x0050EFF0 -> 0x0055EBC0: every panel off the selected list 0x0055EB30. The
+// engine's handler of a replace-select (13 / 14) sends 18(0) before its SelectPC, and coop_cmd keeps it in the sender's
+// view - so a player who picked another hero closed the OTHER players' cards too: their hero lost his action buttons
+// until he was selected again (the user's report, 2026-12-10). In a player's (or nobody's) view the panels of heroes
+// ANOTHER player holds now keep their look - the same decision on every machine (the lock table, the view in the engine).
+constexpr uintptr_t kAddrStripLook   = 0x0055ECB0;  // thiscall(strip, u8 selected), ret 4
+constexpr uintptr_t kAddrStripOffAll = 0x0055EBC0;  // thiscall(strip), ret
+constexpr uintptr_t kAddrPanelOff    = 0x005D67E0;  // thiscall(panel), ret: the panel's "not selected" look
+constexpr uintptr_t kAddrStripOffOne = 0x0055EB30;  // thiscall(strip, panel), ret 4: the panel off the selected list
+const uint8_t kPrologStrip[] = { 0x56, 0x57, 0x8B, 0xF9, 0x8B, 0x77, 0x04, 0x8B, 0x47, 0x08 };
+const uint8_t kPrologPanelOff[] = { 0x56, 0x8B, 0xF1, 0x8A, 0x86, 0xA7, 0x0C, 0x00, 0x00 };
+const uint8_t kPrologStripOffOne[] = { 0x8B, 0x54, 0x24, 0x04, 0x56, 0x8B, 0xF1, 0x57 };
+constexpr int PANEL_Hero = 0xE1C, STRIP_Begin = 4, STRIP_End = 8, kMaxPanels = 64;
+using PFN_StripLook = void(__fastcall*)(uint8_t* strip, void* edx, uint32_t selected);
+using PFN_StripAll  = void(__fastcall*)(uint8_t* strip, void* edx);
+using PFN_PanelFn   = void(__fastcall*)(uint8_t* panel, void* edx);
+using PFN_StripOne  = void(__fastcall*)(uint8_t* strip, void* edx, uint8_t* panel);
+PFN_StripLook o_StripLook = nullptr;
+PFN_StripAll  o_StripOffAll = nullptr;
+
 // ---- state --------------------------------------------------------------------------------------------------------
 bool     g_installed = false;
 volatile bool g_filter = true;                      // co lock filter off (test): the game's own answer everywhere
 struct Counters {
     uint32_t refusedCmd, refusedLive, refusedOther, kept, dropped, cut28, cutRoutes, epochs, released, remapped, restored,
-             applied, stale, notes;
+             applied, stale, notes, stripCalls, panelsKept;
 };
 Counters g_n{};
 char     g_lastRefusal[96] = {};
@@ -126,6 +148,57 @@ uint32_t __fastcall Hook_CanSelect(uint8_t* pc, void* edx) {
         Note("Q lock refused hero=%u for=%d holder=%d %s", id, acting == kActNobody ? -1 : acting, holder, c == Ctx::Command ? "command" : "logic");
     }
     return 0;
+}
+
+// ---- 1.4.2: the strip's "every panel" calls in a player's view ------------------------------------------------------
+// the acting view of such a call: 0..3 a player's, kActNobody, -1 = every panel as the game does (the world's view, the
+// live context - the local drawing / input, a load)
+int StripActor() {
+    if (!g_filter || !OnMainThread() || Context() == Ctx::Live) return -1;
+    return Acting();
+}
+// the strip's panels (its vector +4 .. +8) copied; -1 when it cannot be read or is too long
+int StripPanels(uint8_t* strip, uint8_t** out, int max) {
+    uint32_t b = 0, e = 0;
+    if (!strip || !ReadMem(reinterpret_cast<uintptr_t>(strip) + STRIP_Begin, &b, 4) || !ReadMem(reinterpret_cast<uintptr_t>(strip) + STRIP_End, &e, 4))
+        return -1;
+    if (!b || e < b || (e - b) % 4 != 0 || static_cast<int>((e - b) / 4) > max) return -1;
+    const int n = static_cast<int>((e - b) / 4);
+    if (n && !ReadMem(b, out, static_cast<size_t>(n) * 4)) return -1;
+    return n;
+}
+// the panel's hero is held by a player other than `actor`
+bool OtherHolds(uint8_t* E, uint8_t* panel, int actor) {
+    uint32_t hero = 0;
+    if (!panel || !ReadMem(reinterpret_cast<uintptr_t>(panel) + PANEL_Hero, &hero, 4) || !hero) return false;
+    const int h = View::HolderOf(E, hero);
+    return h >= 0 && h != actor;
+}
+
+void __fastcall Hook_StripLook(uint8_t* strip, void* edx, uint32_t selected) {
+    const int actor = (selected & 0xFF) ? -1 : StripActor();
+    uint8_t* E = Engine();
+    uint8_t* panels[kMaxPanels];
+    const int n = (actor == -1 || !E || !Cmd::LevelActive()) ? -1 : StripPanels(strip, panels, kMaxPanels);
+    if (n < 0) { o_StripLook(strip, edx, selected); return; }
+    ++g_n.stripCalls;
+    for (int i = 0; i < n; ++i) {
+        if (OtherHolds(E, panels[i], actor)) { ++g_n.panelsKept; continue; }
+        reinterpret_cast<PFN_PanelFn>(kAddrPanelOff)(panels[i], nullptr);
+    }
+}
+
+void __fastcall Hook_StripOffAll(uint8_t* strip, void* edx) {
+    const int actor = StripActor();
+    uint8_t* E = Engine();
+    uint8_t* panels[kMaxPanels];
+    const int n = (actor == -1 || !E || !Cmd::LevelActive()) ? -1 : StripPanels(strip, panels, kMaxPanels);
+    if (n < 0) { o_StripOffAll(strip, edx); return; }
+    ++g_n.stripCalls;
+    for (int i = 0; i < n; ++i) {
+        if (OtherHolds(E, panels[i], actor)) { ++g_n.panelsKept; continue; }
+        reinterpret_cast<PFN_StripOne>(kAddrStripOffOne)(strip, nullptr, panels[i]);
+    }
 }
 
 // ---- the table: 16 bytes - owner nibbles by party index (0..3 a player, 0xF none), then the cutscene's owners ---------
@@ -435,9 +508,9 @@ void Describe(char* out, size_t size) {
     if (pos < size) {
         pos += static_cast<size_t>(std::snprintf(out + pos, size - pos,
             " refused=cmd:%u,live:%u,logic:%u kept=%u dropped=%u cut28=%u cutRoutes=%u cutNow=%d epochs=%u released=%u remapped=%u restored=%u "
-            "applied=%u stale=%u digest=%016llX@%u last='%s'", g_n.refusedCmd, g_n.refusedLive, g_n.refusedOther, g_n.kept, g_n.dropped, g_n.cut28,
-            g_n.cutRoutes, g_cutN, g_n.epochs, g_n.released, g_n.remapped, g_n.restored, g_n.applied, g_n.stale,
-            static_cast<unsigned long long>(g_digest), g_digestTick, g_lastRefusal));
+            "applied=%u stale=%u digest=%016llX@%u last='%s' strip=%s(calls%u keptPanels%u)", g_n.refusedCmd, g_n.refusedLive, g_n.refusedOther,
+            g_n.kept, g_n.dropped, g_n.cut28, g_n.cutRoutes, g_cutN, g_n.epochs, g_n.released, g_n.remapped, g_n.restored, g_n.applied, g_n.stale,
+            static_cast<unsigned long long>(g_digest), g_digestTick, g_lastRefusal, o_StripLook ? "on" : "off", g_n.stripCalls, g_n.panelsKept));
     }
     // the party's panels on RHGame's strip (test: where a portrait is) - [pc+0x4EC] the panel, +0x70 its rectangle, +0xCA9
     // on the strip
@@ -467,10 +540,23 @@ bool Install() {
     }
     if (!Tick::AddStage(Tick::kLocksAfter, "lock: test cutscene codes; the owners reconciled with the selection, their digest", &StageBefore, &StageAfter))
         Logger::Error("Coop: lock - stage 650 could not be registered - no tick digest of the locks.");
+    // 1.4.2: the strip's "every panel" calls keep the other players' cards (the called functions' first bytes checked too)
+    const bool calls = std::memcmp(reinterpret_cast<const void*>(kAddrPanelOff), kPrologPanelOff, sizeof(kPrologPanelOff)) == 0 &&
+                       std::memcmp(reinterpret_cast<const void*>(kAddrStripOffOne), kPrologStripOffOne, sizeof(kPrologStripOffOne)) == 0;
+    bool strip = false;
+    if (calls) {
+        strip = HookGame(kAddrStripLook, kPrologStrip, sizeof(kPrologStrip), reinterpret_cast<void*>(&Hook_StripLook),
+                         reinterpret_cast<void**>(&o_StripLook), "HUD strip: every panel's look", "coop_lock");
+        if (!HookGame(kAddrStripOffAll, kPrologStrip, sizeof(kPrologStrip), reinterpret_cast<void*>(&Hook_StripOffAll),
+                      reinterpret_cast<void**>(&o_StripOffAll), "HUD strip: every panel off", "coop_lock")) strip = false;
+    }
+    if (!strip) Logger::Error("Coop: lock - the HUD strip's \"every panel\" calls could not be hooked - a player's new selection still closes the "
+                              "other players' cards.");
     AddCommands("coop_lock", &Verbs);
     g_installed = true;
     Logger::Info("Coop: lock - installed: the filter on 0x00493A80 (%s), commands about a hero not held dropped, cutscenes keep the owners, the table "
-                 "in SYNC_GO; stage 650.", o_CanSelect ? "hooked" : "NOT hooked");
+                 "in SYNC_GO; stage 650; the other players' cards kept by a player's deselect (%s).", o_CanSelect ? "hooked" : "NOT hooked",
+                 strip ? "on" : "OFF");
     return true;
 }
 

@@ -207,9 +207,24 @@ inline uint8_t CheckCamp(const CmdEvent& e, char* why, size_t whySize) {
     return CheckFloats(e, why, whySize);
 }
 
+// 1.4.2: a session request - category 0, no argument, the world point (the sender's view), no other flag; the quick save
+// and the menu save with parameter 0, the friendly fire with 0 / 1
+inline uint8_t CheckRequest(const CmdEvent& e, char* why, size_t whySize) {
+    if (e.cat != 0) { Why(why, whySize, "a session request of a category other than 0"); return V_CATEGORY; }
+    if (e.flags != CmdProto::F_HAS_WORLD) { Why(why, whySize, "a session request's flags (the world point only, no argument)"); return V_FLAGS; }
+    if (e.arg != 0) { Why(why, whySize, "a session request takes no argument"); return V_ARG; }
+    if (e.code == CmdProto::kReqQuickSave || e.code == CmdProto::kReqMenuSave) {
+        if (e.param != 0) { Why(why, whySize, "SESSION_REQUEST: a save takes parameter 0"); return V_PARAM; }
+    } else if (e.code == CmdProto::kReqFriendlyFire) {
+        if (e.param > 1) { Why(why, whySize, "SESSION_REQUEST: the friendly fire takes 0 or 1"); return V_PARAM; }
+    } else { Why(why, whySize, "SESSION_REQUEST: a code other than 1 / 2 / 3"); return V_PARAM; }
+    return CheckFloats(e, why, whySize);
+}
+
 inline uint8_t CheckEvent(const CmdEvent& e, bool fromHost, char* why, size_t whySize) {
     if (CmdProto::IsHudKind(e.kind)) return CheckHud(e, why, whySize);
     if (e.kind == CmdProto::K_CAMP_ACTION) return CheckCamp(e, why, whySize);
+    if (e.kind == CmdProto::K_SESSION_REQUEST) return CheckRequest(e, why, whySize);
     if (e.kind != CmdProto::K_TRANSLATOR) { Why(why, whySize, "a kind this build does not know"); return V_KIND; }
     if (e.cat > 2) { Why(why, whySize, "category above 2"); return V_CATEGORY; }
     const Rule r = RuleOf(e.cat, e.code, fromHost);
@@ -377,7 +392,9 @@ enum : uint8_t { ST_NONE = 0, ST_READING = 1, ST_CHOOSING = 2, ST_GOING_ON = 3, 
 // CheckHud) - a build of protocol 7 would refuse them as reserved kinds (a protocol error of the sender)
 // WP-61: protocol 9 - the INPUT frames carry the camp's kind K_CAMP_ACTION (SEND, CheckCamp); a build of protocol 8 would
 // refuse it as a reserved kind
-inline constexpr uint16_t kSessionProto = 9;    // WP-41: STATUS, CONFIRM_CLOSE; WP-32b: the HUD's commands; WP-61: CAMP_ACTION
+// 1.4.2: protocol 10 - the INPUT frames carry the session requests K_SESSION_REQUEST (any player's quick save / menu save /
+// friendly fire, CheckRequest); SYNC_GO's flags bit 1 = the friendly fire is OFF (a build of protocol 9 would refuse both)
+inline constexpr uint16_t kSessionProto = 10;   // WP-41: STATUS, CONFIRM_CLOSE; WP-32b: the HUD's commands; WP-61: CAMP_ACTION
 // the file of a SYNC: FILE_* kind 1, host -> client, a save of the game ("GSHR", version 0x30), at most 8 MB; tag0 = the
 // SYNC's id, tag1 = the level id of the header (+8)
 inline constexpr uint8_t  kFileSave = 0x01;

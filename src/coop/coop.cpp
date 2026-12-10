@@ -16,6 +16,7 @@
 #include "coop_lan.h"
 #include "coop_modal.h"
 #include "coop_flow.h"
+#include "coop_ff.h"
 #include "../config.h"
 #include "../logger.h"
 #include "../test_harness.h"
@@ -61,7 +62,7 @@ namespace {
 
     // "co ..." verbs of the modules: appended on the game's thread (Install), read by the harness's thread
     struct CommandReg { const char* owner; CommandFn fn; };
-    CommandReg g_commands[16];
+    CommandReg g_commands[32];          // 1.4.2: 17 modules (coop_ff was the 17th - refused by a table of 16)
     std::atomic<int> g_commandCount{ 0 };
 
     const char* CtxName(Ctx c) {
@@ -114,6 +115,7 @@ namespace {
         c.markerName = GetPrivateProfileIntA("Coop", "MarkerName", 0, ini) != 0;   // WP-LAN-3: 1 = the names always; default 0
         c.storyClose = static_cast<int>(GetPrivateProfileIntA("Coop", "StoryClose", 0, ini));   // WP-41: seconds, 0 = off (the host's)
         if (c.storyClose < 0 || c.storyClose > 3600) c.storyClose = 0;
+        c.friendlyFire = GetPrivateProfileIntA("Coop", "FriendlyFire", 1, ini) != 0;   // 1.4.2: the host's, at a session's start
         c.tickMs = 0;
 
         // test mode (SHERWOODFIX_TEST=1): the laboratory switches an instance without editing its INI
@@ -134,6 +136,7 @@ namespace {
             if (Env("SHERWOODFIX_COOP_NAME", v, sizeof(v))) std::snprintf(c.name, sizeof(c.name), "%s", v);   // WP-50a: [Coop] Name
             if (Env("SHERWOODFIX_COOP_MARKERS", v, sizeof(v))) c.markers = v[0] == '1';                      // WP-50a: [Coop] Markers
             if (Env("SHERWOODFIX_COOP_MARKERNAME", v, sizeof(v))) c.markerName = v[0] == '1';                // WP-50a: [Coop] MarkerName
+            if (Env("SHERWOODFIX_COOP_FRIENDLYFIRE", v, sizeof(v))) c.friendlyFire = v[0] == '1';          // 1.4.2: [Coop] FriendlyFire
             if (Env("SHERWOODFIX_COOP_STORYCLOSE", v, sizeof(v))) {                                        // WP-41: [Coop] StoryClose
                 const int sc = std::atoi(v);
                 c.storyClose = (sc >= 0 && sc <= 3600) ? sc : 0;
@@ -277,6 +280,7 @@ void Install() {
     Lan::Install();                 // WP-LAN-1: [Coop] AutoSession - the session without the harness, the status line (coop_lan) - after session
     Modal::Install();               // WP-40: the background without the focus, the level ticking under the Esc menu (coop_modal) - after lan
     Flow::Install();                // WP-41: windows for both, the host's questions, the mission's start and end (coop_flow) - after modal
+    Ff::Install();                  // 1.4.2: the friendly fire switch (coop_ff) - after flow
     Logger::Info("Coop: installed - %d hooks.", g_hooks.load());
 }
 
@@ -489,7 +493,10 @@ bool ClaimOverlay(void (*fn)(uint8_t*, long, bool, int, int), const char* owner)
 
 bool AddCommands(const char* owner, CommandFn fn) {
     const int n = g_commandCount.load(std::memory_order_relaxed);
-    if (!fn || n >= static_cast<int>(std::size(g_commands))) return false;
+    if (!fn || n >= static_cast<int>(std::size(g_commands))) {
+        Logger::Warn("Coop: \"co\" verbs of %s NOT registered - the table holds %d.", owner ? owner : "?", static_cast<int>(std::size(g_commands)));
+        return false;
+    }
     g_commands[n] = CommandReg{ owner, fn };
     g_commandCount.store(n + 1, std::memory_order_release);
     Logger::Info("Coop: \"co\" verbs of %s.", owner ? owner : "?");

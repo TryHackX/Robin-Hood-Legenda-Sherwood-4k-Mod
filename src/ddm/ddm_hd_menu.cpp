@@ -79,6 +79,7 @@ namespace {
     std::vector<uint16_t> g_lupaWorld;
     ViewZoom::View g_lupa;
     bool g_lupaValid = false;
+    bool g_lupaOwn = false;     // 1.4.2: g_lupaWorld is the level copy itself (ViewZoom::FallbackView) - the interface kept apart
     std::vector<uint32_t> g_backdropShow;   // BGRA: what is shown where the backdrop shows (empty = g_backdrop)
 
     uint32_t To8888(uint16_t p) {
@@ -266,6 +267,19 @@ namespace {
         // through the hedge ("the bushes break up", YouTuber's report 2026-11-17)
         int worldRows = (std::min)(h, static_cast<int>(g_lupa.worldH));
         if (const int band = DDM::LastHudBandTop(); band > 0) worldRows = (std::min)(worldRows, band);
+        // The level copy as its own world (g_lupaOwn): nothing tells the interface from the world, so the mission's
+        // interface keeps its place - the hedge's ends along the bottom (320x165 at the interface's scale, the
+        // portraits stand lower), the money top left, the menu's buttons top right (2560x1440, scale 2: 250x60 and
+        // 160x190 px); the world in the hedge's gaps then shows at its size
+        int ownLeftW = 0, ownLeftH = 0, ownRightX = w, ownRightH = 0;
+        if (g_lupaOwn) {
+            const int f = (std::max)(1, UiScale::Factor());
+            worldRows = (std::min)(worldRows, h - 165 * f);
+            ownLeftW = 160 * f;
+            ownLeftH = 36 * f;
+            ownRightX = w - 90 * f;
+            ownRightH = 100 * f;
+        }
         static std::vector<uint32_t> dark;          // RGB565 -> darkened 0x00RRGGBB
         dark.resize(65536);
         for (uint32_t c = 0; c < 65536; ++c) dark[c] = to8888[cand[c]];
@@ -297,7 +311,9 @@ namespace {
                 const uint16_t* r0 = g_lupaWorld.data() + static_cast<size_t>(y0) * w;
                 const uint16_t* r1 = g_lupaWorld.data() + static_cast<size_t>(y1) * w;
                 const size_t row = static_cast<size_t>(y) * w;
-                for (int x = 0; x < w; ++x) {
+                const int skipL = y < ownLeftH ? ownLeftW : 0;
+                const int skipR = y < ownRightH ? ownRightX : w;
+                for (int x = skipL; x < skipR; ++x) {
                     const size_t i = row + x;
                     if (!(g_backdrop[i] & 0xFF000000u) || g_world[i] != g_lupaWorld[i]) continue;   // dialog picture / interface
                     const int xa = colA[static_cast<size_t>(x)], xb = colB[static_cast<size_t>(x)];
@@ -899,6 +915,7 @@ bool GetBackdrop(Backdrop& out) {
 void NoteDialogStart(bool fromBack) {
     g_worldValid = false;
     g_lupaValid = false;
+    g_lupaOwn = false;
     if (!UiScale::MenuZoomOn() || *reinterpret_cast<void* const*>(0x006C0FA8) == nullptr) return;
     const ULONGLONG t0 = GetTickCount64();
     // The level must be the same picture as the world copy below. A dialog opened from a mission
@@ -912,17 +929,36 @@ void NoteDialogStart(bool fromBack) {
     ViewZoom::View v;
     // the world of that very render when the level comes from it (the copy of the last frame the player
     // saw had the figures a little elsewhere - and in an extra frame they stood between two ticks)
-    const bool sameRender = fromBack && Timing::LastRenderWasBackdrop() &&
-                            ViewZoom::BackdropWorld(Timing::BackdropRenderCount(), v);
+    const unsigned render = fromBack && Timing::LastRenderWasBackdrop() ? Timing::BackdropRenderCount() : 0;
+    const bool sameRender = render != 0 && ViewZoom::BackdropWorld(render, v);
     if (g_worldValid && (sameRender || ViewZoom::LastWorld(v)) && v.w == g_worldW && v.h == g_worldH) {
         g_lupaWorld.assign(v.snap, v.snap + static_cast<size_t>(v.w) * v.h);
         g_lupa = v;
         g_lupa.snap = nullptr;
         g_lupaValid = true;
     }
-    Logger::Info("HD menu: dialog start - level copied%s%s (%u ms).", fromBack ? " from the frame being drawn" : "",
-                 g_lupaValid ? (sameRender ? " with the magnified world of the same render" : " with the magnified world") : "",
-                 static_cast<unsigned>(GetTickCount64() - t0));
+    // 1.4.2: no copy of the world before the windows (the user's report: in a session the Esc menu showed the level small,
+    // with the black band beside a narrow level, where the player had seen it magnified): the frame taken as the level is
+    // its own world - its interface (texts over the level) is magnified with it, the level looks as the player saw it
+    char note[192] = "";
+    if (g_worldValid && !g_lupaValid) {
+        const char* why = "";
+        if (ViewZoom::FallbackView(render, v, why)) {
+            g_lupaWorld = g_world;
+            g_lupa = v;
+            g_lupa.snap = nullptr;
+            g_lupa.w = g_worldW;
+            g_lupa.h = g_worldH;
+            g_lupaValid = true;
+            g_lupaOwn = true;
+            std::snprintf(note, sizeof(note), " - the level magnified as it was shown, from the frame itself (no world copy: %s)", why);
+        } else if (ViewZoom::Magnifying()) {
+            std::snprintf(note, sizeof(note), " - shown as drawn, although the last frame was magnified (no world copy: %s)", why);
+        }
+    }
+    Logger::Info("HD menu: dialog start - level copied%s%s%s (%u ms).", fromBack ? " from the frame being drawn" : "",
+                 g_lupaValid && !note[0] ? (sameRender ? " with the magnified world of the same render" : " with the magnified world") : "",
+                 note, static_cast<unsigned>(GetTickCount64() - t0));
     if (TestHarness::Enabled() && g_worldValid) {
         // test mode: both pictures as the backdrop compares them (tools\out\harness\dialog_level.raw / _world.raw)
         const std::string dir = GameDir() + "tools\\out\\harness\\";

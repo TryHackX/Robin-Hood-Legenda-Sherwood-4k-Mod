@@ -1,0 +1,39 @@
+# f2_ff.pscn - 1.4.2 (the players' request #7): the friendly fire switch on fixture F2 (party 1 Robin, 2 Stuteley, 3 Sly,
+# 4 Merlin at world ~980,3310; Stuteley's slot 0 = id 17, a throw at a point; Robin's slot 0 = id 1, the bow). The host
+# (Stuteley) throws at the client's Robin and the client (Robin) shoots at Stuteley: first with the switch OFF (the host's
+# request "co ff off", a lockstep command: "co ff" blocked > 0, no harm), then ON again (the client's request - as in the
+# game). A strict verdict: the switch changes the world the same way on both machines.
+#   tools\coop_lab.ps1 -Pair -Names A,B -Fixture F2 -LoadSlot Continue -HostRec -Session f1 -PairScenario f2_ff -Ticks 1400
+30   host   co hero 2
+30   client co hero 1
+60   host   co ff off
+120  host   co ff
+120  client co ff
+160  host   co act 0
+160  client co act 0
+200  host   co hclick 1 0 -10
+200  client co hclick 2 0 -25
+420  host   co ff
+420  client co ff
+430  host   shot ff_off_host
+430  client shot ff_off_client
+# the switch ON again (the client asks), the same throw and shot
+500  client co ff on
+560  host   co ff
+560  client co ff
+600  host   co act 0
+600  client co act 0
+640  host   co hclick 1 0 -10
+640  client co hclick 2 0 -25
+860  host   co ff
+860  client co ff
+870  host   shot ff_on_host
+870  client shot ff_on_client
+# OFF once more and a throw into the middle of the party
+900  host   co ff off
+960  host   co act 0
+1000 host   co hclick 3 0 -10
+1200 host   co ff
+1200 client co ff
+1300 host   co views
+1300 client co views

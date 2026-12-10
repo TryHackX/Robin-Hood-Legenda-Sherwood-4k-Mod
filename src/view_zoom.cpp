@@ -4,6 +4,7 @@
 #include "coop/coop.h"
 #include "logger.h"
 #include "ui_scale.h"
+#include "test_harness.h"
 #include "widescreen_patch.h"
 #include "ddm/ddm_hd.h"
 #include "ddm/ddm_present.h"
@@ -14,6 +15,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <vector>
 
@@ -100,6 +102,10 @@ namespace {
     int      g_backdropWorldW = 0, g_backdropWorldH = 0;
     unsigned g_backdropWorldRender = 0;
     Shown    g_backdropView;                // the magnification computed for that render
+    // 1.4.2: the last backdrop render without such a copy - its number and why (FallbackView, the HD menu's log)
+    unsigned    g_backdropMissRender = 0;
+    const char* g_backdropMiss = nullptr;
+    bool        g_backdropNoMagnify = false;   // ... it needed no magnification: the frame is right as drawn
     unsigned g_switches = 0;
     float g_lastEngineZoom = 0.0f;         // the engine's zoom as this module left it
     bool  g_gameZooming = false;           // the game runs a zoom animation of its own
@@ -543,10 +549,21 @@ bool TakeView(View& out) {
     return true;
 }
 
+// test (SHERWOODFIX_TEST=1 with SHERWOODFIX_TEST_NOWORLDCOPY=1): neither copy of the world for a dialog's backdrop - the HD
+// menu's fallback (FallbackView) shown
+bool NoWorldCopyTest() {
+    static const bool on = TestHarness::Enabled() && std::getenv("SHERWOODFIX_TEST_NOWORLDCOPY") != nullptr;
+    return on;
+}
+
 void OnBackdropWorldDrawn(unsigned render) {
     g_backdropWorldRender = 0;
+    g_backdropMissRender = render;
+    g_backdropMiss = nullptr;
+    g_backdropNoMagnify = false;
     uint8_t* e = Engine();
-    if (!g_installed || !g_enabled || !e || *reinterpret_cast<void* const*>(e + kMapSurface) != g_level) return;
+    if (!g_installed || !g_enabled || !e) { g_backdropMiss = "the smooth zoom is off"; return; }
+    if (*reinterpret_cast<void* const*>(e + kMapSurface) != g_level) { g_backdropMiss = "the engine's level is not the smooth zoom's"; return; }
     // The magnification this render needs - computed for it: the last frame's may be of another zoom (a
     // level started at 2.0 and switched to the engine's 1.0 in the same tick drew its first briefing
     // before any frame of the new zoom - the briefing showed the level small with a black band beside it)
@@ -556,23 +573,29 @@ void OnBackdropWorldDrawn(unsigned render) {
         const float camX = F(e, kRenderCam), camY = F(e, kRenderCam + 4);
         const float W = F(e, kViewport), H = F(e, kViewport + 4) - Strip();
         const float lw = F(e, kLevelSize), lh = F(e, kLevelSize + 4);
-        if (zr < 0.01f || W < 1.0f || H < 1.0f || lw < 1.0f || lh < 1.0f || e[kCamState] == 3 || e[kCamState] == 4) return;
+        if (zr < 0.01f || W < 1.0f || H < 1.0f || lw < 1.0f || lh < 1.0f) { g_backdropMiss = "the engine's view is not known"; return; }
+        if (e[kCamState] == 3 || e[kCamState] == 4) { g_backdropMiss = "the game's own zoom animation runs"; return; }
         const float contentR = (std::min)(W, (lw - camX) * zr);
         const float contentB = (std::min)(H, (lh - camY) * zr);
         const float band = HedgeBand();
         float m = g_zShown / zr;
         if (contentR > 1.0f) m = (std::max)(m, W / contentR);
         if (contentB > 1.0f) m = (std::max)(m, (H - band) / contentB);
-        if (m < 1.0005f) return;                // shown as drawn: the level copied from the frame is right
+        if (m < 1.0005f) {                      // shown as drawn: the level copied from the frame is right
+            g_backdropMiss = "no magnification needed";
+            g_backdropNoMagnify = true;
+            return;
+        }
         const float halfW = W / (2.0f * m), halfH = H / (2.0f * m);
         float cx = W * 0.5f + g_offX * zr, cy = H * 0.5f + g_offY * zr;
         cx = (contentR - halfW < halfW) ? contentR * 0.5f : (std::max)(halfW, (std::min)(contentR - halfW, cx));
         cy = ClampShownY(cy, contentB, halfH, band / m, H);
         view = Shown{ true, m, cx - halfW, cy - halfH, camX, camY, zr, W, H };
     }
+    if (NoWorldCopyTest()) { g_backdropMiss = "test: no copy (SHERWOODFIX_TEST_NOWORLDCOPY)"; return; }
     const uint8_t* bits = nullptr;
     int pitch = 0, bw = 0, bh = 0;
-    if (!DDM::BackBits(bits, pitch, bw, bh) || bw <= 0 || bh <= 0) return;
+    if (!DDM::BackBits(bits, pitch, bw, bh) || bw <= 0 || bh <= 0) { g_backdropMiss = "the back buffer could not be read"; return; }
     g_backdropWorld.resize(static_cast<size_t>(bw) * bh);
     for (int y = 0; y < bh; ++y) {
         std::memcpy(g_backdropWorld.data() + static_cast<size_t>(y) * bw, bits + static_cast<size_t>(y) * pitch,
@@ -582,6 +605,30 @@ void OnBackdropWorldDrawn(unsigned render) {
     g_backdropWorldH = bh;
     g_backdropView = view;
     g_backdropWorldRender = render;
+}
+
+bool FallbackView(unsigned render, View& out, const char*& why) {
+    if (render == 0) why = "the level comes from a frame of the mission, not a backdrop render";
+    else if (g_backdropMissRender != render) why = "the backdrop render drew no world";
+    else if (g_backdropMiss) why = g_backdropMiss;
+    else why = "its copy did not fit the level copied";
+    if (!g_installed || !g_enabled || !g_shown.on || g_shown.m <= 1.0005f) return false;  // the player saw the frame as drawn
+    if (render != 0 && g_backdropMissRender == render && g_backdropNoMagnify) return false;
+    // the engine's render fields are the last render's (the backdrop's, or the frame being drawn): of the shown frame's zoom
+    const uint8_t* e = Engine();
+    if (!e) return false;
+    const float zr = F(e, kRenderZoom) > 0.01f ? F(e, kRenderZoom) : F(e, kZoom);
+    if (std::fabs(zr - g_shown.zoom) > 0.01f) return false;
+    out.m = g_shown.m;
+    out.cropX = g_shown.cropX;
+    out.cropY = g_shown.cropY;
+    out.worldH = g_shown.worldH;
+    out.camX = g_shown.camX;
+    out.camY = g_shown.camY;
+    out.zoom = g_shown.zoom;
+    out.snap = nullptr;
+    out.w = out.h = 0;
+    return true;
 }
 
 bool BackdropWorld(unsigned render, View& out) {
@@ -597,7 +644,7 @@ bool BackdropWorld(unsigned render, View& out) {
 }
 
 bool LastWorld(View& out) {
-    if (!g_enabled || !g_shown.on || g_worldW <= 0) return false;
+    if (!g_enabled || !g_shown.on || g_worldW <= 0 || NoWorldCopyTest()) return false;
     int w = 0, h = 0;
     if (!DDM::Present::ReadWorld(g_readBack, w, h)) return false;
     out.m = g_shown.m;

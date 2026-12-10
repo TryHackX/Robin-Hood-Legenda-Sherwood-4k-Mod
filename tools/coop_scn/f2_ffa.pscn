@@ -1,0 +1,24 @@
+# f2_ffa.pscn - 1.4.2 (#7), test 2 of docs\coop\FRIENDLY_FIRE_RE.md: an arrow with a hero in the line of fire. Fixture F2:
+# Robin (the client, 982,3307) shoots at the soldier on the bridge (id 190, standing at 1399,3107) while Stuteley (the
+# host) stands on the line between them (1036,3281). Friendly fire OFF: the arrow stops at Stuteley without harm ("co ff":
+# blocked > 0); then ON and the same shot, as in the game.
+# 2026-12-10: Robin armed the bow and turned to the soldier but did not shoot (the night: not in sight, or out of range?) -
+# no hit, the counters stayed 0; move Robin closer or pick a lit soldier before relying on this test.
+#   tools\coop_lab.ps1 -Pair -Names A,B -Fixture F2 -LoadSlot Continue -HostRec -Session fa -PairScenario f2_ffa -Ticks 1200
+30   host   co hero 2
+30   client co hero 1
+40   host   co ff off
+60   host   co wclick 1036 3281
+300  client co act 0
+340  client co wclick 1399 3090
+520  host   co ff
+520  client co ff
+530  host   shot ffa_off_host
+560  host   co ff on
+600  client co act 0
+640  client co wclick 1399 3090
+860  host   co ff
+860  client co ff
+870  host   shot ffa_on_host
+1000 host   co views
+1000 client co views

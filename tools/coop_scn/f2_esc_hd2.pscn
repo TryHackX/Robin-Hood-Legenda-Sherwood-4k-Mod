@@ -1,0 +1,20 @@
+# f2_esc_hd2.pscn - 1.4.2 (#8): as f2_esc_hd, but the host loses the focus first (a real Alt+Tab's WM_ACTIVATEAPP) - in the user's
+# game every Esc menu after an Alt+Tab (until the next zoom change) had a backdrop without the magnified world.
+#   tools\coop_lab.ps1 -Pair -Names A,B -Fixture F2 -LoadSlot Continue -HostRec -Session e9 -PairScenario f2_esc_hd2 -Ticks 700
+30   host   co hero 1
+30   client co hero 3
+150  host   co cam 342 2880
+150  client co cam 342 2880
+200  host   lupa 1.9
+200  client lupa 1.9
+260  host   co focus off
+320  host   co focus on
+360  host   co modal
+380  host   key 0x01
+440  host   shotout e9_host_menu
+480  host   key 0x01
+520  client co focus off
+560  client co focus on
+600  client key 0x01
+640  client shotout e9_client_menu
+680  client key 0x01

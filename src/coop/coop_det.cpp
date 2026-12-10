@@ -486,6 +486,21 @@ VolatileStats g_vs{};
 bool     g_volFirstNoted = false;
 uint32_t g_volNotes = 0;
 
+// 1.4.2, the hover outline in the drawing (coop_det.h): the local player's preview marks of the last command phase
+struct Mark { uint8_t* el; uint32_t id; uint32_t a0; uint16_t a4; };
+struct MarkSave { uint8_t* el; uint8_t b92; };
+constexpr int kMarkMax = 16;
+Mark     g_mark[kMarkMax];
+int      g_markN = 0;
+bool     g_markValid = false;           // checked against the elements at stage 700 - for the frames until the next phase
+uint8_t* g_markE = nullptr;
+uint32_t g_markTick = 0, g_markLoads = 0;
+MarkSave g_markSave[kVolMax];           // LocalMarksBegin: every element's +0x92 before the local preview
+int      g_markSaveN = -1;
+volatile bool g_hoverClear = true;      // co det marks off (test): the drawing sees the phases' marks as before 1.4.2
+struct MarkStats { uint32_t ticks, cleared, phases, recorded, frames, applied, dropped; };
+MarkStats g_ms{};
+
 // the elements of the lists, raw (no C++ object here: SEH)
 int CollectRaw(uint8_t* E, uint8_t** out, int max) {
     int n = 0;
@@ -614,6 +629,8 @@ void TakeSnapshot(uint8_t* E, const char* why) {
 // before the command phase: the snapshot back, then the frame's effect (stage 400, before coop_cmd)
 void RestoreVolatile(uint8_t* E) {
     g_vs.lastFlags = g_vs.lastHover = g_vs.lastZeroed = g_vs.lastMissing = 0;
+    g_markN = 0;            // 1.4.2: this phase's local preview (coop_cmd's FramePreviews) makes them anew
+    g_markValid = false;
     if (!g_volOn || !E || !Cmd::LevelActive()) return;
     if (!CollectCurrent(E)) return;
     ++g_vs.restores;
@@ -663,6 +680,36 @@ void VolatileDialog(bool entering, Ctx phase) {
     g_vs.missing += c.missing;
     ++g_vs.dialogRestores;
     g_volDlgN = -1;
+}
+
+// ---- the hover outline in the drawing (1.4.2; coop_det.h; the state is above RestoreVolatile) ----------------------------
+uint8_t* EngineNow() { return *reinterpret_cast<uint8_t* const volatile*>(0x006C0FA8); }
+
+// stage 700, after the snapshot (g_volCur is the elements now): the drawing starts without the phases' marks; the
+// local player's preview marks checked against the elements that are still there
+void HoverAfterTick(uint8_t* E) {
+    ++g_ms.ticks;
+    uint32_t cleared = 0;
+    __try {
+        for (int i = 0; i < g_volCurN; ++i) {
+            uint8_t* el = g_volCur[i];
+            if (el[EL_Hover]) { el[EL_Hover] = 0; ++cleared; }
+        }
+        int k = 0;
+        for (int i = 0; i < g_markN; ++i) {
+            const Mark& m = g_mark[i];
+            if (Present(m.el) && *reinterpret_cast<const uint32_t*>(m.el + EL_Id) == m.id) g_mark[k++] = m;
+            else ++g_ms.dropped;
+        }
+        g_markN = k;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        g_markN = 0;
+    }
+    g_ms.cleared += cleared;
+    g_markValid = g_markN > 0;
+    g_markE = E;
+    g_markTick = Cmd::LevelTick();
+    g_markLoads = g_st.loads;
 }
 
 // ---- tick stages -------------------------------------------------------------------------------------------------------
@@ -716,7 +763,11 @@ void StageTickLeave(Tick::Info& t) {
         }
     }
     g_zoomActive = false;
-    if (g_volOn && t.engine && Cmd::LevelActive()) TakeSnapshot(t.engine, "after the tick");
+    if (g_volOn && t.engine && Cmd::LevelActive()) {
+        TakeSnapshot(t.engine, "after the tick");
+        // 1.4.2: the phase's hover marks stay the snapshot's (the next phase), the drawing gets only this machine's
+        if (g_volValid && g_hoverClear) HoverAfterTick(t.engine);
+    }
 }
 
 // 995: the live x87 word back (only when the attempt met another one)
@@ -811,11 +862,17 @@ void WriteCensus(const char* name, char* out, size_t size) {
 
 bool Verbs(const char* verb, const char* args, char* out, size_t size) {
     if (!std::strcmp(verb, "dethelp")) {
-        std::snprintf(out, size, "ok co det | co seed [X] | co noise det|game | co voice det|game | co randdump [NAME] | co hash | "
-                                 "co dump [NAME] | co dumpevery N | co randlog shared|all | co rawdump off|IDS | co hashhelp");
+        std::snprintf(out, size, "ok co det | co det marks on|off | co seed [X] | co noise det|game | co voice det|game | co randdump [NAME] | "
+                                 "co hash | co dump [NAME] | co dumpevery N | co randlog shared|all | co rawdump off|IDS | co hashhelp");
         return true;
     }
     if (!std::strcmp(verb, "det")) {
+        // 1.4.2: "co det marks on|off" - the drawing without the phases' hover marks (on) or as before (off)
+        char sub[16] = {}, val[8] = {};
+        if (std::sscanf(args, "%15s %7s", sub, val) == 2 && !std::strcmp(sub, "marks")) {
+            g_hoverClear = !std::strcmp(val, "on");
+            if (!g_hoverClear) { g_markN = 0; g_markValid = false; }
+        }
         Describe(out, size);
         return true;
     }
@@ -924,6 +981,80 @@ void VolatileSnapshot(const char* why) {
     TakeSnapshot(*reinterpret_cast<uint8_t* const volatile*>(0x006C0FA8), why ? why : "VolatileSnapshot");
 }
 
+// ---- the hover outline in the drawing (1.4.2) --------------------------------------------------------------------------
+// Before the local player's frame preview: every element's +0x92 noted and set to 0, so that the hover's own marks show;
+// after it: the marked ones are the local player's marks, every other element gets its +0x92 back - the elements end
+// exactly as the hover alone leaves them (it only ever SETS a mark: +0x92 = 1 with +0xA0 / +0xA4).
+void LocalMarksBegin() {
+    g_markSaveN = -1;
+    if (!g_installed || !g_hoverClear || !OnMainThread()) return;
+    uint8_t* E = EngineNow();
+    if (!E || !CollectCurrent(E)) return;
+    int n = 0;
+    __try {
+        for (int i = 0; i < g_volCurN && n < kVolMax; ++i) {
+            g_markSave[n].el = g_volCur[i];
+            g_markSave[n].b92 = g_volCur[i][EL_Hover];
+            ++n;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return;
+    }
+    __try {
+        for (int i = 0; i < n; ++i) g_markSave[i].el[EL_Hover] = 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+    g_markSaveN = n;
+}
+
+void LocalMarksEnd() {
+    if (g_markSaveN < 0) return;
+    const int n = g_markSaveN;
+    g_markSaveN = -1;
+    g_markN = 0;
+    __try {
+        for (int i = 0; i < n; ++i) {
+            uint8_t* el = g_markSave[i].el;
+            if (el[EL_Hover]) {
+                if (g_markN < kMarkMax) {
+                    Mark& m = g_mark[g_markN++];
+                    m.el = el;
+                    m.id = *reinterpret_cast<const uint32_t*>(el + EL_Id);
+                    m.a0 = *reinterpret_cast<const uint32_t*>(el + EL_HoverA0);
+                    m.a4 = *reinterpret_cast<const uint16_t*>(el + EL_HoverA4);
+                }
+            } else {
+                el[EL_Hover] = g_markSave[i].b92;
+            }
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        g_markN = 0;
+    }
+    ++g_ms.phases;
+    if (g_markN) ++g_ms.recorded;
+}
+
+// a frame in an action's cursor mode (the live hover not run): the local player's marks, as the live hover would set them
+void ApplyLocalMarks() {
+    ++g_ms.frames;
+    if (!g_markValid || !g_markN || !g_hoverClear || !OnMainThread()) return;
+    if (EngineNow() != g_markE || Cmd::LevelTick() != g_markTick || g_st.loads != g_markLoads) { g_markValid = false; return; }
+    __try {
+        for (int i = 0; i < g_markN; ++i) {
+            const Mark& m = g_mark[i];
+            if (*reinterpret_cast<const uint32_t*>(m.el + EL_Id) != m.id) continue;
+            m.el[EL_Hover] = 1;
+            *reinterpret_cast<uint32_t*>(m.el + EL_HoverA0) = m.a0;
+            *reinterpret_cast<uint16_t*>(m.el + EL_HoverA4) = m.a4;
+            ++g_ms.applied;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        g_markValid = false;
+    }
+}
+
+void ClearLocalMarks() { g_markN = 0; g_markValid = false; }
+
 void Describe(char* out, size_t size) {
     const Stats& s = Counters();
     int pos = std::snprintf(out, size,
@@ -960,7 +1091,13 @@ void Describe(char* out, size_t size) {
                       "dialogs%u/%u/%u)", g_volOn ? "on" : "off", v.snapshots, v.restores, v.noSnapshot, v.elements, v.changed70, v.changed71,
                       v.changed92, v.changedA0, v.changedA4, v.changedAim, v.frameZeroed, v.missing, v.dialogSaves, v.dialogRestores, v.dialogSkipped);
     }
-    const size_t used = std::strlen(out);
+    size_t used = std::strlen(out);
+    if (used < size) {
+        std::snprintf(out + used, size - used, " marks=%s(ticks%u cleared%u phases%u recorded%u frames%u applied%u dropped%u now%d%s)",
+                      g_hoverClear ? "on" : "off", g_ms.ticks, g_ms.cleared, g_ms.phases, g_ms.recorded, g_ms.frames, g_ms.applied,
+                      g_ms.dropped, g_markN, g_markValid ? " valid" : "");
+        used = std::strlen(out);
+    }
     if (g_probe.on && used < size) {
         std::snprintf(out + used, size - used, " probe=calls%u/hits%u/raised%u/npcs%u/max%u/first%u", g_probe.calls, g_probe.hits,
                       g_probe.raised, g_probe.nNpc, g_probe.maxVol, g_probe.firstTick);

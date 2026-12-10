@@ -1,0 +1,25 @@
+# f2_esc_hd.pscn - 1.4.2 (the user's report #8): the Esc menu's backdrop in a session at 2560x1440 with the smooth zoom at
+# an effective 1.9 (the engine at 1.0, the world magnified 1.9x). F2 is a level narrower than the view at the engine's 1.0:
+# without the magnified world the backdrop shows the level small with the black band at its right edge.
+#   tools\coop_lab.ps1 -Deploy -Names A -Ini tools\out\dlg_test\hdm_A.ini   (and B: MenuZoom=1 copies of wp50a\hd_*.ini)
+#   tools\coop_lab.ps1 -Pair -Names A,B -Fixture F2 -LoadSlot Continue -HostRec -Session e8 -PairScenario f2_esc_hd -Ticks 760
+30   host   co hero 1
+30   client co hero 3
+150  host   co cam 342 2880
+150  client co cam 342 2880
+200  host   lupa 1.9
+200  client lupa 1.9
+260  host   co modal
+270  host   shotout e8_host_before
+# 1. the host's Esc menu (the level ticks on under it), then Esc closes it
+300  host   key 0x01
+360  host   shotout e8_host_menu
+400  host   co modal
+420  host   key 0x01
+# 2. the client's Esc menu
+500  client key 0x01
+560  client shotout e8_client_menu
+600  client co modal
+620  client key 0x01
+700  host   co modal
+700  client co modal

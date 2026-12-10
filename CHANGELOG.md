@@ -3,6 +3,33 @@
 Every version of the mod for Robin Hood: The Legend of Sherwood (GOG edition), newest first. Download: the
 [newest release](https://github.com/TryHackX/Robin-Hood-Legenda-Sherwood-4k-Mod/releases/latest); how to install: [README -> Installation](https://github.com/TryHackX/Robin-Hood-Legenda-Sherwood-4k-Mod#installation).
 
+## 1.4.2 - 2026-12-10
+Co-op fixes after the first long game over the internet (thanks to the two players who reported them). **Both PCs need
+1.4.2** — an older partner is refused when joining.
+- **No more flickering outlines.** A character — a hero or a soldier, standing, stunned or dead — could blink in a loop
+  with its coloured outline (red, yellow, blue). The outline the mouse pointer gives a character in your own view was
+  made by the game's tick, which in co-op runs for every player's commands, so outlines of the commands' pointers
+  came and went from frame to frame. Your view now draws only your own pointer's outline, steadily.
+- **Actions start at once and can be stopped.** Arming the fist, the bow or another action, and cancelling it again,
+  could take several seconds — long enough to lose a fight after a failed sneak attack: every move of the mouse kept
+  your later commands waiting behind it. Mouse moves no longer hold back the commands that follow them.
+- **The other player's hero switch leaves your heroes alone.** When the partner picked another hero, your own selection
+  could drop and your cards at the bottom of the screen closed (you had to select your heroes again), and your camera
+  jumped — a little or across the map — to the partner's hero. Each player's selection, cards and camera now stay their
+  own.
+- **Both players can save.** The quick save key and *Save* in the Esc menu work for the partner too; the save is made at
+  the same moment on both PCs (it was the host's alone before, and the partner's key did nothing). The host's quick
+  save worked before too — it is the quick save slot of the co-op profile.
+- **The cursor after the Esc menu.** When a cutscene began or ended while a player had the Esc menu open (in co-op the
+  world goes on under it), the mouse cursor could stay hidden until the next mission.
+- **Friendly fire switch** (players' request). The co-op page has a new row **FRIENDLY FIRE**: `ON` as in the game,
+  `OFF` your own heroes never harm each other — sweeps and area strikes, arrows, stones, nets and strikes on the ground
+  pass them by. It switches during the game for both players at once; `FriendlyFire` in `SherwoodFix.ini` is the
+  host's choice for the start of a session.
+- **The dialog's backdrop as you saw the level.** When the copy of the zoomed-in world could not be made for a dialog
+  (seen in co-op after Alt+Tab), its backdrop showed the level small — on a narrow level with a black band at the
+  right. It now shows the level zoomed in as it was on the screen; the log says why the copy was missing.
+
 ## 1.4.1 - 2026-12-06
 - **The mod in English.** All of the mod's own texts — the F10 settings panel and its co-op page, the notices and
   status lines on the screen (HD graphics, in-between frames, co-op), the mod's rows in the game's Options → Keyboard

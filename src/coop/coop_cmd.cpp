@@ -13,6 +13,9 @@
 #include "coop_flow.h"
 #include "coop_marks.h"
 #include "coop_lan.h"
+#include "coop_det.h"
+#include "coop_cam.h"
+#include "coop_ff.h"
 #include "../lang.h"
 #include "../logger.h"
 
@@ -418,10 +421,18 @@ void AddOpen(const CmdEvent& c, uint8_t ctl) {
 }
 
 // a newer command of player p than `seq` still waits (in the open frame, or in a frame the lockstep closed and has not
-// run yet - only the local player's are known here)
+// run yet - only the local player's are known here). 1.4.2: a plain pointer move (category 1 subtype 1) does not count -
+// it changes nothing of the cursor mode AlignLive copies, and one goes in nearly every frame while the mouse moves: a mode
+// armed by a HUD button (category 2, not run by the live translator) reached the cursor only when the mouse had stood still
+// for D ticks, and a mode the click ended stayed on the cursor (the user's report, 2026-12-10: "the fist comes seconds late
+// and cannot be put away")
+bool PlainMove(const CmdEvent& e) { return e.kind == K_TRANSLATOR && e.cat == 1 && e.code == 1; }
 bool NewerWaiting(int p, uint32_t seq) {
-    for (int k = 0; k < g_open.n; ++k) if (g_open.item[k].player == p && g_open.item[k].seq > seq) return true;
-    return p == LocalPlayer() && Session::LocalSeqWaitingAfter(seq);
+    for (int k = 0; k < g_open.n; ++k) {
+        const Item& it = g_open.item[k];
+        if (it.player == p && it.seq > seq && (it.ctl || !PlainMove(it.ev))) return true;
+    }
+    return p == LocalPlayer() && Session::LocalSeqWaitingAfter(seq, true);
 }
 
 // §3.3 step 5: after the local player's own command the live translator's cursor mode and mode fields follow his
@@ -739,6 +750,38 @@ void ExecuteCamp(const Item& it, uint8_t* E, ExecInfo& x) {
     ObsNote(it.frame, "C run send player=%u seq=%u heroes=%s", it.player, it.seq, list);
 }
 
+// ---- 1.4.2: the session requests (coop_proto_cmd.h K_SESSION_REQUEST) ------------------------------------------------
+// Any player's quick save / Esc menu save / friendly fire switch, done at the frame's tick on every machine (before 1.4.2
+// only the host's quick save key and menu save reached the session; a client's were refused - the user's report).
+struct ReqCounters { uint32_t queued, quickSaves, menuSaves, friendlyFire, failed; };
+ReqCounters g_req{};
+
+void ExecuteRequest(const Item& it, ExecInfo& x) {
+    const uint16_t code = it.ev.code;
+    bool ok = true;
+    if (code == kReqQuickSave) {
+        ok = Sync::SavePoint(nullptr, it.frame, it.player);
+        if (ok) { ++g_req.quickSaves; ++g_n.saves; }
+        ObsNote(it.frame, "R quick-save player=%u seq=%u ok=%d", it.player, it.seq, ok ? 1 : 0);
+    } else if (code == kReqMenuSave) {
+        ok = Modal::ExecuteMenuSave(it.frame, it.player);
+        if (ok) { ++g_req.menuSaves; ++g_n.saves; }
+        ObsNote(it.frame, "R menu-save player=%u seq=%u ok=%d", it.player, it.seq, ok ? 1 : 0);
+    } else if (code == kReqFriendlyFire) {
+        Ff::Execute(it.ev.param != 0, it.frame, it.player);
+        ++g_req.friendlyFire;
+        ObsNote(it.frame, "R friendly-fire player=%u seq=%u on=%u", it.player, it.seq, it.ev.param);
+    } else {
+        x.skip = "1.4.2: a session request this build does not know";
+        return;
+    }
+    if (!ok) ++g_req.failed;
+    if (it.player == LocalPlayer() && (code == kReqQuickSave || code == kReqMenuSave)) {
+        Lan::Notice(ok ? Lang::T("ZAPISANO - U WSZYSTKICH GRACZY", "SAVED - FOR ALL PLAYERS")
+                       : Lang::T("ZAPIS NIE UDAL SIE - SZCZEGOLY W LOGU", "THE SAVE FAILED - SEE THE LOG"), 3000);
+    }
+}
+
 // test (co campstate T): the camp's state at the command stage of level tick T (before the commands) on every machine that asked
 void CampTestStates(uint8_t* E, uint32_t T) {
     if ((T % 25) == 0) CampState(E, g_campLine, sizeof(g_campLine));
@@ -830,6 +873,9 @@ void FramePreviews(uint8_t* E) {
         std::memcpy(&still, tr + TR_Still, 4);
         std::memcpy(tr + TR_Still, &pp.still, 4);
         E[E_ActionValid] = 0;
+        // 1.4.2: the frame's hover is no command - a follow it starts (0x004DD508) is nobody's local view's
+        Cam::CommandBegin(E);
+        if (p == local) Det::LocalMarksBegin();       // 1.4.2: what this preview outlines is the local player's (coop_det.h)
         {
             ContextScope context(Ctx::Command, p);
             PairScope pair(tr);
@@ -840,6 +886,8 @@ void FramePreviews(uint8_t* E) {
             if (o_FrameAim) o_FrameAim(E, nullptr);
             else GameFn<PFN_FrameAim>(kAddrFrameAim)(E, nullptr);
         }
+        if (p == local) Det::LocalMarksEnd();
+        Cam::CommandEnd(E, false);
         if (p == local) {
             curId = *reinterpret_cast<const uint16_t*>(0x006C1216);
             curArg = *reinterpret_cast<const uint8_t*>(0x006C1294);
@@ -867,13 +915,19 @@ void FramePreviews(uint8_t* E) {
     }
 }
 
-// the hover's live call (the drawing 0x004D0A7B, between the ticks) in an action's cursor mode: not run (FramePreviews)
+// the hover's live call (the drawing 0x004D0A7B, between the ticks) in an action's cursor mode: not run (FramePreviews);
+// 1.4.2: the outline the local player's own preview made in the last command phase is drawn in every frame instead (the
+// drawing clears a mark after drawing it - coop_det.h "the hover outline in the drawing")
 void __fastcall Hook_Hover(uint8_t* E, void* edx, const float* world) {
     if (g_ok && g_previewOn && OnMainThread() && Context() == Ctx::Live) {
         const uint8_t* tr = GlobalSlot();
         uint16_t mode = 0;
         if (tr) std::memcpy(&mode, tr + TR_Mode, 2);
-        if (mode != 0) { ++g_n.liveHoversSkipped; return; }
+        if (mode != 0) {
+            ++g_n.liveHoversSkipped;
+            Det::ApplyLocalMarks();
+            return;
+        }
     }
     o_Hover(E, edx, world);
 }
@@ -911,7 +965,11 @@ void Execute(const Item& it, uint8_t* E) {
     else if (IsHudKind(it.ev.kind)) {
         // WP-32b: a HUD command - the HUD's own call in the player's view (ExecuteHud: the lock, then the game's checks)
         if (!g_hudHooks) x.skip = "WP-32b: the HUD's calls are not hooked in this process (a HUD command cannot run)";
-        else ExecuteHud(it, E, v, x);
+        else {
+            Cam::CommandBegin(E);                     // 1.4.2: a follow / camera target of the command is its sender's view only
+            ExecuteHud(it, E, v, x);
+            Cam::CommandEnd(E, it.player == LocalPlayer());
+        }
         if (!x.skip) {
             x.done = true;
             x.nSel = ReadSelection(E, x.sel, 8);
@@ -925,7 +983,9 @@ void Execute(const Item& it, uint8_t* E) {
     }
     else if (it.ev.kind == K_CAMP_ACTION) {
         // WP-61: CAMP_ACTION(SEND) - the camp script's message 1000 in the player's view (ExecuteCamp)
+        Cam::CommandBegin(E);
         ExecuteCamp(it, E, x);
+        Cam::CommandEnd(E, it.player == LocalPlayer());
         if (!x.skip) {
             x.done = true;
             x.nSel = ReadSelection(E, x.sel, 8);
@@ -936,6 +996,19 @@ void Execute(const Item& it, uint8_t* E) {
             return;
         }
         ++g_camp.skipped;
+    }
+    else if (it.ev.kind == K_SESSION_REQUEST) {
+        // 1.4.2: a player's quick save / menu save / friendly fire - the same at this tick on every machine
+        ExecuteRequest(it, x);
+        if (!x.skip) {
+            x.done = true;
+            x.nSel = ReadSelection(E, x.sel, 8);
+            std::memcpy(&x.mode, obj + TR_Mode, 2);
+            x.sw17 = obj[TR_Switch17];
+            ++g_n.executed;
+            if (g_obs && g_obs->executed) g_obs->executed(x);
+            return;
+        }
     }
     else if (Lock::DropCommand(E, it.player, v.cat, v.code, v.argPtr, &x.skip)) { /* WP-32 (§5.3): a hero he does not hold */ }
     else if (!BuildEvent(ev, v.cat, v.code, v.param, v.argPtr, v.pos)) x.skip = "category";
@@ -973,6 +1046,9 @@ void Execute(const Item& it, uint8_t* E) {
     g_s2wArmed = v.hasWorld;
     std::memcpy(g_s2wWorld, v.world, 8);
     g_exec = &x;
+    // 1.4.2: the session camera's follow / move / zoom targets a command sets (a hero's key or portrait: RHGame's
+    // 0x004D90B0 on the selected hero) stay in the session copy, but only the sender's local view follows them (coop_cam)
+    Cam::CommandBegin(E);
     {
         ContextScope context(Ctx::Command, it.player);
         PairScope pair(obj);
@@ -993,6 +1069,7 @@ void Execute(const Item& it, uint8_t* E) {
             o_Translator(obj, nullptr, ev);
         }
     }
+    Cam::CommandEnd(E, it.player == LocalPlayer());
     g_exec = nullptr;
     g_s2wArmed = false;
     // step 4: a remote player's command never moves the local camera; the local player's own command keeps a move
@@ -1432,6 +1509,15 @@ uint32_t TopLevel(uint8_t* tr, uint8_t* ev) {
             return r;
         }
         case Class::Block:
+            if (cat == 0 && code == 11 && !g_host) {
+                // 1.4.2: a client's quick save key - a session request: the quick save at that tick on every machine
+                const bool queued = QueueRequest(kReqQuickSave, 0);
+                Logger::Info("Coop: cmd - the client's quick save key (category 0 code 11): %s.",
+                             queued ? "a session request - every machine saves at that tick" : "not sent (no epoch, or one waits already)");
+                Lan::Notice(queued ? Lang::T("SZYBKI ZAPIS SESJI - ZA CHWILE U OBU GRACZY", "SESSION QUICK SAVE - IN A MOMENT FOR BOTH PLAYERS")
+                                   : Lang::T("ZAPIS JUZ CZEKA ALBO SESJA NIE TRWA", "A SAVE IS ALREADY WAITING OR NO SESSION RUNS"), 3000);
+                return 0;
+            }
             NoteLimited(g_n.block, 20, "category %u code %u blocked (%s).", cat, code,
                         (code == 36 || code == 37) ? "the developer console" : (code == 21 ? "the 400 ms tick" : "not the host's"));
             return 0;
@@ -1928,6 +2014,39 @@ bool QueueSessionCommand(uint8_t ctl) {
     AddOpen(none, ctl);
     Logger::Info("Coop: cmd - session command 0x%02X goes into the next frame closed (about level tick %u).", ctl,
                  g_levelTick + static_cast<uint32_t>(Delay()));
+    return true;
+}
+
+bool QueueRequest(uint16_t code, uint32_t param) {
+    if (!OnMainThread() || !g_ok || g_dropLive || !Session::InEpoch() || !LevelActive()) return false;
+    uint8_t* E = Engine();
+    if (!E || !g_live) return false;
+    for (int k = 0; k < g_open.n; ++k) {
+        const Item& it = g_open.item[k];
+        if (!it.ctl && it.ev.kind == K_SESSION_REQUEST && it.ev.code == code) return false;
+    }
+    CmdEvent c{};
+    c.kind = K_SESSION_REQUEST;
+    c.cat = 0;
+    c.code = code;
+    c.param = param;
+    c.flags = F_HAS_WORLD;
+    std::memcpy(c.pointer, g_live + TR_Pointer, 8);
+    std::memcpy(c.camera, E + E_Camera, 8);
+    std::memcpy(&c.zoom, E + E_Zoom, 4);
+    std::memcpy(c.viewport, E + E_Viewport, 8);
+    GameFn<PFN_ToWorld>(kAddrScreenToWorld)(E, nullptr, c.world);
+    uint32_t ids[16];
+    const int nSel = ReadSelection(E, ids, 16);
+    c.nSel = static_cast<uint8_t>(U32(E, E_SelCount) > 255 ? 255 : U32(E, E_SelCount));
+    c.selHash = SelectionHash(ids, nSel);
+    for (const float* v : { &c.pointer[0], &c.pointer[1], &c.camera[0], &c.camera[1], &c.zoom, &c.viewport[0], &c.viewport[1], &c.world[0], &c.world[1] }) {
+        if (!SaneFloat(*v)) return false;
+    }
+    AddOpen(c, 0);
+    ++g_req.queued;
+    Logger::Info("Coop: cmd - 1.4.2 session request %u (parameter %u) of player %d goes into the next frame (about level tick %u).", code, param,
+                 LocalPlayer(), g_levelTick + static_cast<uint32_t>(Delay()));
     return true;
 }
 

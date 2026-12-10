@@ -1,0 +1,43 @@
+# ff_fight.scn - 1.4.2 (#7): n1_fight (F1, Robin and the guard below the tower) with friendly fire OFF - the damage hook's
+# counters: calls > 0, messages > 0 (Robin's and the guard's blows), blocked = 0 (no hero hit another hero).
+#   tools\coop_lab.ps1 -Run -Names A -Fixture F1 -Scenario ff_fight -Mode rec -Session ff1 -Ticks 3000 -Coop 1
+at 15
+note start
+co ff off
+hero 1
+camto 2747 471
+note camera on Robin
+hclick -45 8
+wait 2500
+note walk 1 (along the tower top)
+hclick 45 -8
+wait 2500
+note walk 2 (back)
+camto 2871 717
+wclick 2871 717
+untilfight 30
+note the fight started
+wait 1500
+hstroke -150 -20 300 0
+wait 1200
+note gesture 1 (a line to the right through Robin)
+hstroke 0 -120 0 240
+wait 1200
+note gesture 2 (a line down through Robin)
+hstroke 30 -10 -280 0
+wait 1200
+note gesture 3 (left - from the map's right edge)
+hstroke 0 120 0 -240
+wait 1200
+note gesture 4 (up)
+hstroke -150 -20 300 0
+wait 1200
+note gesture 5 (right)
+hstroke 0 -120 0 240
+wait 1200
+note gesture 6 (down)
+untilnofight 90
+note the fight is over
+co ff
+at 2900
+note end of the scenario

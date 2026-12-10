@@ -73,6 +73,11 @@ namespace ViewZoom {
     // is the same picture, pixel for pixel (no ghosts of moving figures at their unmagnified place).
     void OnBackdropWorldDrawn(unsigned render);
     bool BackdropWorld(unsigned render, View& out);
+    // 1.4.2: neither the backdrop render's world copy nor LastWorld (the user's report: in a session, after an Alt+Tab, the Esc
+    // menu showed the level small - on a narrow level with the black band beside it - where the player saw it magnified): the
+    // magnification of the last shown frame, when the frame the dialog takes (render: the backdrop render's number, 0 = a frame
+    // of the mission) is of its zoom. `why` = why there is no copy (also when false). out.snap = nullptr, out.w/h = 0
+    bool FallbackView(unsigned render, View& out, const char*& why);
     // UiScale::Hook_DrawRect: the minimap's camera rectangle -> the part the player sees
     bool MapViewRect(float rect[4]);
 

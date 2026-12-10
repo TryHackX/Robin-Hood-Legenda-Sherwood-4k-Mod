@@ -45,6 +45,11 @@
 //   K_CAMP_ACTION      an action of the camp's interface: code = the action's id - today only kCampSend (the green icon
 //                      "Wybierz druzyne" +0x21E4: 0x00578D80(0, 1000), the camp script's SendToDeploymentZone for every
 //                      selected hero), param 0, arg 0; executed in the issuing player's view (his selection = his heroes)
+// The session requests' kind (1.4.2, protocol 10; category 0, no argument, the world point as for the others):
+//   K_SESSION_REQUEST  something any player may ask of the whole session, done at the frame's tick on every machine:
+//                      code kReqQuickSave (the quick save - before 1.4.2 only the host's key made one), kReqMenuSave (the
+//                      Esc menu's save: the asker's slot on its machine, a slot of the co-op folder on the others),
+//                      kReqFriendlyFire (param 0 / 1: harm between the party's heroes off / on), param 0 otherwise
 // A receiver that does not know a kind yet refuses the command (Decode returns D_RESERVED).
 
 #include <cstddef>
@@ -60,6 +65,7 @@ enum : uint8_t {
     K_HUD_HERO_STATE   = 0x02,   // WP-32b
     K_HUD_PANEL_ACTION = 0x03,   // WP-32b
     K_CAMP_ACTION      = 0x04,   // WP-61
+    K_SESSION_REQUEST  = 0x05,   // 1.4.2
 };
 
 // WP-32b: the HUD kinds' values
@@ -70,6 +76,10 @@ inline bool HudDropMode(uint32_t code) { return code == 6 || code == 7 || code =
 inline bool IsHudKind(uint8_t kind) { return kind == K_HUD_HERO_STATE || kind == K_HUD_PANEL_ACTION; }
 // WP-61: K_CAMP_ACTION's ids (code)
 inline constexpr uint16_t kCampSend = 1;                 // the icon +0x21E4: the player's selected heroes to the camp's exit zone
+// 1.4.2: K_SESSION_REQUEST's ids (code)
+inline constexpr uint16_t kReqQuickSave = 1;
+inline constexpr uint16_t kReqMenuSave = 2;
+inline constexpr uint16_t kReqFriendlyFire = 3;          // param: 0 = off, 1 = on
 
 enum : uint8_t {
     F_ARG_MASK    = 0x03,
@@ -153,7 +163,7 @@ inline void Encode(const CmdEvent& e, uint8_t out[kCmdEventSize]) {
 inline DecodeResult Decode(const uint8_t* in, size_t len, CmdEvent& e) {
     if (len != kCmdEventSize) return D_SIZE;
     e.kind = in[0];
-    if (e.kind < K_TRANSLATOR || e.kind > K_CAMP_ACTION) return D_KIND;
+    if (e.kind < K_TRANSLATOR || e.kind > K_SESSION_REQUEST) return D_KIND;
     e.cat = in[1];
     e.flags = in[2];
     e.code = uint16_t(GetU16(in + 3));
@@ -166,7 +176,7 @@ inline DecodeResult Decode(const uint8_t* in, size_t len, CmdEvent& e) {
     e.world[0] = GetF32(in + 41);   e.world[1] = GetF32(in + 45);
     e.nSel = in[49];
     e.selHash = GetU32(in + 50);
-    if (e.kind != K_TRANSLATOR && !IsHudKind(e.kind) && e.kind != K_CAMP_ACTION) return D_RESERVED;
+    if (e.kind != K_TRANSLATOR && !IsHudKind(e.kind) && e.kind != K_CAMP_ACTION && e.kind != K_SESSION_REQUEST) return D_RESERVED;
     if (e.cat > 2) return D_CATEGORY;
     if (e.flags & ~F_KNOWN) return D_FLAGS;
     const uint8_t argKind = e.flags & F_ARG_MASK;
@@ -174,8 +184,8 @@ inline DecodeResult Decode(const uint8_t* in, size_t len, CmdEvent& e) {
         // WP-32b: category 0, the acting hero always an element id (the ranges: coop_valid.h CheckHud)
         if (e.cat != 0) return D_CATEGORY;
         if (argKind != F_ARG_ELEMENT || e.arg == 0) return D_FLAGS;
-    } else if (e.kind == K_CAMP_ACTION) {
-        // WP-61: category 0, no argument (the ids and ranges: coop_valid.h CheckCamp)
+    } else if (e.kind == K_CAMP_ACTION || e.kind == K_SESSION_REQUEST) {
+        // WP-61 / 1.4.2: category 0, no argument (the ids and ranges: coop_valid.h CheckCamp / CheckRequest)
         if (e.cat != 0) return D_CATEGORY;
         if (argKind != F_ARG_NONE || e.arg != 0) return D_FLAGS;
     } else {

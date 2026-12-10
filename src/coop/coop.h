@@ -99,6 +99,9 @@ namespace Coop {
         // text, a conversation in the tick) closes by itself at every machine after this many seconds (0 = off, the default:
         // each player closes his own); the host sends it to the clients (STATUS)
         int  storyClose;
+        // 1.4.2 (coop_ff): [Coop] FriendlyFire - the HOST's value at a session's start: 1 = the heroes of the party can harm
+        // each other as in the game (default), 0 = not; changed in a running session by any player from the F10 page
+        bool friendlyFire;
     };
     const Settings& Config();
     // WP-50 (coop_ui, the F10 page): [Coop] changed while the game runs - game thread only. What the session reads when it

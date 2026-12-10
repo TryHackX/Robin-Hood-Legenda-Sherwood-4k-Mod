@@ -85,7 +85,8 @@ namespace Coop::Session {
     int  TickItems(uint32_t levelTick, Cmd::Item* out, int max);
     bool InEpoch();
     int  Delay();                                   // D of the next frame closed (the configured D0 outside an epoch)
-    bool LocalSeqWaitingAfter(uint32_t seq);        // a newer local command is in a closed frame not executed yet
+    bool LocalSeqWaitingAfter(uint32_t seq, bool ignoreMoves = false);   // a newer local command is in a closed frame not
+                                                    // executed yet (1.4.2: ignoreMoves - plain pointer moves do not count)
     int  QueuedLocal();                             // local commands in closed frames not executed yet
     void Describe(char* out, size_t size);          // "co ls"
 

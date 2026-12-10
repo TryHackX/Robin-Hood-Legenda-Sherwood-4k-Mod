@@ -6,6 +6,7 @@
 #include "coop_det.h"
 #include "coop_sync.h"
 #include "coop_lock.h"
+#include "coop_ff.h"
 #include "coop_lan.h"
 #include "coop_lockstep.h"
 #include "coop_net.h"
@@ -168,6 +169,7 @@ struct LocalFrame {
     uint32_t closedAt;                  // level tick that closed it
     uint8_t  nEv, nCtl;
     uint32_t evSeq[kMaxEvents];
+    uint8_t  evMove[kMaxEvents];        // 1.4.2: a plain pointer move (category 1 subtype 1) - AlignLive does not wait for it
     uint32_t ctlSeq[kMaxCtl];
 };
 LocalFrame g_local[kLocalRing];
@@ -1111,7 +1113,11 @@ struct EpochPlan {
 // The epoch begins on the load gate (stage 260, right after coop_sync's 250): the level's state "after the load and
 // PostInitialize" is the start state; epoch tick 0 is the next level tick (docs\COOP_PLAN.md §3.5). plan == nullptr:
 // alone (WP-21a), with the virtual peer in test mode; else the network's epoch.
+bool g_goFriendlyFire = true;           // 1.4.2: the friendly fire of the SYNC_GO a client applies (its flags bit 1 = OFF)
+
 bool BeginEpochNow(uint8_t* game, const EpochPlan* plan) {
+    // 1.4.2: the epoch's friendly fire - the host's own value; a client's from the host's SYNC_GO (ClientApplyGo)
+    Ff::EpochStart((plan && plan->local != 0) ? g_goFriendlyFire : Ff::HostValue());
     int mode = P_OFF;
     LsEpoch e;
     if (plan) {
@@ -1984,7 +1990,7 @@ bool HostTryStart(Tick::Info& t) {
             go[2] = plan.members;
             go[3] = plan.d0;
             Put16(go + 4, plan.deep);
-            Put16(go + 6, 1);                   // the profile's fields
+            Put16(go + 6, Ff::SessionOn() ? 1 : 3);   // the profile's fields; 1.4.2: bit 1 = the friendly fire is OFF
             Put32(go + 8, seed);
             Put64(go + 12, li.h0Core);
             Put64(go + 20, li.h0Camera);
@@ -2219,6 +2225,7 @@ bool ClientApplyGo() {
             Logger::Warn("Coop: session - SYNC_GO (SYNC %u): the host's lock table does not fit this machine's state: %s - what fits is applied.", id, lw);
     }
     if (g_ls->InEpoch()) EndEpochNow("the host began a new epoch");
+    g_goFriendlyFire = (flags & 2) == 0;        // 1.4.2 (protocol 10)
     if (!BeginEpochNow(game, &plan)) return true;
     g_cs.pending = false;
     g_syncFail[0] = 0;                          // WP-LAN-2: an epoch with the host - no failure to show
@@ -2893,7 +2900,12 @@ void CloseAndAttempt(uint32_t attempt) {
                 uint8_t raw[CmdProto::kCmdEventSize];
                 CmdProto::Encode(items[k].ev, raw);
                 const LsResult r = g_ls->AddEvent(raw, sizeof(raw));
-                if (r == LsResult::Ok && lf.nEv < kMaxEvents) { lf.evSeq[lf.nEv++] = items[k].seq; ok[k] = true; ++g_st.eventsIn; }
+                if (r == LsResult::Ok && lf.nEv < kMaxEvents) {
+                    lf.evMove[lf.nEv] = (items[k].ev.kind == CmdProto::K_TRANSLATOR && items[k].ev.cat == 1 && items[k].ev.code == 1) ? 1 : 0;
+                    lf.evSeq[lf.nEv++] = items[k].seq;
+                    ok[k] = true;
+                    ++g_st.eventsIn;
+                }
                 else NoteLimited(g_st.addFail, 10, "command %u of frame %u not taken by the core: %s.", items[k].seq, target, Lockstep::ResultText(r));
             }
             // "co corrupt ev" (test): one event that skips the sender's check - the receivers must refuse it
@@ -3667,11 +3679,11 @@ bool EpochTick(uint32_t& epoch, uint32_t& next) {
 
 int Delay() { return (g_ls && g_ls->InEpoch()) ? g_ls->Delay() : g_d0; }
 
-bool LocalSeqWaitingAfter(uint32_t seq) {
+bool LocalSeqWaitingAfter(uint32_t seq, bool ignoreMoves) {
     if (!g_ls || !g_ls->InEpoch()) return false;
     for (const LocalFrame& lf : g_local) {
         if (!lf.used) continue;
-        for (int k = 0; k < lf.nEv; ++k) if (lf.evSeq[k] > seq) return true;
+        for (int k = 0; k < lf.nEv; ++k) if (lf.evSeq[k] > seq && !(ignoreMoves && lf.evMove[k])) return true;
         for (int k = 0; k < lf.nCtl; ++k) if (lf.ctlSeq[k] > seq) return true;
     }
     return false;

@@ -7,6 +7,7 @@
 #include "coop_sync.h"
 #include "coop_lan.h"
 #include "coop_proto_lockstep.h"
+#include "coop_proto_cmd.h"
 #include "../lang.h"
 #include "../logger.h"
 #include "../input_fix.h"
@@ -36,6 +37,17 @@ constexpr int G_State = 0x3550, G_StateArg = 0x3554;
 // 6 the exit to the main menu, 7 a load ([pGame+0x3554] = the save), 8 the menu's save (done inside the menu, then 0)
 constexpr int kStateRestart = 5, kStateExit = 6, kStateLoad = 7;
 constexpr char kClientSlot[] = "CoopGospodarz";      // the others' copy of the host's menu save (their co-op folder)
+// 1.4.2 (the user's report: "after the sound settings my cursor vanished until the next mission"): the mission cursor's
+// "visible" flag [0x006C12AC] - CursorSetVisible 0x005F4900 (u8, ret 4; ecx unused, the game passes [pGame+0xC]). A
+// cutscene's start hides it (category 0 code 28, RHGame 0x00512A03: [pGame+0x19CD] = 0), its end shows it (code 29,
+// 0x00513DF0: [pGame+0x19CD] = 1). Every modal window saves the flag when it opens (0x0053C1E5 -> [mgr+0x197E]) and puts it
+// back when it closes (0x0053AFCC) - in the game nothing ticks under a window. In a session the level ticks under the Esc
+// menu: a cutscene that ended under it left the flag 0 (saved at the open) until the next level set it again.
+constexpr uintptr_t kAddrCursorVisible = 0x005F4900;
+constexpr uintptr_t kAddrCursorFlag    = 0x006C12AC;
+constexpr int G_UiOn = 0x19CD, G_CursorMgr = 0x0C;
+const uint8_t kPrologCursorVisible[] = { 0x53, 0x8A, 0x5C, 0x24, 0x08, 0x80, 0xFB, 0x01 };
+using PFN_CursorVisible = void(__fastcall*)(void* mgr, void* edx, uint32_t visible);
 
 using PFN_Menu = void(__fastcall*)(uint8_t* game, void* edx);
 PFN_Menu o_Menu = nullptr;
@@ -51,7 +63,8 @@ double  g_nextDue = 0.0;            // QPC ms: the next tick in the menu
 double  g_lastTickAt = 0.0;
 double  g_menuOpenedAt = 0.0;
 int32_t g_keptState = 0, g_keptArg = 0;     // a state the level set while the menu was open
-char    g_pendingKey[64] = {};      // host: the slot of the menu's "Save" waiting for its tick
+uint8_t g_uiOnAtOpen = 0;           // 1.4.2: [pGame+0x19CD] when the outer menu opened
+char    g_pendingKey[64] = {};      // this machine: the slot of its menu's "Save" waiting for its tick (1.4.2: a client's too)
 // test requests (harness thread -> pulse)
 volatile LONG g_saveReq = 0;
 char    g_saveReqKey[64] = {};
@@ -62,7 +75,7 @@ volatile LONG g_forceResult = 0;    // test: "co modal force N" - the next Esc m
 struct Counters {
     std::atomic<uint32_t> menus{ 0 }, menuTicks{ 0 }, menuHeld{ 0 }, menuPasses{ 0 }, phaseSkips{ 0 }, maxGapMs{ 0 }, lastMenuMs{ 0 },
         lastMenuTicks{ 0 }, cursorSwallowed{ 0 }, savesQueued{ 0 }, savesRefused{ 0 }, savesDone{ 0 }, loadsRefused{ 0 },
-        restartsRefused{ 0 }, exits{ 0 }, statesKept{ 0 }, hostLoads{ 0 }, hostRestarts{ 0 }, closed{ 0 };
+        restartsRefused{ 0 }, exits{ 0 }, statesKept{ 0 }, hostLoads{ 0 }, hostRestarts{ 0 }, closed{ 0 }, cursorFixed{ 0 };
 };
 Counters g_n;
 uint32_t g_menuTicksAtOpen = 0;
@@ -231,6 +244,28 @@ void AfterMenu(uint8_t* game) {
     g_keptArg = 0;
 }
 
+unsigned UiOnNow() {
+    uint8_t* game = *reinterpret_cast<uint8_t* const volatile*>(kAddrGamePtr);
+    return (game && Cmd::LevelActive()) ? game[G_UiOn] : 0xFFu;
+}
+
+// 1.4.2: the mission cursor after the Esc menu - a cutscene's start or end under it (the level ticked) decides, not the
+// flag the menu saved when it opened (see kAddrCursorVisible)
+void CursorAfterMenu(uint8_t* game, uint32_t ticks) {
+    const uint8_t uiOn = game[G_UiOn];
+    if (ticks == 0 || uiOn == g_uiOnAtOpen || uiOn > 1) return;
+    volatile uint8_t& flag = *reinterpret_cast<volatile uint8_t*>(kAddrCursorFlag);
+    if (flag == uiOn) return;
+    if (std::memcmp(reinterpret_cast<const void*>(kAddrCursorVisible), kPrologCursorVisible, sizeof(kPrologCursorVisible)) != 0) {
+        flag = uiOn;
+    } else {
+        reinterpret_cast<PFN_CursorVisible>(kAddrCursorVisible)(*reinterpret_cast<void**>(game + G_CursorMgr), nullptr, uiOn);
+    }
+    g_n.cursorFixed.fetch_add(1, std::memory_order_relaxed);
+    Logger::Info("Coop: modal - a cutscene %s under the Esc menu: the mission cursor %s (the menu had put back the flag of its opening).",
+                 uiOn ? "ended" : "began", uiOn ? "shown again" : "hidden");
+}
+
 void __fastcall Hook_Menu(uint8_t* game, void* edx) {
     if (!OnMainThread() || !game) { o_Menu(game, edx); return; }
     const bool outer = g_menuDepth == 0;
@@ -245,6 +280,7 @@ void __fastcall Hook_Menu(uint8_t* game, void* edx) {
         bool inEpoch = false;
         const int role = Role(&inEpoch);
         g_menuInEpoch = inEpoch;
+        g_uiOnAtOpen = game[G_UiOn];
         Logger::Info("Coop: modal - the Esc menu opens (%s%s): %s.", role == 1 ? "host" : (role == 2 ? "client" : "no network"),
                      inEpoch ? ", in an epoch" : "", inEpoch ? "the level ticks on under it" : "the game waits as always");
     }
@@ -264,6 +300,7 @@ void __fastcall Hook_Menu(uint8_t* game, void* edx) {
         g_n.lastMenuMs.store(static_cast<uint32_t>(ms), std::memory_order_relaxed);
         g_n.lastMenuTicks.store(ticks, std::memory_order_relaxed);
         AfterMenu(game);
+        CursorAfterMenu(game, ticks);
         Logger::Info("Coop: modal - the Esc menu closed after %.0f ms: %u tick(s) of the level under it, state %d.", ms, ticks,
                      *reinterpret_cast<const int32_t*>(game + G_State));
     }
@@ -318,11 +355,12 @@ bool Verbs(const char* verb, const char* args, char* out, size_t size) {
     }
     std::snprintf(out, size, "ok modal menuOpen=%d menus=%u menuTicks=%u held=%u passes=%u phaseSkips=%u maxGapMs=%u lastMenuMs=%u "
                   "lastMenuTicks=%u cursorSwallowed=%u saves=%u/%u/%u(queued/refused/done) loadsRefused=%u restartsRefused=%u exits=%u "
-                  "statesKept=%u closedByLevel=%u hostLoads=%u hostRestarts=%u active=%u fg=%d",
+                  "statesKept=%u closedByLevel=%u hostLoads=%u hostRestarts=%u cursorFixed=%u cursorFlag=%u uiOn=%u active=%u fg=%d",
                   g_menuDepth > 0 ? 1 : 0, g_n.menus.load(), g_n.menuTicks.load(), g_n.menuHeld.load(), g_n.menuPasses.load(),
                   g_n.phaseSkips.load(), g_n.maxGapMs.load(), g_n.lastMenuMs.load(), g_n.lastMenuTicks.load(), g_n.cursorSwallowed.load(),
                   g_n.savesQueued.load(), g_n.savesRefused.load(), g_n.savesDone.load(), g_n.loadsRefused.load(), g_n.restartsRefused.load(),
-                  g_n.exits.load(), g_n.statesKept.load(), g_n.closed.load(), g_n.hostLoads.load(), g_n.hostRestarts.load(),
+                  g_n.exits.load(), g_n.statesKept.load(), g_n.closed.load(), g_n.hostLoads.load(), g_n.hostRestarts.load(), g_n.cursorFixed.load(),
+                  static_cast<unsigned>(*reinterpret_cast<const volatile uint8_t*>(kAddrCursorFlag)), UiOnNow(),
                   static_cast<unsigned>(*reinterpret_cast<const volatile uint8_t*>(0x006A6D27)),
                   WindowManager::GetGameWindow() && GetForegroundWindow() == WindowManager::GetGameWindow() ? 1 : 0);
     return true;
@@ -335,10 +373,19 @@ int MenuSave(const char* key) {
     bool inEpoch = false;
     const int role = Role(&inEpoch);
     if (role == 2) {
-        g_n.savesRefused.fetch_add(1, std::memory_order_relaxed);
-        Logger::Info("Coop: modal - the client's Esc menu saves '%s' - refused (only the host saves the session).", key ? key : "?");
-        Notice(Lang::T("ZAPISUJE TYLKO GOSPODARZ - ZAPIS SESJI JEST U NIEGO", "ONLY THE HOST SAVES - THE SESSION SAVE STAYS WITH THE HOST"));
-        return kMenuSaveRefused;
+        // 1.4.2: the client's save is a session request - every machine saves at that tick (the host into the slot
+        // "CoopGracz<N>" of its co-op folder, so that its own saves stay as they are; this machine into the chosen slot)
+        if (!inEpoch || !Cmd::QueueRequest(CmdProto::kReqMenuSave, 0)) {
+            g_n.savesRefused.fetch_add(1, std::memory_order_relaxed);
+            Logger::Info("Coop: modal - the client's Esc menu saves '%s' - not sent (no epoch, or a session save waits already).", key ? key : "?");
+            Notice(Lang::T("ZAPIS SESJI JUZ CZEKA - SPROBUJ ZA CHWILE", "A SESSION SAVE IS ALREADY WAITING - TRY AGAIN SOON"));
+            return kMenuSaveRefused;
+        }
+        std::snprintf(g_pendingKey, sizeof(g_pendingKey), "%s", key ? key : "");
+        g_n.savesQueued.fetch_add(1, std::memory_order_relaxed);
+        Logger::Info("Coop: modal - the client's Esc menu saves '%s': a session request - every machine saves at that tick.", g_pendingKey);
+        Notice(Lang::T("ZAPIS SESJI - ZA CHWILE U OBU GRACZY", "SESSION SAVE - IN A MOMENT FOR BOTH PLAYERS"));
+        return kMenuSaveQueued;
     }
     if (role != 1 || !inEpoch) return kMenuSaveGame;      // alone: as the game does
     if (!Cmd::QueueSessionCommand(LockProto::C_SAVE_NAMED)) {
@@ -355,12 +402,17 @@ int MenuSave(const char* key) {
 }
 
 bool ExecuteMenuSave(uint32_t tick, int player) {
-    const bool host = Role() == 1;
-    const char* key = (host && g_pendingKey[0]) ? g_pendingKey : kClientSlot;
+    // the asker's machine: the slot it chose; the others: the host's save -> "CoopGospodarz", a client's (1.4.2: its
+    // request) -> "CoopGracz<N>" (N = its player number + 1) - never a slot of the other player's own
+    const bool mine = player == Cmd::LocalPlayer();
+    char other[24];
+    if (player == 0) std::snprintf(other, sizeof(other), "%s", kClientSlot);
+    else std::snprintf(other, sizeof(other), "CoopGracz%d", player + 1);
+    const char* key = (mine && g_pendingKey[0]) ? g_pendingKey : other;
     const bool ok = Sync::SavePoint(key, tick, player);
     if (ok) g_n.savesDone.fetch_add(1, std::memory_order_relaxed);
-    Logger::Info("Coop: modal - SAVE_NAMED at level tick %u: '%s' %s.", tick, key, ok ? "written" : "NOT written");
-    if (host) g_pendingKey[0] = 0;
+    Logger::Info("Coop: modal - SAVE_NAMED of player %d at level tick %u: '%s' %s.", player, tick, key, ok ? "written" : "NOT written");
+    if (mine) g_pendingKey[0] = 0;
     return ok;
 }
 

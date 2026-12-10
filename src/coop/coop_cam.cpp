@@ -158,6 +158,16 @@ float         g_liveCam[2] = {}, g_liveZoom = 0.0f;
 uint8_t*      g_liveE = nullptr;
 uint8_t*      g_liveGame = nullptr;
 bool          g_beforeLoad = false;     // BeforeLoad() took it (WP-13)
+// 1.4.2 (coop_cam.h CommandBegin / CommandEnd): what the local player's own commands of this phase set for his view
+struct Wish {
+    bool follow;  uint8_t followFlag; uint32_t tracked;
+    bool move;    float raw[2]; uint16_t speed; float speedMul; uint16_t speedIdx;
+    bool zoom;    float zoomTarget;
+};
+Wish          g_wish{};
+Block         g_cmdPre{};
+bool          g_cmdPreOk = false;
+uint32_t      g_remoteFollow = 0, g_remoteMove = 0, g_remoteZoom = 0, g_ownWishes = 0;
 // a dialog loop inside a phase
 struct DlgFrame { bool blockIn, tripleIn; Block b; Triple t; };
 DlgFrame      g_dlg[4];
@@ -490,6 +500,8 @@ void EnterBlock(uint8_t* E, uint8_t* game) {
     g_base = g_sb;
     std::memcpy(g_baseCam, g_scam, 8);
     g_moveSent = g_zoomSent = false;
+    g_wish = Wish{};
+    g_cmdPreOk = false;
     ++g_n.phases;
 }
 
@@ -599,8 +611,23 @@ void LeaveAll(uint8_t* E, const char* where) {
         ReadBlock(E, b);                           // its end may have started the sequence's next element
         if (g_tripleIn) ReadTriple(E, tr);
     }
-    // 2. what the local view gets (the changes since the phase began or the dialog inside it)
-    const Changes ch = Diff(b, tr.camera);
+    // 2. what the local view gets (the changes since the phase began or the dialog inside it); 1.4.2: the commands'
+    // changes are in the base already (CommandEnd) - the local player's own ones come from his wish, unless the tick
+    // changed the same thing after them
+    Changes ch = Diff(b, tr.camera);
+    if (g_wish.follow && !ch.followOn && !ch.followOff) {
+        if (g_wish.followFlag == 1 && g_wish.tracked) { ch.followOn = true; ch.tracked = g_wish.tracked; }
+        else ch.followOff = true;
+    }
+    if (g_wish.move && !ch.move) {
+        ch.move = true;
+        std::memcpy(ch.raw, g_wish.raw, 8);
+        ch.speed = g_wish.speed;
+        ch.speedMul = g_wish.speedMul;
+        ch.speedIdx = g_wish.speedIdx;
+    }
+    if (g_wish.zoom && !ch.zoom) { ch.zoom = true; ch.zoomTarget = g_wish.zoomTarget; }
+    g_wish = Wish{};
     // 3. the session copy takes its targets at once
     Block s = b;
     float scam[2];
@@ -867,6 +894,49 @@ void AfterLoad(bool inPlace, const char* why) {
 
 bool SessionOn() { return g_installed && g_on && g_fnOk; }
 
+void CommandBegin(uint8_t* engine) {
+    g_cmdPreOk = g_blockIn && engine && engine == g_E && OnMainThread() && ReadBlock(engine, g_cmdPre);
+}
+
+void CommandEnd(uint8_t* engine, bool own) {
+    if (!g_cmdPreOk) return;
+    g_cmdPreOk = false;
+    Block post{};
+    if (!g_blockIn || !engine || engine != g_E || !ReadBlock(engine, post)) return;
+    const Block& pre = g_cmdPre;
+    // the follow: in the base now - Diff no longer sees it; the sender's view gets it from his wish
+    if (post.follow != pre.follow || post.tracked != pre.tracked) {
+        g_base.follow = post.follow;
+        g_base.tracked = post.tracked;
+        if (own) { g_wish.follow = true; g_wish.followFlag = post.follow; g_wish.tracked = post.tracked; ++g_ownWishes; }
+        else ++g_remoteFollow;
+        Line("%u command: follow %08X/%u -> %08X/%u (%s)", PhaseTick(), pre.tracked, pre.follow, post.tracked, post.follow,
+             own ? "this player's - his view follows" : "another player's - not this view");
+    }
+    // a move target (order 6's +0x4748 / +0x4750)
+    if (post.target[0] != kNone && (!Same2(post.raw, pre.raw) || !Same2(post.target, pre.target))) {
+        g_moveSent = true;
+        std::memcpy(g_moveSentRaw, post.raw, 8);
+        if (own) {
+            g_wish.move = true;
+            std::memcpy(g_wish.raw, post.raw, 8);
+            g_wish.speed = post.speed;
+            g_wish.speedMul = post.speedMul;
+            g_wish.speedIdx = post.speedIdx;
+            ++g_ownWishes;
+        } else ++g_remoteMove;
+        Line("%u command: move target %.1f,%.1f (%s)", PhaseTick(), post.raw[0], post.raw[1], own ? "this player's" : "another player's - not this view");
+    }
+    // a zoom target
+    if (post.zoomTarget != kNone && post.zoomTarget != pre.zoomTarget) {
+        g_zoomSent = true;
+        g_zoomSentValue = post.zoomTarget;
+        if (own) { g_wish.zoom = true; g_wish.zoomTarget = post.zoomTarget; ++g_ownWishes; }
+        else ++g_remoteZoom;
+        Line("%u command: zoom target %.2f (%s)", PhaseTick(), post.zoomTarget, own ? "this player's" : "another player's - not this view");
+    }
+}
+
 // WP-13: a simulation phase outside the tick (PostInitialize) - the same as the tick's stages 350 + 505 and 600
 void PhaseEnter(Ctx phase) {
     if (!OnMainThread() || !g_installed || !g_on || !g_fnOk || !Cmd::LevelActive()) return;
@@ -921,13 +991,14 @@ void Describe(char* out, size_t size) {
                   "viewport %.0fx%.0f followed %08X/%u order %08X target %.1f,%.1f zoom target %.2f anim=%u flags=%u%u%u%u refresh=%u step=%u | "
                   "phases=%u ticks=%u orders=%u (6:%u 8:%u other:%u "
                   "chained %u faults %u) moves=%u jumps=%u zooms=%u follow=%u/%u dead=%u dialogs=%u loads=%u restored=%u localOrder=%u levels=%u | "
-                  "session %s '%s' %s",
+                  "session %s '%s' %s | commands: own wishes %u, another player's follow %u move %u zoom %u (not this view)",
                   g_on ? "on" : "OFF", g_fnOk ? "ok" : "NOT-RECOGNISED", g_valid ? 1 : 0, g_scam[0], g_scam[1], g_sb.tracked, g_sb.follow, g_sb.order,
                   g_blockIn ? "session values in" : "local", have ? t.camera[0] : 0.0f, have ? t.camera[1] : 0.0f, have ? t.zoom : 0.0f,
                   have ? t.viewport[0] : 0.0f, have ? t.viewport[1] : 0.0f, b.tracked, b.follow, b.order, b.target[0], b.target[1], b.zoomTarget,
                   anim[0], flags[0], flags[1], flags[2], flags[3], refresh, step, g_n.phases, g_n.ticks, g_n.orders, g_n.orders6, g_n.orders8, g_n.ordersOther, g_n.chained, g_n.finishFaults, g_n.moves, g_n.jumps,
                   g_n.zooms, g_n.followOn, g_n.followOff, g_n.dead, g_n.dialogs, g_n.loads, g_n.restored, g_n.localOrder, g_n.levels,
-                  sess[g_sess >= 0 && g_sess <= 2 ? g_sess : 0], g_name[0] ? g_name : "-", g_tag[0] ? g_tag : "-");
+                  sess[g_sess >= 0 && g_sess <= 2 ? g_sess : 0], g_name[0] ? g_name : "-", g_tag[0] ? g_tag : "-", g_ownWishes, g_remoteFollow,
+                  g_remoteMove, g_remoteZoom);
 }
 
 bool Install() {

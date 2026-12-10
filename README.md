@@ -233,9 +233,15 @@ The page also shows the session's state, the players, the ping, and has **OPEN S
   (host amber, partner blue; yours smaller with a white rim), the portrait strip shows the same. Clicking a hero the
   other one holds is refused and shows the holder's name. Keys for "the whole party" act on your own heroes.
 - **The Esc menu and Alt+Tab do not pause the other player** — the world goes on, as in other multiplayer games.
-- **The host decides**: saving, loading and "Restart mission" (they apply to both), starting a mission from the camp
-  (V), the campaign map and the question at the end of a mission. The partner sees `CO-OP: HOST IS CHOOSING...`
-  meanwhile; "Exit" at the partner's means leaving the session.
+- **Saving:** either player saves — the quick save key or *Save* in the Esc menu; the save is made at the same moment on
+  both PCs. A quick save lands in the quick save slot of both; a save from the menu keeps its name on the PC that made
+  it, and the other PC keeps its copy as `CoopGospodarz` (the host's) or `CoopGracz2` (the partner's).
+- **The host decides**: loading and "Restart mission" (they apply to both), starting a mission from the camp (V), the
+  campaign map and the question at the end of a mission. The partner sees `CO-OP: HOST IS CHOOSING...` meanwhile;
+  "Exit" at the partner's means leaving the session.
+- **Friendly fire:** the co-op page's row **FRIENDLY FIRE** switches it during the game, for both at once — `ON` as in
+  the game (a sweep, an arrow or a net can hurt your own heroes), `OFF` your heroes never harm each other. The host's
+  setting (`FriendlyFire` in the INI) applies when a session starts.
 - **Mission texts and dialogues** open for both at the same moment; the game goes on when both have closed theirs
   (`WAITING FOR: <name> - READING` shows who is still reading). The host can make them close by themselves after N
   seconds (the F10 row **AUTO-CLOSE MISSION WINDOWS**, or `StoryClose` in the INI).
@@ -421,7 +427,8 @@ the `ultrasharp` variant and the icons are for non-commercial use), RIFE by hzwe
 - **Co-op is new.** It was tested on a home network (two PCs, missions and the Sherwood camp) and in automated
   two-instance runs; play over the internet works the same way but has seen less testing so far. Two players.
   Commands act ~0.12 s after you give them (lockstep). If the two games ever drift apart, the host re-synchronises
-  them by itself (a pause of about a second). Only the host saves and loads. The connection is not encrypted.
+  them by itself (a pause of about a second). Both players can save; only the host loads. The connection is not
+  encrypted.
 
 ## Building from source
 

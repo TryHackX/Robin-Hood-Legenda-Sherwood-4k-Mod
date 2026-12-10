@@ -174,6 +174,10 @@ namespace Coop::Cmd {
     // WP-40: a session command of the host (coop_proto_lockstep.h C_SAVE_NAMED ...) into the next frame closed - once per
     // frame; false = not the host / no level / one is there already. Game thread, context Live.
     bool QueueSessionCommand(uint8_t ctl);
+    // 1.4.2: a session request of the LOCAL player (coop_proto_cmd.h K_SESSION_REQUEST: kReqQuickSave, kReqMenuSave,
+    // kReqFriendlyFire) into its next frame - any player, the host too; done at the frame's tick on every machine. false =
+    // no session epoch / no level / the same request waits already. Game thread, context Live.
+    bool QueueRequest(uint16_t code, uint32_t param);
     // WP-41 (coop_flow): the top-level events of the SESSION class taken so far (the host's codes 11 / 12 / 41 / 42 / 44) -
     // grows when the host's answer "yes" of a question went to the translator. Game thread.
     uint32_t SessionTakenCount();

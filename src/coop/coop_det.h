@@ -128,5 +128,20 @@ namespace Coop::Det {
     // a snapshot now, on the game's thread (WP-13: right after a load / PostInitialize, before any frame is drawn,
     // so that the level's first command phase gets the file's values instead of what the first frames left)
     void VolatileSnapshot(const char* why);
+
+    // ---- the hover outline in the drawing (1.4.2) --------------------------------------------------------------
+    // The outline of a character under the pointer is a ONE-FRAME mark: the hover 0x004DD410 sets +0x92 = 1 (+0xA0 the
+    // colour's index, +0xA4 the width) and the element's draw clears +0x92 after drawing it (PC 0x00491547, NPC
+    // 0x00486DF9). The command phase's hovers (FramePreviews of every player with an armed action, ClickPreview) set
+    // marks the snapshot of stage 700 kept and stage 400 put back - so the first frame after EVERY tick drew the
+    // outline of whatever another player's armed action pointed at, and the frames after it did not: an endless
+    // flicker. Now, after the snapshot (stage 700), +0x92 is cleared for the drawing (the next phase still gets the
+    // snapshot's values); the drawing shows only this machine's marks: the live hover's (no action armed) and, in an
+    // action's mode (the live hover is not run - coop_cmd's Hook_Hover), the marks the LOCAL player's own preview set in
+    // the last command phase, applied in every frame.
+    void LocalMarksBegin();             // coop_cmd: before the local player's frame preview hover (command phase)
+    void LocalMarksEnd();               // ... and after it: what it marked becomes the local player's marks
+    void ApplyLocalMarks();             // coop_cmd: a frame's hover not run in an action's mode - the local marks instead
+    void ClearLocalMarks();             // the local player has no armed action any more
 }
 #endif

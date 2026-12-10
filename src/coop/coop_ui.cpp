@@ -6,6 +6,8 @@
 #include "coop_lan.h"
 #include "coop_marks.h"
 #include "coop_session.h"
+#include "coop_ff.h"
+#include "coop_proto_cmd.h"
 #include "../config.h"
 #include "../lang.h"
 #include "../logger.h"
@@ -20,7 +22,7 @@
 namespace Coop::Ui {
 namespace {
 enum Row {
-    rBack, rRole, rAddress, rPort, rPassword, rShowPass, rGenPass, rName, rMarkers, rMarkerName, rStoryClose,
+    rBack, rRole, rAddress, rPort, rPassword, rShowPass, rGenPass, rName, rMarkers, rMarkerName, rStoryClose, rFriendlyFire,
     rState, rPlayers, rNet, rMessage,                   // read only
     rOpen, rJoin, rLeave,
     rCount
@@ -266,6 +268,7 @@ const char* Label(int row) {
         case rMarkers:    return Lang::T("ZNACZNIKI NAD POSTACIAMI", "MARKERS ABOVE THE HEROES");
         case rMarkerName: return Lang::T("IMIONA PRZY ZNACZNIKACH", "NAMES BY THE MARKERS");
         case rStoryClose: return Lang::T("OKNA MISJI ZAMYKAJA SIE SAME", "AUTO-CLOSE MISSION WINDOWS");
+        case rFriendlyFire: return Lang::T("OGIEN PRZYJACIELSKI (RANY OD SWOICH)", "FRIENDLY FIRE (HARM FROM ALLIES)");
         case rState:      return Lang::T("STAN SESJI", "SESSION STATE");
         case rPlayers:    return Lang::T("GRACZE", "PLAYERS");
         case rNet:        return Lang::T("PING / OPOZNIENIE D", "PING / DELAY D");
@@ -319,6 +322,13 @@ void Value(int row, char* out, int n) {
             if (c.storyClose <= 0) std::snprintf(out, size, "%s", Lang::T("NIE - KAZDY ZAMYKA SWOJE", "NO - EACH CLOSES THEIR OWN"));
             else std::snprintf(out, size, Lang::T("PO %d S", "AFTER %d S"), c.storyClose);
             break;
+        case rFriendlyFire: {
+            // 1.4.2: in a session the session's value (the same for every player), otherwise this machine's [Coop] FriendlyFire
+            const bool on = Session::InEpoch() ? Ff::SessionOn() : c.friendlyFire;
+            std::snprintf(out, size, "%s", on ? Lang::T("WLACZONY - JAK W GRZE", "ON - AS IN THE GAME")
+                                              : Lang::T("WYLACZONY - BEZ RAN OD SWOICH", "OFF - NO HARM FROM ALLIES"));
+            break;
+        }
         case rState:    StateText(out, size); break;
         case rPlayers:  PlayersText(out, size); break;
         case rNet:      NetText(out, size); break;
@@ -417,6 +427,21 @@ int Step(int row, int dir) {
             std::snprintf(v, sizeof(v), "%d", c.storyClose);
             WriteIni("StoryClose", v);
             break;
+        }
+        case rFriendlyFire: {
+            // 1.4.2: any player switches it in a running session (a request done at one tick on every machine); this
+            // machine's [Coop] FriendlyFire keeps the choice for the sessions it opens as the host
+            const bool next = !(Session::InEpoch() ? Ff::SessionOn() : c.friendlyFire);
+            c.friendlyFire = next;
+            WriteIni("FriendlyFire", next ? "1" : "0");
+            if (Session::InEpoch()) {
+                if (!Cmd::QueueRequest(CmdProto::kReqFriendlyFire, next ? 1u : 0u))
+                    ShowMessage(row, Lang::T("ZMIANA JUZ CZEKA - ZA CHWILE", "A CHANGE IS ALREADY WAITING"));
+                else ShowMessage(row, Lang::T("ZMIANA ZA CHWILE U WSZYSTKICH", "CHANGES FOR ALL IN A MOMENT"));
+            }
+            Logger::Info("Coop: ui - friendly fire %s from the F10 page ([Coop] FriendlyFire=%d)%s.", next ? "ON" : "OFF", next ? 1 : 0,
+                         Session::InEpoch() ? " - a session request" : " - for the next session this machine hosts");
+            return 0;
         }
         case rOpen:
             Lan::Request(Lan::kReqOpen);

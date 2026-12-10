@@ -17,6 +17,7 @@
 #include "coop_modal.h"
 #include "coop_flow.h"
 #include "coop_ff.h"
+#include "coop_fpu.h"
 #include "../config.h"
 #include "../logger.h"
 #include "../test_harness.h"
@@ -266,6 +267,7 @@ void Install() {
     else Logger::Error("Coop: NO work folder - neither <game>\\coop\\ nor %%TEMP%%\\SherwoodCoop\\ can be written: no full hash, no SYNC (the session "
                        "says so to the others).");
     Det::Install();                 // WP-10b (WP-INT): the determinism layer (coop_det) - before cmd: its stage 400 and verbs first
+    Fpu::Install();                 // 1.4.3: the x87 sin / cos / tan / atan / acos / pow in software - the same bits on every processor
     Hash::Install();                 // WP-10b (WP-INT): the light hash, dumps, the test sessions' hash files (coop_hash) - before cmd
     Trap::Install();                 // WP-11a (WP-INT): hardware read traps, test mode only (coop_trap) - before cmd: it sees co rec / play / stop
     View::Install();                 // WP-11b (WP-INT): the command phase's view of the world (coop_view) - before cmd: it sees co rec / play / stop

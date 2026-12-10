@@ -1,0 +1,13 @@
+# f1_arrows.scn - the NET1 divergences (docs\coop\NET1.md #2): the stack of projectiles (type 7) at 2177,1152.75,236.38 on
+# mission HA (fixture F1) - their sprites' S+0x2C..0x37 differed between the two machines. Who writes it: write traps on
+# four of them (coop_trap via "co contest trapai"), the camera on them first, then far away.
+#   tools\coop_lab.ps1 -Run -Names A -Fixture F1 -Scenario f1_arrows -Mode rec -Session ar1 -Ticks 700 -Coop 1
+at 15
+co contest trapai 159s+2C:4,159s+34:4,166s+2C:4,166s+34:4
+camto 2177 916
+note the camera on the projectiles
+at 300
+camto 600 1500
+note the camera far away
+at 600
+note end

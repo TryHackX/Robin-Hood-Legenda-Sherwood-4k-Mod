@@ -3,6 +3,17 @@
 Every version of the mod for Robin Hood: The Legend of Sherwood (GOG edition), newest first. Download: the
 [newest release](https://github.com/TryHackX/Robin-Hood-Legenda-Sherwood-4k-Mod/releases/latest); how to install: [README -> Installation](https://github.com/TryHackX/Robin-Hood-Legenda-Sherwood-4k-Mod#installation).
 
+## 1.4.3 - 2026-12-10
+Co-op: the cause of the "out of sync" repairs during a game over the internet. **Both PCs need 1.4.3** — an older
+partner is refused when joining.
+- **Intel and AMD processors now compute the same world.** The game works out sines, cosines, tangents and angles
+  (turning directions, aiming, an arrow's angle) with the processor's own maths instructions, and their last digits are
+  not the same on Intel and AMD processors. Both co-op PCs simulate the same world and compare it all the time, so such
+  a tiny difference — once it decided, say, whether an arrow flew — was found as `OUT OF SYNC` and repaired by a
+  re-synchronisation, again and again, with no command given. With co-op on, the mod now computes these functions
+  itself, bit for bit the same on every processor (they differ from the processor's own only in the last digits, far
+  below anything you could see).
+
 ## 1.4.2 - 2026-12-10
 Co-op fixes after the first long game over the internet (thanks to the two players who reported them). **Both PCs need
 1.4.2** — an older partner is refused when joining.

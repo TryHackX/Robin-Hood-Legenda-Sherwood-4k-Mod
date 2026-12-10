@@ -1,0 +1,10 @@
+# f1_fpu.scn - 1.4.3 (docs\coop\NET1.md #2): the x87 sites in software (coop_fpu) - which sites, how close to this PC's
+# x87 ("co fpu test"), and that the game calls them (the archery range of mission HA runs the aim and the arrows).
+#   tools\coop_lab.ps1 -Run -Names A -Fixture F1 -Scenario f1_fpu -Mode rec -Session fp1 -Ticks 700 -Coop 1
+at 15
+co fpu
+co fpu test
+co fpu selftest
+camto 2177 916
+at 600
+co fpu

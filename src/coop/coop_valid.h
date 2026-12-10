@@ -394,7 +394,9 @@ enum : uint8_t { ST_NONE = 0, ST_READING = 1, ST_CHOOSING = 2, ST_GOING_ON = 3, 
 // refuse it as a reserved kind
 // 1.4.2: protocol 10 - the INPUT frames carry the session requests K_SESSION_REQUEST (any player's quick save / menu save /
 // friendly fire, CheckRequest); SYNC_GO's flags bit 1 = the friendly fire is OFF (a build of protocol 9 would refuse both)
-inline constexpr uint16_t kSessionProto = 10;   // WP-41: STATUS, CONFIRM_CLOSE; WP-32b: the HUD's commands; WP-61: CAMP_ACTION
+// 1.4.3: protocol 11 - the game's x87 sin / cos / tan / atan / acos / pow in software (coop_fpu): a 1.4.2 partner computes
+// other last bits on another processor
+inline constexpr uint16_t kSessionProto = 11;   // WP-41: STATUS, CONFIRM_CLOSE; WP-32b: the HUD's commands; WP-61: CAMP_ACTION
 // the file of a SYNC: FILE_* kind 1, host -> client, a save of the game ("GSHR", version 0x30), at most 8 MB; tag0 = the
 // SYNC's id, tag1 = the level id of the header (+8)
 inline constexpr uint8_t  kFileSave = 0x01;

@@ -1,0 +1,11 @@
+# f1_range.pscn - the NET1 divergences (docs\coop\NET1.md #2) on mission HA (fixture F1): nobody gives an order; the
+# soldiers at the archery range (ids 99..105, the projectiles' pool at 2177,1152.75,236.38) do what they do. The host
+# looks at the range, the client far away (2026-12-10: the first divergence of the internet game came at level tick 149
+# with no command, in these projectiles' S+0x2C).
+#   tools\coop_lab.ps1 -Pair -Names A,B -Fixture F1 -LoadSlot Continue -HostRec -Session r1 -PairScenario f1_range -Ticks 1600
+20   host   co cam 1626 620
+20   client co cam 200 1600
+400  host   co views
+400  client co views
+1500 host   co views
+1500 client co views

@@ -1,0 +1,11 @@
+# f2_bowfpu.pscn - 1.4.3 (coop_fpu): f2_bow (the client's Robin shoots the man by the house) with the counters of the
+# software maths on both machines ("co fpu": acos / tan / the sites' runs) - the pair must stay equal (a strict verdict).
+#   tools\coop_lab.ps1 -Pair -Names A,B -Fixture F2 -LoadSlot Continue -HostRec -Session bf -PairScenario f2_bowfpu -Ticks 900
+30   host   co hero 2
+30   client co hero 1
+100  client co act 0
+140  client co wclick 1002 3020
+300  client co acts
+300  host   co acts
+700  host   co fpu
+700  client co fpu

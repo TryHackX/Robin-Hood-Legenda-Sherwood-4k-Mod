@@ -1,0 +1,26 @@
+# f2_hudmask2.pscn - NET2 / 1.4.4: does the CLIENT arming its own action uncheck the HOST's armed button? Robin's and Sly's
+# cards dumped on both PCs after the host armed Robin's bow (tick 150) and after the client armed Sly's action (250).
+#   tools\coop_lab.ps1 -Pair -Names A,B -Fixture F2 -LoadSlot Continue -HostRec -Session hm2 -PairScenario f2_hudmask2 -Ticks 300
+30   host   co hero 1
+30   client co hero 3
+60   client moveto 640 300
+60   host   moveto 600 300
+100  host   co act 0
+150  host   co paneldump 1 hm2-h-robin-150
+150  client co paneldump 1 hm2-c-robin-150
+150  host   shot hm2_h1
+160  host   co acts
+# write traps on Robin's bow button +0xCC (the cards' addresses of run pd1: host 0D97A2D0, client 0CA8A2D0; + 0x344 + 0xCC)
+170  host   co trap set A+0D97A6E0:1 always
+170  client co trap set A+0CA8A6E0:1 always
+200  client co act 0
+240  host   co trap stat
+240  client co trap stat
+250  host   co paneldump 1 hm2-h-robin-250
+250  client co paneldump 1 hm2-c-robin-250
+250  host   co paneldump 3 hm2-h-sly-250
+250  client co paneldump 3 hm2-c-sly-250
+250  host   shot hm2_h2
+250  client shot hm2_c2
+260  host   co acts
+260  client co acts

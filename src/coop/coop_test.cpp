@@ -659,6 +659,28 @@ bool Verbs(const char* verb, const char* args, char* out, size_t size) {
         std::snprintf(out, size, "ok the action key of slot %d at the end of this loop pass", slot);
         return true;
     }
+    if (!std::strcmp(verb, "paneldump")) {
+        // NET2 (test): hero N's (1-based, the party's order) HUD panel [pc+0x4EC], 0xE40 bytes -> <test dir>\NAME.bin
+        int n = 0;
+        char name[32] = {};
+        if (std::sscanf(args, "%d %24s", &n, name) != 2 || n < 1 || n > 8 || !ValidName(name)) {
+            std::snprintf(out, size, "err usage: co paneldump N NAME");
+            return true;
+        }
+        const uint32_t h = ReadHero(n - 1);
+        uint32_t panel = 0;
+        if (!h || !ReadMem(h + 0x4EC, &panel, 4) || !panel) { std::snprintf(out, size, "err no hero %d or no panel", n); return true; }
+        static uint8_t buf[0xE40];
+        if (!ReadMem(panel, buf, sizeof(buf))) { std::snprintf(out, size, "err the panel %08X unreadable", panel); return true; }
+        char leaf[48];
+        std::snprintf(leaf, sizeof(leaf), "%s.bin", name);
+        FILE* f = OpenOut(leaf, "wb");
+        if (!f) { std::snprintf(out, size, "err cannot write %s", leaf); return true; }
+        std::fwrite(buf, 1, sizeof(buf), f);
+        std::fclose(f);
+        std::snprintf(out, size, "ok hero %d pc=%08X panel=%08X -> %s", n, h, panel, leaf);
+        return true;
+    }
     if (!std::strcmp(verb, "acts")) {
         // WP-31b: the party's actions - per hero: element id, the action ids of slots 0..2 ([[pc+0x5FC]+0x48+4s]), the HUD
         // panel's enabled buttons ([pc+0x4EC] +0x348 / +0x430 / +0x518, 0x005D9A20), the panel in RHGame's strip (+0xCA9),

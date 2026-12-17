@@ -1,0 +1,26 @@
+# f2_hudleak.pscn - NET2 (docs\coop\NET2.md), the report of 2026-12-17: "when one player arms an action (the bow, the fist) and the
+# other moves the pointer over the bottom bar (the vine panel, the portraits), the other sees what the first one has". F2:
+# the host holds Robin (1) and arms his bow (slot 0), the client holds Sly (3) and goes over the bottom bar; shots of both.
+#   tools\coop_lab.ps1 -Pair -Names A,B -Fixture F2 -LoadSlot Continue -HostRec -Session hl1 -PairScenario f2_hudleak -Ticks 700
+30   host   co hero 1
+30   client co hero 3
+60   client moveto 640 300
+70   client shot hl_c0_world
+70   host   shot hl_h0
+100  host   co act 0
+130  host   co acts
+130  client co acts
+140  client moveto 640 300
+150  client shot hl_c1_world
+150  host   shot hl_h1
+160  client moveto 120 690
+170  client shot hl_c2_bar_left
+180  client moveto 400 690
+190  client shot hl_c3_bar_mid
+200  client moveto 700 690
+210  client shot hl_c4_bar_right
+220  client moveto 1000 690
+230  client shot hl_c5_bar_far
+235  client co acts
+240  client moveto 640 300
+250  client shot hl_c6_world_after

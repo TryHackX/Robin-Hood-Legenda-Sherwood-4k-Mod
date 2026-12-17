@@ -327,6 +327,11 @@ void OnBackdrop(bool entering) {
     if (g_enabled && g_ptDialog) g_ptDialog(kBackdropDialog, entering);
 }
 
+// 1.4.4: around every frame of the game - another player's armed action not marked on this machine's HUD
+void OnRenderFrame(bool entering) {
+    if (g_enabled) View::HudMask(entering);
+}
+
 void DrawOverlay(uint8_t* dst, long pitch, bool dst8888, int w, int h) {
     if (g_enabled && g_ptOverlay) g_ptOverlay(dst, pitch, dst8888, w, h);
 }

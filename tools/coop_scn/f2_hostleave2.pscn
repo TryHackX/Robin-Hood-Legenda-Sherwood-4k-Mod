@@ -1,0 +1,24 @@
+# f2_hostleave2.pscn - NET2 / 1.4.4: the host LEAVES (co leave) while both players have an action armed (the host Robin's bow, the
+# client Sly's first action); the client plays on alone as player 0 (WP-43): it fires its action, takes Robin (free, the bow
+# still armed by the host) and uses the bow - its game must not fail.
+#   tools\coop_lab.ps1 -Pair -Names A,B -Fixture F2 -LoadSlot Continue -HostRec -Session hv3 -PairScenario f2_hostleave2 -Ticks 500
+30   host   co hero 1
+30   client co hero 3
+60   client moveto 640 300
+60   host   moveto 600 300
+100  host   co act 0
+150  client co act 0
+180  client co acts
+200  host   co leave
+260  client co acts
+270  client moveto 700 320
+280  client click
+320  client co acts
+330  client co hero 1
+350  client co acts
+360  client co act 0
+380  client moveto 560 280
+390  client click
+420  client co acts
+430  client shot hv3_c
+440  client co session

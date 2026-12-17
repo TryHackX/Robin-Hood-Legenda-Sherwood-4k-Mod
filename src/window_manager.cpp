@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstring>
 #include <algorithm>
+#include <atomic>
 
 namespace WindowManager {
     namespace {
@@ -18,8 +19,8 @@ namespace WindowManager {
         bool g_isAppActive = true;
 #if SHERWOODFIX_COOP
         // WP-40b (main thread): the co-op deactivation set the game's active flag back to 1 - the next WM_ACTIVATEAPP(TRUE)
-        // puts the game's own 0 back first, so that its activation runs whole
-        bool g_coopHeldActive = false;
+        // puts the game's own 0 back first, so that its activation runs whole (read by the watchdog's thread: atomic)
+        std::atomic<bool> g_coopHeldActive{ false };
         // lParam of the test verb "co focus off" (coop_modal.cpp, the same value): an odd number, never a thread id
         constexpr LPARAM kCoopFocusTestLParam = 0x57503431;
 #endif
@@ -583,6 +584,14 @@ namespace WindowManager {
         if (g_hGameWnd && g_origWndProc && GetForegroundWindow() == g_hGameWnd) {
             SetCursor(nullptr);
         }
+    }
+
+    bool CoopHeldActive() {
+#if SHERWOODFIX_COOP
+        return g_coopHeldActive.load(std::memory_order_relaxed);
+#else
+        return false;
+#endif
     }
 
     bool IsReallyMinimised() {

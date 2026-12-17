@@ -1,0 +1,48 @@
+# f1_rangetrap.pscn - NET2 (docs\coop\NET2.md): who writes the new projectile's previous position (sprite +0x2C) when it
+# lands at the range target (~level tick 444 from the mission's start)? Write traps "always" on both machines, armed again
+# every 3 ticks from 400 (a trap waits for its element); a census of both at 520.
+#   tools\coop_lab.ps1 -Pair -Names A,B -Fixture F1S -LoadSlot HAStart -CloseDialog -HostRec -Session ht1 -PairScenario f1_rangetrap -Ticks 700
+20   host   co cam 1626 620
+20   client co cam 200 1600
+395  host   co contest trapai 159s+2C:4,159s+40:4,160s+2C:4,161s+2C:4
+395  client co contest trapai 159s+2C:4,159s+40:4,160s+2C:4,161s+2C:4
+398  host   co contest trapai 159s+2C:4,159s+40:4,160s+2C:4,161s+2C:4
+398  client co contest trapai 159s+2C:4,159s+40:4,160s+2C:4,161s+2C:4
+401  host   co contest trapai 159s+2C:4,159s+40:4,160s+2C:4,161s+2C:4
+401  client co contest trapai 159s+2C:4,159s+40:4,160s+2C:4,161s+2C:4
+404  host   co contest trapai 159s+2C:4,159s+40:4,160s+2C:4,161s+2C:4
+404  client co contest trapai 159s+2C:4,159s+40:4,160s+2C:4,161s+2C:4
+407  host   co contest trapai 159s+2C:4,159s+40:4,160s+2C:4,161s+2C:4
+407  client co contest trapai 159s+2C:4,159s+40:4,160s+2C:4,161s+2C:4
+410  host   co contest trapai 159s+2C:4,159s+40:4,160s+2C:4,161s+2C:4
+410  client co contest trapai 159s+2C:4,159s+40:4,160s+2C:4,161s+2C:4
+413  host   co contest trapai 159s+2C:4,159s+40:4,160s+2C:4,161s+2C:4
+413  client co contest trapai 159s+2C:4,159s+40:4,160s+2C:4,161s+2C:4
+416  host   co contest trapai 159s+2C:4,159s+40:4,160s+2C:4,161s+2C:4
+416  client co contest trapai 159s+2C:4,159s+40:4,160s+2C:4,161s+2C:4
+419  host   co contest trapai 159s+2C:4,159s+40:4,160s+2C:4,161s+2C:4
+419  client co contest trapai 159s+2C:4,159s+40:4,160s+2C:4,161s+2C:4
+422  host   co contest trapai 159s+2C:4,159s+40:4,160s+2C:4,161s+2C:4
+422  client co contest trapai 159s+2C:4,159s+40:4,160s+2C:4,161s+2C:4
+425  host   co contest trapai 159s+2C:4,159s+40:4,160s+2C:4,161s+2C:4
+425  client co contest trapai 159s+2C:4,159s+40:4,160s+2C:4,161s+2C:4
+428  host   co contest trapai 159s+2C:4,159s+40:4,160s+2C:4,161s+2C:4
+428  client co contest trapai 159s+2C:4,159s+40:4,160s+2C:4,161s+2C:4
+431  host   co contest trapai 159s+2C:4,159s+40:4,160s+2C:4,161s+2C:4
+431  client co contest trapai 159s+2C:4,159s+40:4,160s+2C:4,161s+2C:4
+434  host   co contest trapai 159s+2C:4,159s+40:4,160s+2C:4,161s+2C:4
+434  client co contest trapai 159s+2C:4,159s+40:4,160s+2C:4,161s+2C:4
+437  host   co contest trapai 159s+2C:4,159s+40:4,160s+2C:4,161s+2C:4
+437  client co contest trapai 159s+2C:4,159s+40:4,160s+2C:4,161s+2C:4
+440  host   co contest trapai 159s+2C:4,159s+40:4,160s+2C:4,161s+2C:4
+440  client co contest trapai 159s+2C:4,159s+40:4,160s+2C:4,161s+2C:4
+443  host   co contest trapai 159s+2C:4,159s+40:4,160s+2C:4,161s+2C:4
+443  client co contest trapai 159s+2C:4,159s+40:4,160s+2C:4,161s+2C:4
+446  host   co contest trapai 159s+2C:4,159s+40:4,160s+2C:4,161s+2C:4
+446  client co contest trapai 159s+2C:4,159s+40:4,160s+2C:4,161s+2C:4
+449  host   co contest trapai 159s+2C:4,159s+40:4,160s+2C:4,161s+2C:4
+449  client co contest trapai 159s+2C:4,159s+40:4,160s+2C:4,161s+2C:4
+520  host   co deephash census
+520  client co deephash census
+600  host   co trap stat
+600  client co trap stat

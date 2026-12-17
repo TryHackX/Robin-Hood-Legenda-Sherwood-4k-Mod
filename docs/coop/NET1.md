@@ -19,6 +19,10 @@ Protocol 10 (`kSessionProto`): `K_SESSION_REQUEST` (kind 5) and the friendly-fir
 Protocol 11 (1.4.3): `coop_fpu` - both PCs need 1.4.3.
 
 ## #2 - the cause and the fix (1.4.3)
+> **2026-12-17 (NET2.md):** the x87 maths below was not the cause of these divergences - the repairs went on with 1.4.3. The
+> fields here are a landing arrow's, stopped by the drawing a tick early on one PC (MotionSmooth's frame at the previous
+> position); 1.4.4 fixes that. The software maths stays.
+
 **The partner's files** (`coop\coop_div_e<E>_t<T>_p1_ring.txt` / `_census.txt`) against the host's, compared by the
 epoch's tick (the level tick `lt` of the two differs after a SYNC; `tools\out\coop\net1\ringcmp.py`, kept out of git):
 

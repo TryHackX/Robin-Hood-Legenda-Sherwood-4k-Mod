@@ -60,6 +60,9 @@ namespace Coop {
     // BEFORE its loop, so a window opened in a simulation phase drew its first frame in that phase (docs\COOP_PLAN.md
     // §4.1 item 39, R22); routed to the owner of OnDialog with the marker kBackdropDialog (WP-INT-1)
     void OnBackdrop(bool entering);
+    // timing.cpp: around every frame the game draws (RenderFrame, a dialog's backdrop too) - 1.4.4: another player's
+    // armed action is not marked on the HUD of this machine (coop_view HudMask, docs\coop\NET2.md)
+    void OnRenderFrame(bool entering);
     // the presenter (ddm_present.cpp), after the frame went into its picture and before the F10 panel: the co-op
     // overlay. dst is RGB565 or XRGB8888 (dst8888); in the Direct3D 11 path it is the mapped texture - write only
     // (reading write-combined memory costs tens of ms per frame)
@@ -177,6 +180,7 @@ namespace Coop {
     inline uint32_t OnSwingRecognised(uint32_t result) { return result; }
     inline void OnDialog(void*, bool) {}
     inline void OnBackdrop(bool) {}
+    inline void OnRenderFrame(bool) {}
     inline void DrawOverlay(uint8_t*, long, bool, int, int) {}
     inline void Command(const char*, char* out, size_t outSize) {
         std::snprintf(out, outSize, "err co-op is not in this build (CMake option SHERWOODFIX_COOP=OFF)");

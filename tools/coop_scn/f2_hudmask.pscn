@@ -1,0 +1,17 @@
+# f2_hudmask.pscn - NET2 / 1.4.4: another player's armed action is not marked on this machine's HUD. The host arms Robin's bow
+# (hero 1), later the client arms Sly's first action (hero 3, slot 0); shots of both after each; "co view" counts the masked buttons.
+#   tools\coop_lab.ps1 -Pair -Names A,B -Fixture F2 -LoadSlot Continue -HostRec -Session hm1 -PairScenario f2_hudmask -Ticks 400
+30   host   co hero 1
+30   client co hero 3
+60   client moveto 640 300
+60   host   moveto 600 300
+100  host   co act 0
+150  host   shot hm_h1
+150  client shot hm_c1
+160  host   co acts
+200  client co act 0
+250  host   shot hm_h2
+250  client shot hm_c2
+260  client co acts
+270  host   co view
+270  client co view

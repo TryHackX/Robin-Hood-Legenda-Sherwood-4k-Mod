@@ -1,0 +1,11 @@
+# f2_hostleave.pscn - NET2: the host ends the session while both players have an action armed (the host Robin's bow, the
+# client Sly's first action) - the client plays on alone as player 0 (WP-43). Its game must not fail.
+#   tools\coop_lab.ps1 -Pair -Names A,B -Fixture F2 -LoadSlot Continue -HostRec -Session hv1 -PairScenario f2_hostleave -Ticks 300
+30   host   co hero 1
+30   client co hero 3
+60   client moveto 640 300
+60   host   moveto 600 300
+100  host   co act 0
+200  client co act 0
+260  host   co acts
+260  client co acts

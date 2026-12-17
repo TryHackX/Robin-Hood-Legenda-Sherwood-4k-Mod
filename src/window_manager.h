@@ -8,6 +8,8 @@ namespace WindowManager {
 
     HWND GetGameWindow();
     bool IsReallyMinimised(); // what Windows says; the game itself is always told "not minimised"
+    // co-op: the window is in the background and the game was kept running there (WP-40b; any thread)
+    bool CoopHeldActive();
 
     // Makes `hWnd` a borderless window covering the primary monitor (used by the in-memory
     // DirectDraw when the game asks for exclusive fullscreen).

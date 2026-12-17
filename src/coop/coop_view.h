@@ -26,7 +26,8 @@
 // Test (laboratory; "co view ..." and in test mode SHERWOODFIX_COOP_VIEW="tokens" at the process's start):
 //   co view                      the state and the counters
 //   co view fix on|off           all three (draw list, MotionSmooth guard, volatile fields) - off = WP-10a/11a as was
-//   co view drawlist|guard|volatile on|off
+//   co view drawlist|guard|volatile|arrows|hudmask on|off   (1.4.4: arrows = an arrow's flight flag in coop_det's volatile
+//                                fields; hudmask = another player's armed action not marked on the HUD)
 //   co view fault none|drawlist|flags|cutframe[,..]   receiver-only faults at the start of every command phase, BEFORE
 //                                the fixes - what a missing or broken frame would leave: drawlist = the draw list empty
 //                                (no frame since the elements came), flags = the party's move flags zeroed (a drawing
@@ -36,7 +37,8 @@
 //                                his position + 12 px on x) - what the game's own setters do (0x00496DCA) - applied by
 //                                his Live in the next tick (0x00464230)
 //   co viewhelp
-//   tokens of SHERWOODFIX_COOP_VIEW: fix=on|off drawlist=on|off guard=on|off volatile=on|off fault=a,b poke=T
+//   tokens of SHERWOODFIX_COOP_VIEW: fix=on|off drawlist=on|off guard=on|off volatile=on|off arrows=on|off hudmask=on|off
+//                                fault=a,b poke=T
 // Test sessions: the module sees "co rec NAME" / "co play NAME [TAG]" / "co stop" of coop_test (asked before it,
 // answers nothing) and writes <game>\tools\out\harness\coop_<s>_<tag>_view.txt (the counters, and a line per tick in
 // which a list differed, an override was put back, a move flag was put back or zeroed, a fault or the poke acted).
@@ -78,6 +80,12 @@ namespace Coop::View {
                                                        // events about such a hero in the world's phases)
     void PlayersBegin(uint8_t* engine);                // coop_cmd: a new RHGame's engine - the views wait for adoption
     void PlayersEnd(uint8_t* engine);                  // coop_cmd: RHGame ends - the union back (the game frees its nodes)
+    // 1.4.4 (docs\coop\NET2.md): around a frame of the game (Coop::OnRenderFrame from timing.cpp): the checked action buttons
+    // on the panels of the heroes ANOTHER player holds are drawn unchecked (the game's 0x005169F0), every byte back after it
+    void HudMask(bool begin);
+    void SetHudMaskOn(bool on);                        // test: co view hudmask on|off (SHERWOODFIX_COOP_VIEW hudmask=off)
+    bool HudMaskOn();
+    void HudMaskCounters(uint32_t& frames, uint32_t& masked, uint32_t& faults);
     void PlayersReset(uint8_t* engine, const char* why);   // coop_sync, after a load (the world's view in): all anew
     int  Current();                                    // the view in the engine now (kNone: none adopted yet)
     void Enter(uint8_t* engine, int view);             // the current view captured into its store, `view` in

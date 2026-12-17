@@ -210,8 +210,9 @@ bool PokeMove(uint32_t* id, float* to) {
 void Settings(char* out, size_t size) {
     char faults[48];
     FaultText(g_faults, faults, sizeof(faults));
-    std::snprintf(out, size, "drawlist=%s guard=%s volatile=%s fault=%s poke=%d", g_fixDrawList ? "on" : "off", g_fixGuard ? "on" : "off",
-                  Det::VolatileOn() ? "on" : "off", faults, static_cast<int>(g_poke));
+    std::snprintf(out, size, "drawlist=%s guard=%s volatile=%s arrows=%s hudmask=%s fault=%s poke=%d", g_fixDrawList ? "on" : "off",
+                  g_fixGuard ? "on" : "off", Det::VolatileOn() ? "on" : "off", Det::ArrowsOn() ? "on" : "off", HudMaskOn() ? "on" : "off", faults,
+                  static_cast<int>(g_poke));
 }
 
 void StartSession(uint8_t* game) {
@@ -238,18 +239,20 @@ void EndSession(const char* why) {
     const Counters& b = g_n;
     const Det::VolatileStats& v0 = g_v0;
     const Det::VolatileStats& v = Det::Volatile();
-    char summary[900];
+    char summary[1200];
     std::snprintf(summary, sizeof(summary),
                   "phases=%u rebuilt=%u stale=%u (other elements %u, lost %u; order only %u) guard=%u phases/%u sprites "
                   "faults drawlist=%u flags=%u cutframe=%u (%u sprites) pokes=%u dialogRebuilds=%u notBuilt=%u | volatile: snapshots=%u "
-                  "restores=%u noSnapshot=%u put-back 70=%u 71=%u 92=%u A0=%u A4=%u frameZeroed=%u missing=%u dialogs=%u/%u",
+                  "restores=%u noSnapshot=%u put-back 70=%u 71=%u 92=%u A0=%u A4=%u frameZeroed=%u missing=%u dialogs=%u/%u | arrows: "
+                  "put-back=%u stopped=%u early=%u",
                   b.phases - a.phases, b.rebuilt - a.rebuilt, b.stale - a.stale, b.staleMembers - a.staleMembers, b.staleLost - a.staleLost,
                   b.staleOrder - a.staleOrder, b.guardPhases - a.guardPhases, b.guardSprites - a.guardSprites, b.faultDrawList - a.faultDrawList,
                   b.faultFlags - a.faultFlags, b.faultCut - a.faultCut, b.cutSprites - a.cutSprites, b.pokes - a.pokes,
                   b.dialogRebuilds - a.dialogRebuilds, b.notBuilt - a.notBuilt, v.snapshots - v0.snapshots, v.restores - v0.restores,
                   v.noSnapshot - v0.noSnapshot, v.changed70 - v0.changed70, v.changed71 - v0.changed71, v.changed92 - v0.changed92,
                   v.changedA0 - v0.changedA0, v.changedA4 - v0.changedA4, v.frameZeroed - v0.frameZeroed, v.missing - v0.missing,
-                  v.dialogSaves - v0.dialogSaves, v.dialogRestores - v0.dialogRestores);
+                  v.dialogSaves - v0.dialogSaves, v.dialogRestores - v0.dialogRestores, v.changedArrow - v0.changedArrow,
+                  v.frameArrows - v0.frameArrows, v.arrowEarly - v0.arrowEarly);
     EndLine("# end (%s) at session tick %u: %s (%u line(s) over the limit not written)", why, Cmd::LevelTick() - g_tick0, summary, g_dropped);
     if (g_file) { std::fclose(g_file); g_file = nullptr; }
     Logger::Info("Coop: view - session '%s' tag %s ends (%s): %s.", g_name, g_tag, why, summary);
@@ -303,6 +306,10 @@ bool StageLog(Tick::Info& t) {
     if (v.lastFlags || v.lastZeroed || v.lastMissing) {
         Line("%u volatile: move flags put back %u, zeroed as a frame does %u, hover marks put back %u, entries gone %u", PhaseTick() - 1,
              v.lastFlags, v.lastZeroed, v.lastHover, v.lastMissing);
+    }
+    if (v.lastArrows || v.lastEarly) {
+        Line("%u arrows: stopped as a frame does (true positions) %u, put back to flying (this machine's frame stopped them early) %u",
+             PhaseTick() - 1, v.lastArrows, v.lastEarly);
     }
     return true;
 }
@@ -626,12 +633,14 @@ bool Set(const char* key, const char* value) {
     bool b = false;
     if (!std::strcmp(key, "fix")) {
         if (!OnOff(value, &b)) return false;
-        g_fixDrawList = b; g_fixGuard = b; Det::SetVolatileOn(b);
+        g_fixDrawList = b; g_fixGuard = b; Det::SetVolatileOn(b); Det::SetArrowsOn(b); SetHudMaskOn(b);
         return true;
     }
     if (!std::strcmp(key, "drawlist")) { if (!OnOff(value, &b)) return false; g_fixDrawList = b; return true; }
     if (!std::strcmp(key, "guard"))    { if (!OnOff(value, &b)) return false; g_fixGuard = b; return true; }
     if (!std::strcmp(key, "volatile")) { if (!OnOff(value, &b)) return false; Det::SetVolatileOn(b); return true; }
+    if (!std::strcmp(key, "arrows"))   { if (!OnOff(value, &b)) return false; Det::SetArrowsOn(b); return true; }
+    if (!std::strcmp(key, "hudmask"))  { if (!OnOff(value, &b)) return false; SetHudMaskOn(b); return true; }
     if (!std::strcmp(key, "fault")) {
         uint32_t f = 0;
         if (!ParseFaults(value, &f)) return false;
@@ -672,7 +681,7 @@ bool Verbs(const char* verb, const char* args, char* out, size_t size) {
         return false;
     }
     if (!std::strcmp(verb, "viewhelp")) {
-        std::snprintf(out, size, "ok co view | co view fix|drawlist|guard|volatile on|off | co view fault none|drawlist|flags|cutframe[,..] | "
+        std::snprintf(out, size, "ok co view | co view fix|drawlist|guard|volatile|arrows|hudmask on|off | co view fault none|drawlist|flags|cutframe[,..] | "
                                  "co view poke T|off ; test sessions: coop_<s>_<tag>_view.txt");
         return true;
     }
@@ -707,6 +716,10 @@ void Describe(char* out, size_t size) {
                   g_tag[0] ? g_tag : "-", g_n.phases, g_n.rebuilt, g_n.stale, g_n.staleMembers, g_n.staleLost, g_n.staleOrder, g_n.guardPhases,
                   g_n.guardSprites, g_n.faults, g_n.faultDrawList, g_n.faultFlags, g_n.faultCut, g_n.cutSprites, g_n.pokes, g_n.dialogRebuilds,
                   g_n.notBuilt, MotionSmooth::IsEnabled() ? "on" : "off");
+    uint32_t hf = 0, hm = 0, hx = 0;
+    HudMaskCounters(hf, hm, hx);
+    const size_t used = std::strlen(out);
+    if (used < size) std::snprintf(out + used, size - used, " hudmask=%s(frames%u buttons%u faults%u)", HudMaskOn() ? "on" : "off", hf, hm, hx);
 }
 
 // ---- player views (WP-31a) ------------------------------------------------------------------------------------------
@@ -763,6 +776,87 @@ void Enter(uint8_t* engine, int view) {
     ++g_pn.enters;
 }
 
+// ---- 1.4.4: another player's armed action on the HUD (docs\coop\NET2.md) ------------------------------------------
+// An armed action CHECKS its button on the hero's panel ([pc+0x4EC], buttons +0x344 / +0x42C / +0x514, vtable 0x0067A3D0;
+// 0x005169F0 SetChecked: +0xCC = 1, the look +0x7C 6 -> 9, 5 -> 8 - the green marks) - in the command phase, on every
+// machine: RHGame's handlers run for every player's commands (WP-31b §4 item 2, the panel is the simulation's). So the
+// other player saw the marks of an action they had not armed (the report of 2026-12-17). For the DRAWING only: the checked
+// buttons of the heroes another player holds look unchecked (the game's own SetChecked(false)) and get every byte back
+// right after the frame - nothing of it is left for the tick.
+namespace {
+constexpr uintptr_t kAddrSetChecked = 0x005169F0;   // thiscall(button, bool on), ret 4
+const uint8_t kSetCheckedCode[] = {
+    0x8A, 0x44, 0x24, 0x04, 0x3C, 0x01, 0x75, 0x30, 0x8A, 0x81, 0xCC, 0x00, 0x00, 0x00, 0x84, 0xC0, 0x75, 0x5A, 0x8B, 0x41,
+    0x7C, 0xC6, 0x81, 0xCC, 0x00, 0x00, 0x00, 0x01, 0x83, 0xF8, 0x05, 0x75, 0x07, 0xC7, 0x41, 0x7C, 0x08, 0x00, 0x00, 0x00,
+    0x83, 0x79, 0x7C, 0x06, 0x75, 0x3E, 0xC7, 0x41, 0x7C, 0x09, 0x00, 0x00, 0x00, 0xC2, 0x04, 0x00, 0x33, 0xD2, 0x3A, 0xC2,
+    0x75, 0x2E, 0x80, 0xB9, 0xCC, 0x00, 0x00, 0x00, 0x01, 0x75, 0x25, 0x8B, 0x41, 0x7C, 0x88, 0x91, 0xCC, 0x00, 0x00, 0x00,
+    0x83, 0xF8, 0x08, 0x89, 0x51, 0x4C, 0x75, 0x07, 0xC7, 0x41, 0x7C, 0x05, 0x00, 0x00, 0x00, 0x83, 0x79, 0x7C, 0x09, 0x75,
+    0x07, 0xC7, 0x41, 0x7C, 0x06, 0x00, 0x00, 0x00, 0xC2, 0x04, 0x00 };
+using PFN_SetChecked = uint8_t(__fastcall*)(void* button, void* edx, uint8_t on);
+constexpr uintptr_t kButtonVtable = 0x0067A3D0;
+constexpr int PC_Panel = 0x4EC, BTN_Checked = 0xCC, kButtonBytes = 0xE8, kHudMaxSaved = 24;
+constexpr int kPanelButtons[3] = { 0x344, 0x42C, 0x514 };
+constexpr int E_Party = 0x493C;                     // the party: begin +0x493C, end +0x4940 (coop_test ReadHero)
+struct HudSave { uint8_t* button; uint8_t bytes[kButtonBytes]; };
+HudSave g_hudSave[kHudMaxSaved];
+int      g_hudSaveN = 0;
+int      g_hudDepth = 0;
+bool     g_hudOk = false;                           // the function's bytes checked (Install)
+volatile bool g_hudOn = true;                       // co view hudmask on|off (test)
+struct HudCounters { uint32_t frames, masked, faults; };
+HudCounters g_hudN{};
+
+// the party's heroes now (game thread, guarded); -1 on a fault
+int PartyNow(uint8_t* E, uint8_t** out, int max) {
+    int n = 0;
+    __try {
+        uint8_t** it  = *reinterpret_cast<uint8_t***>(E + E_Party);
+        uint8_t** end = *reinterpret_cast<uint8_t***>(E + E_Party + 4);
+        if (!it || end < it || end - it > 16) return 0;
+        for (; it < end && n < max; ++it) if (*it) out[n++] = *it;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+    return n;
+}
+
+// the checked buttons of one hero's panel saved and unchecked; false on a fault
+bool MaskPanel(uint8_t* pc) {
+    __try {
+        uint8_t* panel = *reinterpret_cast<uint8_t**>(pc + PC_Panel);
+        if (!panel) return true;
+        for (int off : kPanelButtons) {
+            uint8_t* b = panel + off;
+            if (*reinterpret_cast<const uintptr_t*>(b) != kButtonVtable || b[BTN_Checked] != 1) continue;
+            if (g_hudSaveN >= kHudMaxSaved) return true;
+            HudSave& s = g_hudSave[g_hudSaveN++];
+            s.button = b;
+            std::memcpy(s.bytes, b, kButtonBytes);
+            reinterpret_cast<PFN_SetChecked>(kAddrSetChecked)(b, nullptr, 0);
+            ++g_hudN.masked;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+    return true;
+}
+
+bool UnmaskAll() {
+    __try {
+        for (int i = g_hudSaveN - 1; i >= 0; --i) std::memcpy(g_hudSave[i].button, g_hudSave[i].bytes, kButtonBytes);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        g_hudSaveN = 0;
+        return false;
+    }
+    g_hudSaveN = 0;
+    return true;
+}
+} // namespace
+
+void SetHudMaskOn(bool on) { g_hudOn = on; }
+bool HudMaskOn() { return g_hudOn && g_hudOk; }
+void HudMaskCounters(uint32_t& frames, uint32_t& masked, uint32_t& faults) { frames = g_hudN.frames; masked = g_hudN.masked; faults = g_hudN.faults; }
+
 int HolderOf(uint8_t* engine, uint32_t hero) {
     if (!engine || engine != g_pe || g_linked < 0 || !hero) return -1;
     Node* walked[kMaxSel];
@@ -778,6 +872,30 @@ int HolderOf(uint8_t* engine, uint32_t hero) {
     if (!inEngine) return -1;          // the union does not hold him (any more)
     for (int o = 0; o < kPlayers; ++o) if (Find(g_own[o], hero) >= 0) return o;
     return -1;
+}
+
+// 1.4.4: around a frame of the game (timing.cpp RenderFrame, through Coop::OnRenderFrame) - see MaskPanel
+void HudMask(bool begin) {
+    if (begin) {
+        if (g_hudDepth++ > 0) return;              // a frame inside a frame: the outer one's mask stays
+        g_hudSaveN = 0;
+        if (!g_hudOk || !g_hudOn || !g_pe || g_linked < 0) return;
+        uint8_t* E = *reinterpret_cast<uint8_t* const volatile*>(0x006C0FA8);
+        if (E != g_pe) return;
+        uint8_t* party[16];
+        const int n = PartyNow(E, party, 16);
+        if (n <= 0) return;
+        const int me = LocalP();
+        ++g_hudN.frames;
+        for (int i = 0; i < n; ++i) {
+            const int holder = HolderOf(E, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(party[i])));
+            if (holder < 0 || holder == me) continue;
+            if (!MaskPanel(party[i])) { ++g_hudN.faults; break; }
+        }
+        return;
+    }
+    if (g_hudDepth == 0 || --g_hudDepth > 0) return;
+    if (g_hudSaveN > 0 && !UnmaskAll()) ++g_hudN.faults;
 }
 
 int Held(int player, uint32_t* heroes, int max) {
@@ -885,6 +1003,19 @@ bool ViewsChanged(char* out, size_t size) {
     return true;
 }
 
+// test (co views, 1.4.4): the engine's own armed action now - +0x471A, the action object's type, +0x4D85 (harness thread, guarded)
+bool ReadEngineAct(const uint8_t* E, uint8_t& a, uint32_t& type, uint8_t& b) {
+    __try {
+        a = E[0x471A];
+        b = E[0x4D85];
+        const uint8_t* obj = *reinterpret_cast<uint8_t* const*>(E + E_ActionObj);
+        type = obj ? *reinterpret_cast<const uint32_t*>(obj + AO_Type) : 0xFFFFFFFFu;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+    return true;
+}
+
 void DescribePlayers(char* out, size_t size) {
     // the harness's thread: the owners as last captured (element ids read guarded)
     size_t pos = static_cast<size_t>(std::snprintf(out, size, "ok views engine=%08X cur=%d linked=%d fIn=%d",
@@ -904,6 +1035,12 @@ void DescribePlayers(char* out, size_t size) {
         pos += static_cast<size_t>(std::snprintf(out + pos, size - pos, "%s%s:%u/%u/%u", v ? "," : " act=", v == kPlayers ? "w" : (v == 0 ? "p0" : (v == 1 ? "p1" : (v == 2 ? "p2" : "p3"))),
                                                  g_F[v][kB471A], type, g_F[v][kB4D85]));
     }
+    uint8_t a = 0, b = 0;
+    uint32_t type = 0;
+    const uint8_t* E = *reinterpret_cast<uint8_t* const volatile*>(0x006C0FA8);
+    if (pos < size && E && ReadEngineAct(E, a, type, b)) {
+        pos += static_cast<size_t>(std::snprintf(out + pos, size - pos, " eng=%u/%d/%u", a, static_cast<int>(type), b));
+    }
 }
 
 bool Install() {
@@ -915,6 +1052,10 @@ bool Install() {
     GetModuleFileNameA(nullptr, exe, MAX_PATH);
     if (char* slash = std::strrchr(exe, '\\')) slash[1] = 0;
     std::snprintf(g_dir, sizeof(g_dir), "%s", Coop::TestDir());     // WP-LAN-2: test outputs (tools\ only in test mode)
+    // 1.4.4: another player's armed action on the HUD - only with the game's SetChecked as read
+    g_hudOk = std::memcmp(reinterpret_cast<const void*>(kAddrSetChecked), kSetCheckedCode, sizeof(kSetCheckedCode)) == 0;
+    if (!g_hudOk) Logger::Warn("Coop: view - 0x005169F0 (a HUD button's check) is not the expected code: another player's armed action stays "
+                               "marked on that player's hero card.");
     char env[256] = {};
     if (TestHarness::Enabled()) {
         const DWORD n = GetEnvironmentVariableA("SHERWOODFIX_COOP_VIEW", env, sizeof(env));

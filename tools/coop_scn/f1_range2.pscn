@@ -1,0 +1,40 @@
+# f1_range2.pscn - NET2 (docs\coop\NET2.md): f1_range from the mission's start (fixture F1S, slot HAStart): do the archers
+# shoot, and when does a new projectile come? "co deephash" (no census file) answers elements=N.
+#   tools\coop_lab.ps1 -Pair -Names A,B -Fixture F1S -LoadSlot HAStart -CloseDialog -HostRec -Session hs2 -PairScenario f1_range2 -Ticks 1600
+20   host   co cam 1626 620
+20   client co cam 200 1600
+50   host   co deephash
+100  host   co deephash
+150  host   co deephash
+200  host   co deephash
+250  host   co deephash
+300  host   co deephash
+350  host   co deephash
+400  host   co deephash
+450  host   co deephash
+500  host   co deephash
+550  host   co deephash
+600  host   co deephash
+650  host   co deephash
+700  host   co deephash
+750  host   co deephash
+800  host   co deephash
+850  host   co deephash
+900  host   co deephash
+950  host   co deephash
+1000 host   co deephash
+1050 host   co deephash
+1100 host   co deephash
+1150 host   co deephash
+1200 host   co deephash
+1250 host   co deephash
+1300 host   co deephash
+1350 host   co deephash
+1400 host   co deephash
+1450 host   co deephash
+1500 host   co deephash
+1550 host   co deephash
+400  host   co views
+400  client co views
+1500 host   co views
+1500 client co views

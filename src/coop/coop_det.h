@@ -60,6 +60,15 @@
 //     machine whatever frames it drew (none, one, many, a dialog's), and the same as the single-player game, which
 //     always draws at least one frame between two ticks (RHGame::Run 0x0050FEE6 -> 0x0050FF05). Around a dialog loop
 //     opened inside a phase the phase's values are kept and put back after it (+ the frame's effect).
+//     1.4.4 (docs\coop\NET2.md): and an ARROW's flight flag [el+0x12] (vtable 0x00678288, draw slot +0x24 = 0x004A6CB0):
+//     the arrow's DRAW stops it (0x004A6CF7: [el+0x12] = 0) when [el+0x12] == 1, [el+0x140] <= 0 and its previous
+//     position S+0x2C..+0x34 equals its position S+0x10..+0x18 - one tick after it lands, when the tick's 0x004B8331
+//     has copied the position over. MotionSmooth draws a tick's own frame at the PREVIOUS tick's position when the
+//     frame comes before the tick's ideal start (alpha 0, timing.cpp MotionAlpha): in the landing tick the arrow then
+//     "has not moved" and that machine stops it a tick early (its S+0x2C stays the point before the target, the
+//     other machine's is the target) - the divergences of 2026-12-10 and 2026-12-17 at the range of mission HA. Now
+//     the flag is snapshot and put back with the rest; the frame's effect applies the draw's rule to the TRUE positions.
+//     A tick without a frame before it (a catch-up) no longer keeps an arrow flying either.
 // Tick stages: 400 (registered before coop_cmd's: the command phase follows - x87 word, path thread idle, the
 // volatile fields put back), 500 kTickEnter (x87 word, zoom flags 0, path thread idle), 700 kTickLeave (zoom flags
 // back, the volatile fields' snapshot), 995 (the live x87 word back, if it was another). Dialog observer (coop_cmd):
@@ -121,10 +130,17 @@ namespace Coop::Det {
         uint32_t dialogSaves, dialogRestores, dialogSkipped;
         uint32_t lastFlags, lastHover, lastZeroed, lastMissing;          // of the last command phase
         int      elements;              // in the last snapshot
+        // 1.4.4: arrows
+        uint32_t changedArrow;          // arrows' flight flags put back (a frame stopped them)
+        uint32_t frameArrows;           // arrows stopped as the game's frame does (the true positions)
+        uint32_t arrowEarly;            // of those put back: still flying by the true positions - a frame stopped them early
+        uint32_t lastArrows, lastEarly; // of the last command phase
     };
     const VolatileStats& Volatile();
     void SetVolatileOn(bool on);        // test (coop_view: co view volatile off) - off: as the drawing left them
     bool VolatileOn();
+    void SetArrowsOn(bool on);          // test (coop_view: co view arrows off) - off: the arrows' flags as the drawing left them
+    bool ArrowsOn();
     // a snapshot now, on the game's thread (WP-13: right after a load / PostInitialize, before any frame is drawn,
     // so that the level's first command phase gets the file's values instead of what the first frames left)
     void VolatileSnapshot(const char* why);

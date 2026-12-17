@@ -304,13 +304,18 @@ namespace {
             const double silent = Seconds(now - last);
 
             // Only while the player is looking at the game: in the background the game blocks
-            // in GetMessage on purpose.
-            if (silent >= kHangSeconds && GetForegroundWindow() == hwnd) {
+            // in GetMessage on purpose - except in co-op, where it is kept running there (WP-40b) and the other
+            // players wait for it. 1.4.4: the internet game of 2026-12-17 had a player's game stop for the whole
+            // time its window was in the background (5 to 22 s, the partner waiting); where it stops is logged.
+            const bool inFront = GetForegroundWindow() == hwnd;
+            const bool coopBackground = !inFront && WindowManager::CoopHeldActive();
+            if (silent >= kHangSeconds && (inFront || coopBackground)) {
                 if (!hangReported) {
                     hangReported = true;
                     reports = 1;
                     nextReportAt = 10.0;
-                    Report("no frame and no message handled (hang, or a long load)", silent, true);
+                    Report(coopBackground ? "co-op, the window in the background: no frame and no message handled (the game should run on)"
+                                          : "no frame and no message handled (hang, or a long load)", silent, !coopBackground);
                 } else if (silent >= nextReportAt && reports < 3) {
                     ++reports;
                     nextReportAt *= 3.0;

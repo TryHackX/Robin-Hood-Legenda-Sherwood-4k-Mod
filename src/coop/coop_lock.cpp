@@ -448,6 +448,8 @@ void EpochBegins(uint8_t* engine, uint8_t members, int localPlayer, bool network
     ++g_n.epochs;
     const int prev = g_prevLocal;
     g_prevLocal = localPlayer;
+    // 1.4.4: alone after the host left (a client 1 -> 0) - this machine's translator and pointer keep being its own
+    if (!network && prev >= 0 && prev != localPlayer) Cmd::RenumberPlayer(prev, localPlayer);
     if (!engine || !Cmd::LevelActive()) return;
     // the heroes of players outside the epoch go free; alone (no network) only this machine's former player's stay -
     // under its new number

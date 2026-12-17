@@ -1,0 +1,11 @@
+# f2_armtrap.pscn - NET2: who reads Robin's armed action [pc+0x500] on the client while the host has his bow armed (read traps "always").
+#   tools\coop_lab.ps1 -Pair -Names A,B -Fixture F2 -LoadSlot Continue -HostRec -Session at2 -PairScenario f2_armtrap -Ticks 260
+30   host   co hero 1
+30   client co hero 3
+60   client moveto 640 300
+100  host   co act 0
+110  client co contest trapai 271+500:4
+110  host   co contest trapai 271+500:4
+150  client moveto 150 690
+170  client moveto 640 300
+230  client co trap stat

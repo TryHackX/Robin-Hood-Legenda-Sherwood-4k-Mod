@@ -463,13 +463,28 @@ constexpr int EL_Id = 0x0C, EL_Shown = 0x12, EL_Move = 0x70, EL_MovePath = 0x71,
 constexpr int kDrawSlot = 0x24;                               // the element's draw method (0x004D121D: call [vtbl+0x24])
 constexpr uintptr_t kDrawPc  = 0x00491570;                    // PC draw: [el+0x12] == 0 -> +0x71 = +0x70 = 0 (0x004917E9)
 constexpr uintptr_t kDrawNpc = 0x00486A80;                    // NPC / soldier draw (3 vtables): the same (0x00486AE9)
+// 1.4.4 (coop_det.h, docs\coop\NET2.md): an arrow's draw (vtable 0x00678288) stops a landed arrow - [el+0x12] == 1,
+// [el+0x140] <= 0 (signed) and S+0x2C..+0x34 == S+0x10..+0x18 (each fcomp's C3: equal or unordered) -> [el+0x12] = 0
+constexpr uintptr_t kDrawArrow = 0x004A6CB0;
+constexpr int EL_ArrowWait = 0x140, S_Pos = 0x10, S_PrevPos = 0x2C;
+// 0x004A6CB0 .. 0x004A6CFA: the rule (read from Game.exe on 2026-12-17) - cmp [esi+0x12],1 / mov eax,[esi+0x140] ... jg /
+// fld [S+0x2C] fcomp [S+0x10] .. [S+0x34] / [S+0x18] (fnstsw; test ah,0x40; je) / mov byte [esi+0x12],0
+const uint8_t kArrowDrawRule[] = {
+    0x83, 0xEC, 0x08, 0x56, 0x8B, 0xF1, 0x80, 0x7E, 0x12, 0x01, 0x0F, 0x85, 0x43, 0x01, 0x00, 0x00, 0x8B, 0x86, 0x40, 0x01,
+    0x00, 0x00, 0x53, 0x55, 0x57, 0x85, 0xC0, 0x7F, 0x33, 0x8B, 0x4E, 0x50, 0xD9, 0x41, 0x2C, 0xD8, 0x59, 0x10, 0xDF, 0xE0,
+    0xF6, 0xC4, 0x40, 0x74, 0x23, 0xD9, 0x41, 0x30, 0xD8, 0x59, 0x14, 0xDF, 0xE0, 0xF6, 0xC4, 0x40, 0x74, 0x16, 0xD9, 0x41,
+    0x34, 0xD8, 0x59, 0x18, 0xDF, 0xE0, 0xF6, 0xC4, 0x40, 0x74, 0x09, 0xC6, 0x46, 0x12, 0x00 };
+constexpr uintptr_t kArrowVtable = 0x00678288;
+bool g_arrowOk = false;                                       // checked once (Install); off: no arrow is touched
+volatile bool g_arrowsOn = true;
 
 // WP-31b: and a hero's AIM (PCs, type 0xC) - the armed action's preview 0x004D9700, run by the DRAWING's hover 0x004DD410 for the local
 // player, turns his first selected hero towards the pointer and poses him (measured on F2 after arming by key: the sprite's
 // facing S+0xD8 and animation S+0x184..0x189, +0x13C, +0x148 - in the light hash - and S+0xDA (the full hash); a remote player's hero was never posed
 // here, the local one only here). Between the ticks that is the local view; the tick must not see it (an action's click
 // poses the hero in the command, ClickPreview in coop_cmd, the same on every machine)
-struct Vol { uint8_t* el; uint32_t id; uint32_t a0; uint16_t a4; uint8_t f70, f71, b92; uint8_t aim; uint8_t face[4]; uint8_t anim[6]; uint8_t f13C, f148; };
+struct Vol { uint8_t* el; uint32_t id; uint32_t a0; uint16_t a4; uint8_t f70, f71, b92; uint8_t aim; uint8_t face[4]; uint8_t anim[6]; uint8_t f13C, f148;
+             uint8_t arrow, f12; };
 constexpr int EL_Type = 0x04, EL_Sprite = 0x50, EL_Aim13C = 0x13C, EL_Aim148 = 0x148, S_Face = 0xD8, S_Anim = 0x184;
 Vol      g_vol[kVolMax];                 // the snapshot after the last tick
 int      g_volN = 0;
@@ -527,6 +542,28 @@ bool CollectCurrent(uint8_t* E) {
 
 bool Present(const uint8_t* el) { return std::binary_search(g_volCur, g_volCur + g_volCurN, const_cast<uint8_t*>(el)); }
 
+// the element's draw method (vtable slot +0x24); the caller holds an SEH frame
+uintptr_t DrawOf(const uint8_t* el) {
+    const uintptr_t vt = *reinterpret_cast<const uintptr_t*>(el);
+    return vt ? *reinterpret_cast<const uintptr_t*>(vt + kDrawSlot) : 0;
+}
+bool IsArrow(const uint8_t* el) { return g_arrowOk && DrawOf(el) == kDrawArrow; }
+
+// the arrow draw's rule on the values in memory (the caller holds an SEH frame): true = the draw would stop it now
+bool SameAsDraw(float a, float b) { return !(a < b) && !(a > b); }   // fcomp + "test ah, 0x40": equal or unordered
+bool ArrowWouldStop(const uint8_t* el) {
+    if (el[EL_Shown] != 1 || *reinterpret_cast<const int32_t*>(el + EL_ArrowWait) > 0) return false;
+    const uint8_t* S = *reinterpret_cast<uint8_t* const*>(el + EL_Sprite);
+    if (!S) return false;
+    for (int k = 0; k < 3; ++k) {
+        float prev, cur;
+        std::memcpy(&prev, S + S_PrevPos + 4 * k, 4);
+        std::memcpy(&cur, S + S_Pos + 4 * k, 4);
+        if (!SameAsDraw(prev, cur)) return false;
+    }
+    return true;
+}
+
 // the fields of the current elements into buf; -1 on a fault
 int ReadVolatile(Vol* buf) {
     int n = 0;
@@ -549,6 +586,8 @@ int ReadVolatile(Vol* buf) {
                 v.f13C = el[EL_Aim13C];
                 v.f148 = el[EL_Aim148];
             }
+            v.arrow = IsArrow(el) ? 1 : 0;
+            v.f12 = el[EL_Shown];
         }
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return -1;
@@ -557,7 +596,9 @@ int ReadVolatile(Vol* buf) {
 }
 
 // buf back into the elements still there (same address, same id); the counters say what differed
-struct BackCount { uint32_t f70, f71, b92, a0, a4, missing, aim; };
+// 1.4.4: the arrows whose flight flag went back to 1 (checked after the frame's effect: still flying = stopped early)
+constexpr int kArrowBackMax = 64;
+struct BackCount { uint32_t f70, f71, b92, a0, a4, missing, aim, arrow; uint8_t* arrowBack[kArrowBackMax]; int arrowBackN; };
 bool WriteVolatile(const Vol* buf, int n, BackCount& c) {
     __try {
         for (int i = 0; i < n; ++i) {
@@ -578,6 +619,11 @@ bool WriteVolatile(const Vol* buf, int n, BackCount& c) {
                 if (el[EL_Aim148] != v.f148) { el[EL_Aim148] = v.f148; back = true; }
                 if (back) ++c.aim;
             }
+            if (v.arrow && g_arrowsOn && IsArrow(el) && el[EL_Shown] != v.f12) {
+                el[EL_Shown] = v.f12;
+                ++c.arrow;
+                if (v.f12 == 1 && c.arrowBackN < kArrowBackMax) c.arrowBack[c.arrowBackN++] = el;
+            }
         }
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
@@ -589,8 +635,12 @@ bool WriteVolatile(const Vol* buf, int n, BackCount& c) {
 // the PC's and the NPC / soldier's draw zero +0x70 / +0x71 when [el+0x12] == 0 (an element hidden / not shown). The
 // draw list is the one the next frame draws (coop_view rebuilt it at stage 300; otherwise the last frame's - an entry
 // not among the elements now is skipped, never read). Returns the elements zeroed, -1 on a fault.
-int FrameEffect(uint8_t* E) {
+// 1.4.4: and an arrow's draw stops a landed arrow (ArrowWouldStop - here on the true positions: MotionSmooth's overrides
+// are back since stage 300, or a dialog's frames restored theirs); *arrows = the arrows stopped.
+int FrameEffect(uint8_t* E, uint32_t* arrows = nullptr) {
     int zeroed = 0;
+    uint32_t stopped = 0;
+    if (arrows) *arrows = 0;
     __try {
         uint8_t** it  = *reinterpret_cast<uint8_t***>(E + E_DrawBegin);
         uint8_t** end = *reinterpret_cast<uint8_t***>(E + E_DrawEnd);
@@ -598,18 +648,41 @@ int FrameEffect(uint8_t* E) {
         for (; it < end; ++it) {
             uint8_t* el = *it;
             if (!el || !Present(el)) continue;
-            const uintptr_t vt = *reinterpret_cast<const uintptr_t*>(el);
-            const uintptr_t draw = vt ? *reinterpret_cast<const uintptr_t*>(vt + kDrawSlot) : 0;
+            const uintptr_t draw = DrawOf(el);
             if ((draw == kDrawPc || draw == kDrawNpc) && el[EL_Shown] == 0 && (el[EL_Move] || el[EL_MovePath])) {
                 el[EL_Move] = 0;
                 el[EL_MovePath] = 0;
                 ++zeroed;
+            } else if (draw == kDrawArrow && g_arrowOk && g_arrowsOn && ArrowWouldStop(el)) {
+                el[EL_Shown] = 0;
+                ++stopped;
             }
         }
     } __except (EXCEPTION_EXECUTE_HANDLER) {
+        if (arrows) *arrows = stopped;
         return -1;
     }
+    if (arrows) *arrows = stopped;
     return zeroed;
+}
+
+// 1.4.4: after the snapshot was put back and the frame's effect applied - the arrows put back to "flying" that the true
+// positions keep flying: this machine's drawing had stopped them early (MotionSmooth's alpha-0 frame). Counted, noted.
+uint32_t g_arrowNotes = 0;
+void CountEarlyArrows(const BackCount& c, uint32_t* early) {
+    uint32_t n = 0;
+    __try {
+        for (int i = 0; i < c.arrowBackN; ++i) {
+            uint8_t* el = c.arrowBack[i];
+            if (el[EL_Shown] != 1) continue;
+            ++n;
+            NoteLimited(g_arrowNotes, 12, "an arrow (element %u) this machine's drawing stopped a tick early (smooth motion's frame at the "
+                        "previous position) flies on - the tick stops it, from the true positions, on every machine (level tick %u).",
+                        *reinterpret_cast<const uint32_t*>(el + EL_Id), Cmd::LevelTick());
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+    *early = n;
 }
 
 void TakeSnapshot(uint8_t* E, const char* why) {
@@ -648,7 +721,9 @@ void RestoreVolatile(uint8_t* E) {
         }
     }
     g_volValid = false;     // one use: the next command phase needs the next tick's snapshot
-    const int z = FrameEffect(E);
+    uint32_t arrows = 0, early = 0;
+    const int z = FrameEffect(E, &arrows);
+    CountEarlyArrows(c, &early);
     g_vs.changed70 += c.f70; g_vs.changed71 += c.f71; g_vs.changed92 += c.b92; g_vs.changedA0 += c.a0; g_vs.changedA4 += c.a4;
     g_vs.changedAim += c.aim;
     g_vs.missing += c.missing;
@@ -656,6 +731,11 @@ void RestoreVolatile(uint8_t* E) {
     g_vs.lastHover = c.b92 + c.a0 + c.a4;
     g_vs.lastMissing = c.missing;
     if (z > 0) { g_vs.frameZeroed += static_cast<uint32_t>(z); g_vs.lastZeroed = static_cast<uint32_t>(z); }
+    g_vs.changedArrow += c.arrow;
+    g_vs.frameArrows += arrows;
+    g_vs.arrowEarly += early;
+    g_vs.lastArrows = arrows;
+    g_vs.lastEarly = early;
 }
 
 // a dialog loop inside a phase: the phase's values kept, put back after it (+ the frame's effect - the dialog's
@@ -675,8 +755,13 @@ void VolatileDialog(bool entering, Ctx phase) {
     if (g_volDlgN < 0 || !E || !CollectCurrent(E)) { g_volDlgN = -1; return; }
     BackCount c{};
     WriteVolatile(g_volDlg, g_volDlgN, c);
-    const int z = FrameEffect(E);
+    uint32_t arrows = 0, early = 0;
+    const int z = FrameEffect(E, &arrows);
+    CountEarlyArrows(c, &early);
     if (z > 0) g_vs.frameZeroed += static_cast<uint32_t>(z);
+    g_vs.changedArrow += c.arrow;
+    g_vs.frameArrows += arrows;
+    g_vs.arrowEarly += early;
     g_vs.missing += c.missing;
     ++g_vs.dialogRestores;
     g_volDlgN = -1;
@@ -976,6 +1061,8 @@ bool WriteCensus(const char* session, const char* tag) {
 const VolatileStats& Volatile() { return g_vs; }
 void SetVolatileOn(bool on) { g_volOn = on; if (!on) g_volValid = false; }
 bool VolatileOn() { return g_volOn; }
+void SetArrowsOn(bool on) { g_arrowsOn = on; }
+bool ArrowsOn() { return g_arrowsOn && g_arrowOk; }
 void VolatileSnapshot(const char* why) {
     if (!g_installed || !OnMainThread()) return;
     TakeSnapshot(*reinterpret_cast<uint8_t* const volatile*>(0x006C0FA8), why ? why : "VolatileSnapshot");
@@ -1088,8 +1175,10 @@ void Describe(char* out, size_t size) {
         const VolatileStats& v = g_vs;
         std::snprintf(out + pos, size - static_cast<size_t>(pos),
                       " volatile=%s(snapshots%u restores%u noSnapshot%u elements%d put-back 70:%u 71:%u 92:%u A0:%u A4:%u aim:%u frameZeroed%u missing%u "
-                      "dialogs%u/%u/%u)", g_volOn ? "on" : "off", v.snapshots, v.restores, v.noSnapshot, v.elements, v.changed70, v.changed71,
-                      v.changed92, v.changedA0, v.changedA4, v.changedAim, v.frameZeroed, v.missing, v.dialogSaves, v.dialogRestores, v.dialogSkipped);
+                      "dialogs%u/%u/%u) arrows=%s(put-back%u stopped%u early%u)", g_volOn ? "on" : "off", v.snapshots, v.restores, v.noSnapshot,
+                      v.elements, v.changed70, v.changed71, v.changed92, v.changedA0, v.changedA4, v.changedAim, v.frameZeroed, v.missing,
+                      v.dialogSaves, v.dialogRestores, v.dialogSkipped, !g_arrowOk ? "unknown-code" : (g_arrowsOn ? "on" : "off"),
+                      v.changedArrow, v.frameArrows, v.arrowEarly);
     }
     size_t used = std::strlen(out);
     if (used < size) {
@@ -1207,6 +1296,11 @@ bool Install() {
     if (!g_hNew) Logger::Warn("Coop: det - operator new 0x006428B5 not hooked: fresh game objects keep the heap's bytes (the full hash may differ).");
     const int seqHooks = InstallSeqCtors();   // WP-INT-1
     if (seqHooks != kSeqCtorCount) Logger::Warn("Coop: det - only %d of %d sequence element constructors hooked: +0x74 / +0x90 may hold heap garbage.", seqHooks, kSeqCtorCount);
+    // 1.4.4: the arrow draw's rule, applied by the frame's effect - only when the game's bytes are the ones read
+    g_arrowOk = std::memcmp(reinterpret_cast<const void*>(kDrawArrow), kArrowDrawRule, sizeof(kArrowDrawRule)) == 0 &&
+                *reinterpret_cast<const uintptr_t*>(kArrowVtable + kDrawSlot) == kDrawArrow;
+    if (!g_arrowOk) Logger::Warn("Coop: det - the arrow's draw 0x004A6CB0 is not the expected code: an arrow's flight flag stays as the drawing leaves it "
+                                 "(a divergence at a landing arrow is possible).");
     Tick::AddStage(Tick::kCommands, "det: x87 word, path thread idle (before the command phase)", &StageCmdEntry, nullptr);
     Tick::AddStage(Tick::kTickEnter, "det: x87 word, zoom flags 0, path thread idle", &StageTickEnter, nullptr);
     Tick::AddStage(Tick::kTickLeave, "det: zoom flags back", nullptr, &StageTickLeave);

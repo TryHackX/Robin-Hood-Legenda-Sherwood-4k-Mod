@@ -1,0 +1,13 @@
+# f2_paneldump.pscn - NET2: Robin's HUD panel (hero 1) before / after the host arms his bow, on both machines (co paneldump).
+#   tools\coop_lab.ps1 -Pair -Names A,B -Fixture F2 -LoadSlot Continue -HostRec -Session pd1 -PairScenario f2_paneldump -Ticks 240
+30   host   co hero 1
+30   client co hero 3
+60   client moveto 640 300
+80   host   co paneldump 1 pd-h-before
+80   client co paneldump 1 pd-c-before
+80   host   co paneldump 3 pd-h-sly
+100  host   co act 0
+150  host   co paneldump 1 pd-h-after
+150  client co paneldump 1 pd-c-after
+160  host   shot pd_h_after
+160  client shot pd_c_after

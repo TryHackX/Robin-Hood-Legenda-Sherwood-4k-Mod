@@ -1,0 +1,9 @@
+# f3_idle.pscn - NET2 (docs\coop\NET2.md): the camp of Sherwood (fixture F3, slot Sherwood) with nobody giving an order - the
+# 2026-12-17 game diverged there every few hundred ticks. The client smooths at alpha 0 (SHERWOODFIX_SMOOTH_ALPHA0=1).
+#   tools\coop_lab.ps1 -Pair -Names A,B -Fixture F3 -LoadSlot Sherwood -HostRec -Session ca1 -PairScenario f3_idle -Ticks 1600
+100  host   co views
+100  client co views
+800  host   co deephash
+1500 host   co deephash
+1500 host   co views
+1500 client co views

@@ -3,6 +3,22 @@
 Every version of the mod for Robin Hood: The Legend of Sherwood (GOG edition), newest first. Download: the
 [newest release](https://github.com/TryHackX/Robin-Hood-Legenda-Sherwood-4k-Mod/releases/latest); how to install: [README -> Installation](https://github.com/TryHackX/Robin-Hood-Legenda-Sherwood-4k-Mod#installation).
 
+## 1.4.4 - 2026-12-17
+Co-op: the real cause of the "out of sync" repairs, and the partner's actions on your cards. **Both PCs need 1.4.4** —
+an older partner is refused when joining.
+- **No more repairs when an arrow lands.** The `OUT OF SYNC` repairs (a short stutter, and often a jerk of the camera)
+  came when an arrow landed: at the archery range of the first mission, and in every fight with archers. The game stops
+  a landed arrow while it draws a picture, and the mod's smooth motion sometimes draws the arrow one step back - so one
+  PC stopped the arrow a moment earlier than the other. Arrows now stop at the same moment on both PCs, whatever they
+  draw. (1.4.3 made the maths the same on Intel and AMD processors; the repairs went on because of this.)
+- **The partner's armed action is not lit on your cards.** When the partner armed an action (the bow, the fist), its
+  button on the partner's hero card at the bottom of the screen lit up on your screen too, as if it were yours. Each
+  player now sees only their own armed actions.
+- **Fewer camera jerks.** The jerks of the camera came with the repairs; with the repairs gone they are gone too.
+- **No crash when the host leaves.** When the host ended the session while both players had an action armed (say,
+  the host the bow, the partner Sly's), the partner's game could fail just as it went on alone. It now keeps the
+  partner's own actions.
+
 ## 1.4.3 - 2026-12-10
 Co-op: the cause of the "out of sync" repairs during a game over the internet. **Both PCs need 1.4.3** — an older
 partner is refused when joining.

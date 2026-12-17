@@ -278,6 +278,23 @@ namespace Timing {
         bool g_tickExtras   = false; // this tick is expected to be drawn with extra frames
         float g_renderPhase = -1.0f; // see Timing::RenderPhase
 
+        // Test (1.4.4, docs\coop\NET2.md): SHERWOODFIX_SMOOTH_ALPHA0=1 in test mode - every tick's own frame smoothed at
+        // alpha 0 (the previous tick's positions), as a player's frame drawn before the tick's ideal start is. For the
+        // laboratory, whose hidden instances draw no extra frames and so never smooth at all.
+        bool TestAlpha0() {
+            static int s_alpha0 = -1;
+            if (s_alpha0 < 0) {
+                char v[8] = {};
+                const DWORD n = TestHarness::Enabled() ? GetEnvironmentVariableA("SHERWOODFIX_SMOOTH_ALPHA0", v, sizeof(v)) : 0;
+                s_alpha0 = (n == 1 && v[0] == '1') ? 1 : 0;
+                if (s_alpha0) {
+                    Logger::Warn("Timing: test - SHERWOODFIX_SMOOTH_ALPHA0=1: every tick's own frame is smoothed at alpha 0 (the previous "
+                                 "tick's positions).");
+                }
+            }
+            return s_alpha0 == 1;
+        }
+
         float MotionAlpha(uint64_t nowQpc) {
             const uint64_t tickLen = static_cast<uint64_t>(g_qpcFreq.QuadPart) * 40ULL / 1000ULL;
             if (g_tickIdealStartQpc == 0 || nowQpc <= g_tickIdealStartQpc) {
@@ -295,6 +312,7 @@ namespace Timing {
         uint32_t g_tickFrameTicks = 0xFFFFFFFFu;    // the counter at the last frame counted as a tick's own
 
         void __fastcall Hook_RenderFrame(void* pGame, void* edx, int showCursor, int doPresent) {
+            Watchdog::Beat();                   // 1.4.4: a frame drawn is a sign of life too (a dialog's loop has no pacer)
             const bool fromTickSite = !g_inExtraFrame &&
                                       reinterpret_cast<uintptr_t>(_ReturnAddress()) == kAddrTickRenderRet;
             // While the game is paused RHGame::Run draws a frame from the same place on every pass, but the engine
@@ -330,9 +348,11 @@ namespace Timing {
                 g_renderPhase = -1.0f;
                 if (DDM::TraceActive()) DDM::TraceMark("--- RenderFrame (a dialog's backdrop)");
                 Coop::OnBackdrop(true);         // co-op (coop.h, WP-INT-1): drawn in Live even inside a simulation phase; nothing without co-op
+                Coop::OnRenderFrame(true);      // co-op 1.4.4: another player's armed action not marked on the HUD (drawing only)
                 ++g_renderDepth;
                 o_RenderFrame(pGame, edx, showCursor, doPresent);
                 --g_renderDepth;
+                Coop::OnRenderFrame(false);
                 Coop::OnBackdrop(false);
                 g_backdropRender = false;
                 UiScale::EndBackdropRender();
@@ -346,10 +366,10 @@ namespace Timing {
                     MotionSmooth::CaptureTick();
                     // Smoothing only makes sense while extra frames are being drawn; without
                     // them the objects are shown where they really are.
-                    g_tickSmoothed = g_extraActive;
+                    g_tickSmoothed = g_extraActive || TestAlpha0();
                 }
                 if (g_tickSmoothed) {
-                    MotionSmooth::Apply(MotionAlpha(ReadRawQPC()));
+                    MotionSmooth::Apply((fromTick && TestAlpha0()) ? 0.0f : MotionAlpha(ReadRawQPC()));
                     overridden = true;
                 }
             }
@@ -361,9 +381,11 @@ namespace Timing {
             if (DDM::TraceActive()) {
                 DDM::TraceMark(g_inExtraFrame ? "--- RenderFrame (extra frame)" : (fromTick ? "--- RenderFrame (tick)" : "--- RenderFrame (other caller)"));
             }
+            Coop::OnRenderFrame(true);          // co-op 1.4.4: another player's armed action not marked on the HUD (drawing only)
             ++g_renderDepth;
             o_RenderFrame(pGame, edx, showCursor, doPresent);
             --g_renderDepth;
+            Coop::OnRenderFrame(false);
             if (DDM::TraceActive()) {
                 DDM::TraceMark("--- RenderFrame end");
             }

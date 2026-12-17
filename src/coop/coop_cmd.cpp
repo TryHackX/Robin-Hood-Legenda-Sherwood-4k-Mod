@@ -1870,6 +1870,19 @@ int LocalPlayer() { return Session::LocalPlayer(); }      // WP-21b: a client's 
 uint8_t* LiveObject() { return g_ok ? g_live : nullptr; }
 uint8_t* WorldObject() { return g_ok ? g_world : nullptr; }
 uint8_t* PlayerObject(int p) { return (g_ok && p >= 0 && p < kMaxPlayers) ? g_player[p] : nullptr; }
+
+void RenumberPlayer(int from, int to) {
+    if (from == to || from < 0 || to < 0 || from >= kMaxPlayers || to >= kMaxPlayers) return;
+    uint16_t modeFrom = 0, modeTo = 0;
+    if (g_player[from]) std::memcpy(&modeFrom, g_player[from] + TR_Mode, 2);
+    if (g_player[to]) std::memcpy(&modeTo, g_player[to] + TR_Mode, 2);
+    uint8_t* const tr = g_player[from]; g_player[from] = g_player[to]; g_player[to] = tr;
+    const PlayerPointer pp = g_pp[from]; g_pp[from] = g_pp[to]; g_pp[to] = pp;
+    const bool fight = g_fightBeforeP[from]; g_fightBeforeP[from] = g_fightBeforeP[to]; g_fightBeforeP[to] = fight;
+    g_pp[from].valid = false;          // the old number's (the departed player's) translator previews nothing any more
+    Logger::Info("Coop: cmd - this machine's player %d is player %d now: its translator (mode %u) and pointer go with it; "
+                 "the old player %d's (mode %u) is put aside.", from, to, modeFrom, to, modeTo);
+}
 bool Fighting() { return g_fightLast; }
 
 void Describe(char* out, size_t size) {

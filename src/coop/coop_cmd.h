@@ -117,6 +117,11 @@ namespace Coop::Cmd {
     uint8_t* LiveObject();
     uint8_t* WorldObject();
     uint8_t* PlayerObject(int p);
+    // 1.4.4 (docs\coop\NET2.md): alone after the host left, this machine's player gets a new number (a client 1 -> 0): its
+    // translator, pointer and fight flag go with it (swapped with the old number's - the host's, which previews nothing
+    // any more). Before it player 0's translator - the host's, perhaps with the bow armed - aimed with the client's hero
+    // (Sly has no bow: [pc+0x258] = 0, a fault at 0x0045007C). Game thread (coop_lock EpochBegins).
+    void  RenumberPlayer(int from, int to);
     bool  Fighting();                           // the selected hero fights (0x004E1890) - at the last command stage
     void  Describe(char* out, size_t size);     // counters for "co session"
     void  DescribeTranslators(char* out, size_t size);   // "co tr"

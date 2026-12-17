@@ -1826,7 +1826,7 @@ function Invoke-Pair {
             # R26: or "wheel N" (the harness's mouse wheel, N notches, negative = towards the player: the smooth zoom about the pointer)
             # LAN5: or "down" / "up" (the harness's left button pressed / let go - a drag of the selection frame with "moveto" between)
             # 1.4.1: or "settings open|close|page|up|down|left|right|enter|esc|state" (the F10 panel - its texts in both languages)
-            if ($l -notmatch '^(\d+)\s+(host|client)\s+((?:co|shot|shotout|lupa) [A-Za-z0-9 ._-]+|moveto \d+ \d+|click|down|up|key 0x[0-9A-Fa-f]{1,2}(?: \d+)?|wheel -?\d+|settings (?:open|close|page|up|down|left|right|enter|esc|state))$') { throw "-PairScenario ${PairScenario}: not 'T host|client co ...|shot(out) NAME|lupa Z|moveto X Y|click|down|up|key 0xNN [MS]|wheel N|settings WORD': '$line'" }
+            if ($l -notmatch '^(\d+)\s+(host|client)\s+((?:co|shot|shotout|lupa) [A-Za-z0-9 ._,:+-]+|moveto \d+ \d+|cursor|mem 0x[0-9A-Fa-f]+ \d+|click|down|up|key 0x[0-9A-Fa-f]{1,2}(?: \d+)?|wheel -?\d+|settings (?:open|close|page|up|down|left|right|enter|esc|state))$') { throw "-PairScenario ${PairScenario}: not 'T host|client co ...|shot(out) NAME|lupa Z|moveto X Y|click|down|up|key 0xNN [MS]|wheel N|settings WORD': '$line'" }
             $who = if ($matches[2] -eq 'host') { $hn } else { $cn }
             $actionList += [pscustomobject]@{ At = [int]$matches[1]; Who = $who; Cmd = $matches[3].Trim(); Done = $false; Ms = 0 }
         }
@@ -2036,14 +2036,7 @@ function Invoke-Pair {
                 Start-Sleep -Milliseconds 2000
             }
         }
-        $epochWaitList = if ($JoinAt -le 0) { @($hn, $cn) } else { @($hn) }
-        foreach ($n in $epochWaitList) {
-            $w = Wait-Answer $n 'co ls' { param($t) (Get-CoField $t 'in') -eq '1' } 60
-            $report.Add("$n co ls: $($w.Text)")
-            if (-not $w.Ok) { throw "${n}: no epoch began" }
-        }
-        foreach ($n in @($hn, $cn)) { $report.Add("$n co sync: $(Send-Lab $n 'co sync' 5000)") }
-        if ($CloseDialog) {
+        $closeDialogs = {
             # WP-INT-1: the window the script opened at tick 0 - closed at each instance by itself, the host first
             Start-Sleep -Seconds 2
             foreach ($n in @($hn, $cn)) {
@@ -2056,6 +2049,23 @@ function Invoke-Pair {
                 $report.Add("$n the script's window closed at ($mx,$my): $r1; $r2; Enter $r3; $r4; $r5")
             }
         }
+        $closedEarly = $false
+        $epochWaitList = if ($JoinAt -le 0) { @($hn, $cn) } else { @($hn) }
+        foreach ($n in $epochWaitList) {
+            $w = Wait-Answer $n 'co ls' { param($t) (Get-CoField $t 'in') -eq '1' } $(if ($CloseDialog -and -not $closedEarly) { 15 } else { 60 })
+            if (-not $w.Ok -and $CloseDialog -and -not $closedEarly) {
+                # NET2 (HAStart, the mission's start): the script's window opened before "co ls" answered in=1 - its loop
+                # keeps the answer at in=0; closed now, then the wait again
+                $report.Add("$n co ls before the script's window was closed: $($w.Text)")
+                & $closeDialogs
+                $closedEarly = $true
+                $w = Wait-Answer $n 'co ls' { param($t) (Get-CoField $t 'in') -eq '1' } 60
+            }
+            $report.Add("$n co ls: $($w.Text)")
+            if (-not $w.Ok) { throw "${n}: no epoch began" }
+        }
+        foreach ($n in @($hn, $cn)) { $report.Add("$n co sync: $(Send-Lab $n 'co sync' 5000)") }
+        if ($CloseDialog -and -not $closedEarly) { & $closeDialogs }
         $rates = Measure-TickRate @($hn, $cn) 3
         foreach ($n in @($hn, $cn)) {
             $state[$n].Tempo = $rates[$n]; $state[$n].Slow = ($rates[$n] -lt $MinTickRate)
